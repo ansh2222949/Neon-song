@@ -74,16 +74,7 @@ jobs:
         run: python3 .github/scripts/stage_apk.py beta
 
       - name: Verify release certificates and write checksums
-        run: |
-          set -euo pipefail
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n1)
-          test -x "$APKSIGNER"
-          for apk in final_apk/*.apk; do
-            CERT_INFO=$("$APKSIGNER" verify --print-certs "$apk")
-            grep -Fxq 'Signer #1 certificate SHA-256 digest: 78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65' <<< "$CERT_INFO"
-            if grep -Fq 'Signer #2 certificate' <<< "$CERT_INFO"; then exit 1; fi
-          done
-          (cd final_apk && sha256sum *.apk > SHA256SUMS.txt)
+        run: python3 .github/scripts/verify_apks.py --beta
 
       - name: Upload Beta APK Artifacts
         uses: actions/upload-artifact@v4

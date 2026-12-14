@@ -78,7 +78,6 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest
 
       - name: Check for locally signed release assets
-        id: local_release
         if: env.CI_SIGNING != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -92,16 +91,13 @@ jobs:
             exit 0
           fi
           git fetch --no-tags origin "refs/tags/$tag"
-          if [ "$(git rev-parse FETCH_HEAD^{commit})" != "$GITHUB_SHA" ]; then
-            echo "Tests passed. $tag belongs to a different commit." >> "$GITHUB_STEP_SUMMARY"
+          revision=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if ! git diff --quiet "$revision" HEAD -- . ':(exclude).github/' ':(exclude)**.md'; then
+            echo "The app source differs from $tag. This run covers unit tests only." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           gh release download "$tag" --dir final_apk -p 'NeonSong.apk' -p "NeonSong-$tag-android7.apk" -p 'SHA256SUMS.txt'
-          for apk in NeonSong.apk "NeonSong-$tag-android7.apk"; do
-            digest=$(sha256sum "final_apk/$apk" | cut -d' ' -f1)
-            tr -d '\r' < final_apk/SHA256SUMS.txt | grep -Fx "$digest  $apk"
-          done
-          echo "verified_checksums=true" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/verify_apks.py --published-commit "$revision"
 
       - name: Build Android 10 Release APKs (optimized)
         if: env.CI_SIGNING == 'true'
@@ -131,19 +127,8 @@ jobs:
         run: python3 .github/scripts/stage_apk.py android7
 
       - name: Verify release certificates and write checksums
-        if: env.CI_SIGNING == 'true' || steps.local_release.outputs.verified_checksums == 'true'
-        run: |
-          set -euo pipefail
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n1)
-          test -x "$APKSIGNER"
-          test -f final_apk/NeonSong.apk
-          test -f "final_apk/NeonSong-v$(jq -er .version version.json)-android7.apk"
-          for apk in final_apk/*.apk; do
-            CERT_INFO=$("$APKSIGNER" verify --print-certs "$apk")
-            grep -Fxq 'Signer #1 certificate SHA-256 digest: 78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65' <<< "$CERT_INFO"
-            if grep -Fq 'Signer #2 certificate' <<< "$CERT_INFO"; then exit 1; fi
-          done
-          (cd final_apk && sha256sum *.apk > SHA256SUMS.txt)
+        if: env.CI_SIGNING == 'true'
+        run: python3 .github/scripts/verify_apks.py
 
       - name: Upload Release APKs
         if: env.CI_SIGNING == 'true'
