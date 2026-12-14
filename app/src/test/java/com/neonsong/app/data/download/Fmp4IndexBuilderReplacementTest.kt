@@ -449,6 +449,22 @@ class Fmp4IndexBuilderReplacementTest {
     }
 
     @Test
+    fun emptyDirectoryIsNeverReplacedOrTreatedAsACompleteDownload() {
+        val dir = tempFolder.newFolder("directory-collision")
+        val target = File(dir, "track.m4a").apply { mkdir() }
+        val original = ValidFmp4FixtureBuilder.build(withSidx = false)
+        val backup = File(dir, "track.m4a.bak").apply { writeBytes(original) }
+        val temp = File(dir, "track.m4a.tmp").apply { writeBytes(ValidFmp4FixtureBuilder.build(withSidx = true)) }
+
+        assertThat(Fmp4IndexBuilder.replaceFileAtomically(temp, target, backup)).isFalse()
+        assertThat(Fmp4IndexBuilder.recoverFileBackupIfNeeded(target)).isFalse()
+        Fmp4IndexBuilder.recoverOrphanedBackups(dir)
+        assertThat(target.isDirectory).isTrue()
+        assertThat(backup.readBytes()).isEqualTo(original)
+        assertThat(temp.isFile).isTrue()
+    }
+
+    @Test
     fun recovery6_recoveryInterruptedBeforeCompletion_recoversOnSubsequentRun() {
         val dir = tempFolder.newFolder("rec6")
         val validBytes = ValidFmp4FixtureBuilder.build(withSidx = false)

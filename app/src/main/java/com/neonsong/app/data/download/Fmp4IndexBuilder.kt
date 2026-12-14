@@ -835,6 +835,9 @@ object Fmp4IndexBuilder {
      *    d. Only after targetFile is confirmed intact and non-empty, backupFile is removed.
      */
     fun replaceFileAtomically(tempFile: File, targetFile: File, backupFile: File): Boolean {
+        // Directory lengths vary across filesystems. A directory is never a completed download.
+        if (targetFile.exists() && !targetFile.isFile) return false
+        if (backupFile.exists() && !backupFile.isFile) return false
         // Step 0: Ensure pre-existing backup integrity before attempting any replacement
         if (backupFile.exists()) {
             if (!targetFile.exists() || targetFile.length() == 0L) {
@@ -911,7 +914,8 @@ object Fmp4IndexBuilder {
         }
         val parentDir = file.parentFile ?: file.canonicalFile.parentFile ?: return false
         val backupFile = File(parentDir, "${file.name}.bak")
-        if (backupFile.exists() && backupFile.length() > 0L) {
+        if (file.exists() && !file.isFile) return false
+        if (backupFile.isFile && backupFile.length() > 0L) {
             if (!file.exists() || file.length() == 0L) {
                 Log.i(TAG, "Recovering surviving backup for ${file.name} prior to processing")
                 runCatching { file.delete() }
@@ -1293,6 +1297,7 @@ object Fmp4IndexBuilder {
         for (backup in backups) {
             val originalName = backup.name.removeSuffix(".bak")
             val originalFile = File(directory, originalName)
+            if (!backup.isFile || (originalFile.exists() && !originalFile.isFile)) continue
             if (!originalFile.exists() || originalFile.length() == 0L) {
                 Log.i(TAG, "Recovering orphaned backup: ${backup.name} -> $originalName")
                 runCatching { originalFile.delete() }
