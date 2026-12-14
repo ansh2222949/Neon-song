@@ -99,6 +99,7 @@ public:
     void setMonoBassEnabled(bool enabled) noexcept;
     void setSpatialImmersionEnabled(bool enabled) noexcept;
     void setSpatialImmersionStrength(float strength) noexcept;
+    void setSpatialTone(float bass, float treble) noexcept;
     void setHrtfHeadScale(float scale) noexcept;
     [[nodiscard]] bool isSpatialImmersionEnabled() const noexcept;
     [[nodiscard]] float getHrtfHeadScale() const noexcept;
@@ -175,7 +176,6 @@ private:
     static constexpr std::int32_t kUnderrunDecaySeconds = 5;
     static constexpr std::size_t kProducerChunkFrames = 2048;
     static constexpr std::size_t kMaxResampledFrames = 32768;
-    static constexpr std::size_t kWsolaPaddingFrames = 64;
     static constexpr float kMinTimeRatio = 0.25F;
     static constexpr float kMaxTimeRatio = 3.0F;
     static constexpr std::size_t kCacheLineBytes = 64;
@@ -197,7 +197,6 @@ private:
         std::atomic<std::uint64_t> flushTargetWrite{0};
         std::atomic<bool> resamplerDrained{true};
         std::atomic<bool> wsolaDrained{true};
-        std::atomic<std::uint64_t> framesWritten{0};
         std::atomic<std::uint64_t> framesRendered{0};
     };
 

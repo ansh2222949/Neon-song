@@ -1,6 +1,7 @@
 package com.neonsong.app.data.lyrics
 
-import com.neonsong.app.data.artwork.awaitSuccessfulBodyOrNull
+import com.neonsong.app.data.artwork.ProviderHttpOutcome
+import com.neonsong.app.data.artwork.awaitProviderHttpOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
+import com.neonsong.app.data.local.ProviderAccess
 import javax.inject.Singleton
 import kotlin.math.abs
 
@@ -65,14 +67,31 @@ private data class MxmSubtitleLine(val text: String = "", val time: MxmSubtitleT
 @Serializable
 private data class MxmSubtitleTime(val total: Double = 0.0)
 
-/**
- * Line-synced lyrics from the largest lyrics catalogue, via its web client.
- * No API key is needed; requests carry the client's own signature scheme
- * plus a session token that is refreshed when the service rejects it.
- */
 @Singleton
 class MusixmatchLyricsApi @Inject constructor(
+    private val client: OkHttpClient,
+    private val access: ProviderAccess = ProviderAccess(),
+) {
+    private var session: MusixmatchSession? = null
+
+    suspend fun fetchLyrics(title: String, artist: String, durationSeconds: Int? = null): List<LyricLine>? {
+        val secret = access.current().musixmatch
+        val active = synchronized(this) {
+            if (secret.isBlank()) {
+                session = null
+                return null
+            }
+            session?.takeIf { it.secret == secret } ?: MusixmatchSession(
+                client.newBuilder().cache(null).followRedirects(false).build(), secret,
+            ).also { session = it }
+        }
+        return active.fetchLyrics(title, artist, durationSeconds)
+    }
+}
+
+private class MusixmatchSession(
     private val okHttpClient: OkHttpClient,
+    val secret: String,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -193,11 +212,32 @@ class MusixmatchLyricsApi @Inject constructor(
 
     private suspend fun signedGet(buildUrl: (token: String) -> okhttp3.HttpUrl): String? {
         val token = getToken() ?: return null
-        val first = plainGet(sign(buildUrl(token).toString()))
-        if (first != null && !looksUnauthorized(first)) return first
-        cachedToken.set(null)
-        val fresh = getToken() ?: return null
-        return plainGet(sign(buildUrl(fresh).toString()))
+        return when (val first = plainOutcome(sign(buildUrl(token).toString()))) {
+            is ProviderHttpOutcome.Success -> {
+                if (!looksUnauthorized(first.body)) {
+                    first.body
+                } else {
+                    cachedToken.set(null)
+                    val fresh = getToken() ?: return null
+                    (plainOutcome(sign(buildUrl(fresh).toString())) as? ProviderHttpOutcome.Success)?.body
+                }
+            }
+            // Do not invalidate/re-fetch token on HTTP 403/429 or transport failures;
+            // the health tracker handles cooldown from the single failed response.
+            is ProviderHttpOutcome.HttpFailure -> {
+                if (first.code == 401) {
+                    cachedToken.set(null)
+                    val fresh = getToken() ?: return null
+                    (plainOutcome(sign(buildUrl(fresh).toString())) as? ProviderHttpOutcome.Success)?.body
+                } else {
+                    null
+                }
+            }
+            ProviderHttpOutcome.NotFound,
+            ProviderHttpOutcome.Timeout,
+            ProviderHttpOutcome.NetworkError,
+            -> null
+        }
     }
 
     private fun looksUnauthorized(body: String): Boolean =
@@ -212,7 +252,8 @@ class MusixmatchLyricsApi @Inject constructor(
         val url = "$BASE/token.get".toHttpUrlOrNull()!!.newBuilder()
             .addQueryParameter("app_id", "web-desktop-app-v1.0")
             .build()
-        val body = plainGet(sign(url.toString())) ?: return null
+        val outcome = plainOutcome(sign(url.toString()))
+        val body = (outcome as? ProviderHttpOutcome.Success)?.body ?: return null
         return runCatching {
             json.decodeFromString<MxmEnvelope<MxmTokenBody>>(body)
         }.getOrNull()?.message?.body?.userToken?.takeIf { it.isNotBlank() }
@@ -223,13 +264,13 @@ class MusixmatchLyricsApi @Inject constructor(
             timeZone = TimeZone.getTimeZone("UTC")
         }.format(Date())
         val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(SIGNING_SECRET.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
         val raw = mac.doFinal("$url$date".toByteArray(Charsets.UTF_8))
         val signature = Base64.getEncoder().encodeToString(raw)
         return "$url&signature=${URLEncoder.encode(signature, "UTF-8")}&signature_protocol=sha256"
     }
 
-    private suspend fun plainGet(url: String): String? {
+    private suspend fun plainOutcome(url: String): ProviderHttpOutcome {
         return try {
             val request = Request.Builder()
                 .url(url)
@@ -237,16 +278,15 @@ class MusixmatchLyricsApi @Inject constructor(
                 .header("Accept", "application/json")
                 .get()
                 .build()
-            okHttpClient.newCall(request).awaitSuccessfulBodyOrNull()
+            okHttpClient.newCall(request).awaitProviderHttpOutcome()
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
-            null
+            ProviderHttpOutcome.NetworkError
         }
     }
 
     companion object {
         private const val BASE = "https://apic.musixmatch.com/ws/1.1"
-        private const val SIGNING_SECRET = "RJDefUswhwjkZDeM"
     }
 }

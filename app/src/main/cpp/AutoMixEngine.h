@@ -20,12 +20,13 @@ enum class AutoMixState : int {
     MonitoringOutro = 3,
     FadingAuto = 4,
     FadingFast = 5,
-    PostRestore = 6
+    PostRestore = 6,
+    SourceStarved = 7
 };
 
 class AutoMixEngine final {
 public:
-    AutoMixEngine() noexcept;
+    explicit AutoMixEngine(bool externallyScheduled = false) noexcept;
     ~AutoMixEngine() = default;
 
     AutoMixEngine(const AutoMixEngine&) = delete;
@@ -38,6 +39,9 @@ public:
     void setBarMode(int bars) noexcept; // 8 or 16 bars
     [[nodiscard]] int getBarMode() const noexcept;
     void setCurveType(int curveType) noexcept;
+    void setEchoEnabled(bool enabled) noexcept;
+    void setAnalyzedBpms(float deckABpm, float deckBBpm) noexcept;
+    void setSkipLeadingSilenceTrim(bool skip) noexcept;
 
     void triggerFadeNow() noexcept; // 4 bars fast blend
     void triggerFadeBars(int bars) noexcept;
@@ -57,13 +61,18 @@ public:
     [[nodiscard]] float getDeckBBpm() const noexcept;
 
 private:
+    const bool externallyScheduled_;
     double sampleRate_{48000.0};
     std::atomic<bool> enabled_{false};
     std::atomic<int> barMode_{8};
     std::atomic<int> curveType_{0}; // 0 equal-power, 1 smooth S, 2 bass swap, 3 fast drop
+    std::atomic<bool> echoEnabled_{true};
+    std::atomic<bool> skipLeadingSilenceTrim_{false};
     std::atomic<AutoMixState> state_{AutoMixState::Idle};
     std::atomic<float> deckABpm_{120.0F};
     std::atomic<float> deckBBpm_{120.0F};
+    std::atomic<float> analyzedBpmA_{0.0F};
+    std::atomic<float> analyzedBpmB_{0.0F};
 
     LinkwitzRileyFilter deckAFilter_;
     LinkwitzRileyFilter deckBFilter_;
@@ -80,7 +89,6 @@ private:
     bool deckBTrimCalculated_{false};
     std::size_t deckBTrimmedCount_{0};
     std::size_t deckBMaxTrimFrames_{0};
-    std::atomic<bool> deckBProducerResetRequested_{false};
 
     // Transition tracking (RT audio thread only)
     std::size_t transitionTotalFrames_{0};
@@ -89,7 +97,8 @@ private:
     float bassSwapBlend_{0.0F};
     float prevDeckBGain_{0.0F};
     bool deckBStretchActive_{false};
-    bool deckAFilterWarmed_{false};
+    bool stretchRecoveryStarted_{false};
+    std::size_t missingIncomingFrames_{0};
 
     // Outro energy tracking
     float baselineEnergy_{0.0F};
@@ -105,18 +114,17 @@ private:
     std::vector<float> deckBFilterScratch_;
 
     // Lock-free atomic command passing from UI / Binder threads to real-time audio thread
-    std::atomic<bool> resetRequested_{false};
     std::atomic<int> pendingFadeBars_{0};
     std::atomic<std::int64_t> pendingFadeDurationMs_{-1};
-    std::atomic<bool> isConfiguring_{false};
-    std::atomic<std::size_t> processingCount_{0};
+    std::atomic_flag dspBusy_ = ATOMIC_FLAG_INIT;
 
-    mutable std::mutex configureMutex_;
     mutable std::mutex deckBMutex_;
 
+    void acquireDspForControl() noexcept;
     void resetDspState() noexcept;
     void startTransition(AutoMixState mode, int bars, double durationOverrideSeconds = -1.0) noexcept;
-    void readDeckBFrames(float* dstStereo, std::size_t frames) noexcept;
+    std::size_t readDeckBFrames(float* dstStereo, std::size_t frames) noexcept;
+    void mixFadeFrames(float* deckAStereo, std::size_t frames) noexcept;
     void processBlock(float* deckAStereo, std::size_t frames) noexcept;
 };
 

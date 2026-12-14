@@ -519,4 +519,6 @@ class NativeDeckAudioSink(
     override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) {
         // Padding not applicable for direct PCM stream
     }
+
+    override fun getAudioTrackBufferSizeUs(): Long = C.TIME_UNSET
 }

@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neonsong.app.data.local.SettingsPreferences
+import com.neonsong.app.data.local.ProviderKeys
+import com.neonsong.app.data.local.ProviderAccess
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.neonsong.app.data.plugin.InstalledProviderModule
 import com.neonsong.app.data.plugin.ModuleInstallResult
 import com.neonsong.app.data.plugin.ModuleManager
@@ -17,8 +20,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import com.neonsong.app.data.lossless.NativeSecrets
 import javax.inject.Inject
+import javax.inject.Named
+import okhttp3.OkHttpClient
 
 /**
  * Settings -> Provider Modules: install (.lwp), enable/disable, remove.
@@ -28,7 +32,9 @@ import javax.inject.Inject
 class ModulesViewModel @Inject constructor(
     private val moduleManager: ModuleManager,
     private val settingsPreferences: SettingsPreferences,
-    private val nativeSecrets: NativeSecrets,
+    private val providerAccess: ProviderAccess,
+    private val neonAudioGatewayClient: com.neonsong.app.data.gateway.NeonAudioGatewayClient,
+    @Named("addonProbe") private val addonProbeClient: OkHttpClient,
 ) : ViewModel() {
 
     private val refreshTick = MutableStateFlow(0)
@@ -52,6 +58,73 @@ class ModulesViewModel @Inject constructor(
     val addonSigningKey: StateFlow<String?> = settingsPreferences.addonSigningKey
     val addonEnabled: StateFlow<Boolean> = settingsPreferences.addonEnabled
 
+    val gatewayEnabled: StateFlow<Boolean> = settingsPreferences.latestSettings
+        .map { it.neonGatewayEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val gatewayQuality: StateFlow<Int> = settingsPreferences.latestSettings
+        .map { it.neonGatewayQuality }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 320)
+
+    val gatewayCustomUrl: StateFlow<String> = settingsPreferences.latestSettings
+        .map { it.neonGatewayCustomUrl }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
+    fun setGatewayEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsPreferences.setNeonGatewayEnabled(enabled)
+            if (enabled) neonAudioGatewayClient.resetCooldown()
+            _notice.value = if (enabled) "Neon Audio Gateway enabled (320k AAC primary)" else "Neon Audio Gateway disabled"
+        }
+    }
+
+    fun setGatewayQuality(qualityKbps: Int) {
+        viewModelScope.launch {
+            settingsPreferences.setNeonGatewayQuality(qualityKbps)
+            neonAudioGatewayClient.clearCache()
+        }
+    }
+
+    suspend fun providerKeys() = providerAccess.current()
+
+    fun saveProviderKeys(keys: ProviderKeys) {
+        viewModelScope.launch {
+            _notice.value = runCatching { settingsPreferences.saveProviderKeys(keys) }
+                .fold({ "Provider keys saved on this device" }, { "Could not save provider keys" })
+        }
+    }
+
+    private fun validEndpoint(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty() &&
+            parsed.query == null && parsed.fragment == null
+    }
+
+    fun saveGatewayCustomUrl(rawUrl: String) {
+        if (rawUrl.isNotBlank() && !validEndpoint(rawUrl.trim())) {
+            _notice.value = "Use an HTTPS gateway URL without a query or embedded login"
+            return
+        }
+        viewModelScope.launch {
+            settingsPreferences.setNeonGatewayCustomUrl(rawUrl.trim().takeIf { it.isNotBlank() })
+            neonAudioGatewayClient.clearCache()
+            neonAudioGatewayClient.resetCooldown()
+            _notice.value = if (rawUrl.isBlank()) "Switched to built-in on-device Gateway" else "Saved custom Gateway Worker URL"
+        }
+    }
+
+    fun testGateway() {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val res = neonAudioGatewayClient.testConnection()
+                _notice.value = res.getOrElse { "Gateway check failed" }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     private val _addonHealth = MutableStateFlow<com.neonsong.app.data.addon.AddonHealth?>(null)
     val addonHealth: StateFlow<com.neonsong.app.data.addon.AddonHealth?> = _addonHealth.asStateFlow()
 
@@ -70,8 +143,8 @@ class ModulesViewModel @Inject constructor(
     fun saveAddon(rawUrl: String, rawSigningKey: String? = null) {
         val trimmed = rawUrl.trim()
         val trimmedKey = rawSigningKey?.trim()?.takeIf { it.isNotBlank() }
-        if (trimmed.isBlank()) {
-            _notice.value = "Addon URL cannot be empty"
+        if (!validEndpoint(trimmed)) {
+            _notice.value = "Use an HTTPS add-on URL without a query or embedded login"
             return
         }
         viewModelScope.launch {
@@ -79,18 +152,15 @@ class ModulesViewModel @Inject constructor(
             try {
                 val client = com.neonsong.app.data.addon.AddonClient(
                     trimmed,
+                    client = addonProbeClient,
                     clientSecret = trimmedKey,
-                    nativeSecrets = nativeSecrets,
                 )
                 val health = client.health()
                 _addonHealth.value = health
-                val manifestRes = client.manifest()
-                val manifestName = manifestRes.getOrNull()?.displayName ?: "HTTP Addon"
+                val manifestName = (health as? com.neonsong.app.data.addon.AddonHealth.Ok)
+                    ?.displayName?.takeIf { it.isNotBlank() } ?: "HTTP Addon"
 
-                settingsPreferences.setAddonUrl(trimmed)
-                settingsPreferences.setAddonSigningKey(trimmedKey)
-                settingsPreferences.setAddonName(manifestName)
-                settingsPreferences.setAddonEnabled(true)
+                settingsPreferences.saveAddon(trimmed, trimmedKey, manifestName)
 
                 when (health) {
                     is com.neonsong.app.data.addon.AddonHealth.Ok -> _notice.value = "Connected: $manifestName"
@@ -98,7 +168,7 @@ class ModulesViewModel @Inject constructor(
                     is com.neonsong.app.data.addon.AddonHealth.Rejected -> _notice.value = "Rejected: ${health.reason}"
                 }
             } catch (e: Exception) {
-                _notice.value = "Error connecting: ${e.message}"
+                _notice.value = "Could not connect to the add-on"
             } finally {
                 _busy.value = false
             }
@@ -107,10 +177,7 @@ class ModulesViewModel @Inject constructor(
 
     fun removeAddon() {
         viewModelScope.launch {
-            settingsPreferences.setAddonUrl(null)
-            settingsPreferences.setAddonSigningKey(null)
-            settingsPreferences.setAddonName(null)
-            settingsPreferences.setAddonEnabled(false)
+            settingsPreferences.saveAddon(null, null, null)
             _addonHealth.value = null
             _notice.value = "Addon removed"
         }
@@ -125,8 +192,8 @@ class ModulesViewModel @Inject constructor(
             try {
                 val health = com.neonsong.app.data.addon.AddonClient(
                     current,
+                    client = addonProbeClient,
                     clientSecret = currentKey,
-                    nativeSecrets = nativeSecrets,
                 ).health()
                 _addonHealth.value = health
                 _notice.value = when (health) {

@@ -32,6 +32,7 @@ import org.robolectric.annotation.Config
 class PlaybackFocusAndLifecycleTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
+    private val playerJob = SupervisorJob()
     private lateinit var context: Context
 
     @Before
@@ -42,6 +43,7 @@ class PlaybackFocusAndLifecycleTest {
 
     @After
     fun tearDown() {
+        playerJob.cancel()
         Dispatchers.resetMain()
     }
 
@@ -59,10 +61,12 @@ class PlaybackFocusAndLifecycleTest {
             segBridge = mockk(relaxed = true),
             settingsPreferences = mockk(relaxed = true),
             equalizerPreferences = mockk(relaxed = true),
-            discoverRepository = mockk(relaxed = true),
+            discoverRepository = mockk<com.neonsong.app.data.discover.DiscoverRepository>(relaxed = true).apply {
+                io.mockk.every { feed } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+            },
             nativeAudioEngine = dagger.Lazy { mockk(relaxed = true) },
             audioEffectsEngine = mockk(relaxed = true),
-            applicationScope = CoroutineScope(SupervisorJob() + testDispatcher),
+            applicationScope = CoroutineScope(playerJob + testDispatcher),
             downloadedTrackDao = dagger.Lazy { mockk(relaxed = true) },
             usbDacMonitor = dacMonitor,
             exclusiveUsbOutput = mockk(relaxed = true),
@@ -72,6 +76,7 @@ class PlaybackFocusAndLifecycleTest {
             autoEqController = mockk(relaxed = true),
             networkMonitor = mockk(relaxed = true),
             loudnessPrefs = mockk(relaxed = true),
+            neonAudioGatewayClient = mockk(relaxed = true),
         )
     }
 

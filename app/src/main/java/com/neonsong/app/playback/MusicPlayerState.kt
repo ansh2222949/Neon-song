@@ -2,6 +2,29 @@ package com.neonsong.app.playback
 
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.Player
+import com.neonsong.app.playback.autodj.MixFormat
+
+data class AutoMixPreview(
+    val fromTitle: String,
+    val toTitle: String,
+    val fromFormat: MixFormat,
+    val toFormat: MixFormat,
+    val cueOutMs: Long,
+    val cueInMs: Long,
+    val overlapMs: Long,
+    val description: String,
+    val curve: AutoMixCurveType = AutoMixCurveType.EQUAL_POWER,
+    val beatSyncBpm: Float? = null,
+    val outgoingPeaks: List<Int> = emptyList(),
+    val incomingPeaks: List<Int> = emptyList(),
+    val outgoingStartMs: Long = 0L,
+    val incomingStartMs: Long = 0L,
+    val speed: Float = 1f,
+    val tempoRatio: Float = 1f,
+    val randomBeat: Boolean = false,
+) {
+    val prepareLeadMs get() = maxOf(fromFormat.prepareLeadMs, toFormat.prepareLeadMs)
+}
 
 @Immutable
 data class MusicPlayerState(
@@ -32,6 +55,12 @@ data class MusicPlayerState(
     val autoMixState: AutoMixState = AutoMixState.IDLE,
     val autoMixProgress: Float = 0f,
     val autoMixBpm: Float? = null,
+    val autoMixPlanLabel: String? = null,
+    val autoMixKeyPair: String? = null,
+    val autoMixVocalSafe: Boolean = true,
+    val autoMixPreview: AutoMixPreview? = null,
+    val isMixRecovering: Boolean = false,
+    val manualMixPending: Boolean = false,
     val isAutoDJActive: Boolean = true,
     val autoDJStatus: String? = null,
     val error: String? = null,

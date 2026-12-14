@@ -33,14 +33,14 @@ object ExpressiveMotion {
     private const val FloatVisibilityThreshold = 0.0005f
 
     val FloatPressSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.85f,
+        dampingRatio = 0.88f,
         stiffness = 620f,
         visibilityThreshold = FloatVisibilityThreshold,
     )
 
     val FloatReleaseSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.78f,
-        stiffness = 440f,
+        dampingRatio = 0.88f,
+        stiffness = 460f,
         visibilityThreshold = FloatVisibilityThreshold,
     )
 
@@ -69,10 +69,10 @@ object ExpressiveMotion {
         stiffness = 520f,
     )
 
-    // Calm settle: subtle organic spring without wild bounce
+    // Calm settle: critically damped settle without rubbery bounce
     fun <T> appleBouncySpring() = spring<T>(
-        dampingRatio = 0.82f,
-        stiffness = 420f,
+        dampingRatio = 0.88f,
+        stiffness = 440f,
     )
 
     // Spatial springs: fluid deceleration with natural settle, zero bounce
@@ -113,27 +113,26 @@ object ExpressiveMotion {
     // Legacy alias
     fun <T> smoothSpring() = appleFluidSpring<T>()
 
-    private val EnterEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
-    private val ExitEase = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+    val AppleEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
-    // Pre-allocated transitions so NavHost never rebuilds transition specs on recomposition.
+    // Pre-allocated symmetric directional route transitions so push and pop settle cleanly without snapping off.
     private val CachedForwardEnter: EnterTransition =
-        fadeIn(tween(durationMillis = 220, delayMillis = 25, easing = EnterEase)) +
-            slideInHorizontally(tween(durationMillis = 260, easing = EnterEase)) { (it * 0.06f).toInt() } +
-            scaleIn(tween(durationMillis = 260, easing = EnterEase), initialScale = 0.98f)
+        fadeIn(tween(durationMillis = 250, easing = AppleEaseOut)) +
+            slideInHorizontally(tween(durationMillis = 260, easing = AppleEaseOut)) { (it * 0.06f).toInt() } +
+            scaleIn(tween(durationMillis = 260, easing = AppleEaseOut), initialScale = 0.985f)
 
     private val CachedForwardExit: ExitTransition =
-        fadeOut(tween(durationMillis = 130, easing = ExitEase)) +
-            slideOutHorizontally(tween(durationMillis = 180, easing = ExitEase)) { -(it * 0.04f).toInt() }
+        fadeOut(tween(durationMillis = 230, easing = AppleEaseOut)) +
+            slideOutHorizontally(tween(durationMillis = 240, easing = AppleEaseOut)) { -(it * 0.05f).toInt() }
 
     private val CachedBackEnter: EnterTransition =
-        fadeIn(tween(durationMillis = 220, delayMillis = 20, easing = EnterEase)) +
-            slideInHorizontally(tween(durationMillis = 260, easing = EnterEase)) { -(it * 0.05f).toInt() } +
-            scaleIn(tween(durationMillis = 260, easing = EnterEase), initialScale = 0.985f)
+        fadeIn(tween(durationMillis = 240, easing = AppleEaseOut)) +
+            slideInHorizontally(tween(durationMillis = 260, easing = AppleEaseOut)) { -(it * 0.05f).toInt() } +
+            scaleIn(tween(durationMillis = 260, easing = AppleEaseOut), initialScale = 0.985f)
 
     private val CachedBackExit: ExitTransition =
-        fadeOut(tween(durationMillis = 130, easing = ExitEase)) +
-            slideOutHorizontally(tween(durationMillis = 180, easing = ExitEase)) { (it * 0.06f).toInt() }
+        fadeOut(tween(durationMillis = 230, easing = AppleEaseOut)) +
+            slideOutHorizontally(tween(durationMillis = 240, easing = AppleEaseOut)) { (it * 0.06f).toInt() }
 
     fun forwardEnter(): EnterTransition = CachedForwardEnter
     fun forwardExit(): ExitTransition = CachedForwardExit

@@ -47,10 +47,7 @@ class UsbAudioStream(
         feedbackInterval: Int
 ) {
 
-    /** Native UsbAudioContext pointer. Exposed for NativeAudioEngine which
-     *  shares the same USB context for direct submitPcmToUrbs calls. */
-    var nativeHandle: Long = 0L
-        private set
+    @Volatile private var nativeHandle: Long = 0L
 
     init {
         nativeHandle = nativeUsbAudioCreate(
@@ -82,6 +79,7 @@ class UsbAudioStream(
      * @param altSetting Alternate setting number (1-4 typically)
      * @return True on success
      */
+    @Synchronized
     fun setAltSetting(altSetting: Int): Boolean {
         if (nativeHandle == 0L) return false
         return nativeUsbAudioSetAltSetting(nativeHandle, altSetting)
@@ -95,6 +93,7 @@ class UsbAudioStream(
      *                      (some DACs auto-detect from the data stream).
      * @return True on success
      */
+    @Synchronized
     fun setSampleRate(sampleRateHz: Int, clockSourceId: Int = 0): Boolean {
         if (nativeHandle == 0L) return false
         return nativeUsbAudioSetSampleRate(nativeHandle, sampleRateHz, clockSourceId)
@@ -104,6 +103,7 @@ class UsbAudioStream(
      * Start the USB audio stream. The pipeline fills naturally with
      * data from subsequent [write] calls.
      */
+    @Synchronized
     fun start(): Boolean {
         if (nativeHandle == 0L) return false
         return nativeUsbAudioStart(nativeHandle)
@@ -119,6 +119,7 @@ class UsbAudioStream(
      *
      * @param pcmBuffer Interleaved float PCM; length = frameCount * channelCount
      */
+    @Synchronized
     fun write(pcmBuffer: FloatArray) {
         if (nativeHandle == 0L) return
         nativeUsbAudioWrite(nativeHandle, pcmBuffer)
@@ -134,6 +135,7 @@ class UsbAudioStream(
      * @param pcmBuffer Raw PCM bytes (interleaved, little-endian)
      * @param encoding  Media3 PCM encoding constant (C.ENCODING_PCM_16BIT, etc.)
      */
+    @Synchronized
     fun writeRaw(pcmBuffer: ByteArray, encoding: Int) {
         if (nativeHandle == 0L) return
         val inputBitDepth = when (encoding) {
@@ -149,6 +151,7 @@ class UsbAudioStream(
      * Stop accepting new writes. Does NOT drain the pipeline.
      * Call [drainUrbs] after this to wait for all in-flight URBs to complete.
      */
+    @Synchronized
     fun stop() {
         if (nativeHandle == 0L) return
         nativeUsbAudioStop(nativeHandle)
@@ -158,12 +161,14 @@ class UsbAudioStream(
      * Reset the frame accumulator and residual buffer. Called on seek/flush
      * to prevent packet size jitter and boundary pops after a discontinuity.
      */
+    @Synchronized
     fun flush() {
         if (nativeHandle == 0L) return
         nativeFlush(nativeHandle)
     }
 
     /** Reap finished transfers while the player is loading the next audio. */
+    @Synchronized
     fun pump() {
         if (nativeHandle == 0L) return
         nativePump(nativeHandle)
@@ -179,6 +184,7 @@ class UsbAudioStream(
      *
      * @return Number of URBs successfully drained
      */
+    @Synchronized
     fun drainUrbs(): Int {
         if (nativeHandle == 0L) return 0
         return nativeDrainUrbs(nativeHandle)
@@ -187,6 +193,7 @@ class UsbAudioStream(
     /**
      * Release all native resources. The instance must not be used after this.
      */
+    @Synchronized
     fun release() {
         if (nativeHandle == 0L) return
         nativeUsbAudioDestroy(nativeHandle)

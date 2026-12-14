@@ -90,6 +90,24 @@ class AudioTagWriter @Inject constructor(
                     (downloadArtworkBytes(url) ?: downloadArtworkBytes(url))?.let(::normalizedArtwork)
                 }
 
+            if (NativeMediaBridge.isLoaded) {
+                val ok = NativeMediaBridge.embedMetadata(
+                    path = audioFile.absolutePath,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    artwork = artworkBytes,
+                    lyrics = lyrics,
+                    year = year,
+                )
+                if (ok) {
+                    Log.d(TAG, "Embedded native tags into ${audioFile.name}")
+                } else {
+                    Log.w(TAG, "Tagging skipped (structure not safely writable) for ${audioFile.name}")
+                }
+                return ok
+            }
+
             val kind = detectContainerKind(audioFile)
             val ok = when (kind) {
                 // A FLAC whose metadata chain doesn't parse cleanly is left
@@ -193,6 +211,10 @@ class AudioTagWriter @Inject constructor(
         lyrics: String? = null,
         year: String? = null,
     ): ByteArray {
+        if (NativeMediaBridge.isLoaded) {
+            NativeMediaBridge.buildId3v2Tag(title, artist, album, artworkBytes, lyrics, year)
+                ?.let { return it }
+        }
         val framesOut = ByteArrayOutputStream()
 
         if (title.isNotBlank()) {

@@ -66,6 +66,14 @@ float sanitizedHrtfHeadScale(float scale) noexcept {
     return std::clamp(scale, DspProcessor::kHrtfHeadScaleMin, DspProcessor::kHrtfHeadScaleMax);
 }
 
+// The three saved spatial presets use strengths 0.52, 0.74 and 0.94.
+// Intermediate values interpolate between the adjacent room responses.
+float roomPositionForStrength(float strength) noexcept {
+    constexpr float near = 0.52F, hall = 0.74F, dome = 0.94F;
+    return strength <= hall ? std::clamp((strength - near) / (hall - near), 0.0F, 1.0F)
+                            : 1.0F + std::clamp((strength - hall) / (dome - hall), 0.0F, 1.0F);
+}
+
 float sanitizedVocalSeparation(float separation) noexcept {
     if (!std::isfinite(separation)) return DspProcessor::kVocalSeparationDefault;
     return std::clamp(
@@ -183,7 +191,12 @@ void DspProcessor::configure(double sampleRate) noexcept {
     currentHrtfHeadScale_ = initialHeadScale;
     appliedHrtfHeadScale_ = initialHeadScale;
     spatialImmersion_.configure(sampleRate_, initialHeadScale);
+    spatialBassAlpha_ = static_cast<float>(-std::expm1(-2.0 * kPi * 220.0 / sampleRate_));
+    spatialTrebleAlpha_ = static_cast<float>(-std::expm1(-2.0 * kPi * 4000.0 / sampleRate_));
 
+    currentSpatialStrength_ = targetSpatialImmersionStrength_.load(std::memory_order_relaxed);
+    currentRoomPosition_ = roomPositionForStrength(currentSpatialStrength_);
+    currentVocalSeparation_ = targetVocalInstrumentSeparation_.load(std::memory_order_relaxed);
     currentSpatialWet_ = targetSpatialImmersionEnabled_.load(std::memory_order_acquire) ? 1.0F : 0.0F;
     rampPerFrame_ = static_cast<float>(1.0 / (sampleRate_ * 0.050));
     equalizerGainSmoothing_ = static_cast<float>(1.0 - std::exp(
@@ -298,6 +311,9 @@ void DspProcessor::reset() noexcept {
     airExciterFilter_.clear();
     crossfeed_.clear();
     spatialImmersion_.clear();
+    spatialBassState_.fill(0.0F);
+    spatialTrebleState_.fill(0.0F);
+    spatialBassMix_ = spatialTrebleMix_ = 0.0F;
     for (auto& band : equalizerBands_) band.clear();
     parametricEq_.reset();
     limiterGain_ = 1.0F;
@@ -347,6 +363,11 @@ void DspProcessor::setSpatialImmersionEnabled(bool enabled) noexcept {
 void DspProcessor::setSpatialImmersionStrength(float strength) noexcept {
     if (!std::isfinite(strength)) strength = 0.85F;
     targetSpatialImmersionStrength_.store(std::clamp(strength, 0.0F, 1.0F), std::memory_order_release);
+}
+
+void DspProcessor::setSpatialTone(float bass, float treble) noexcept {
+    targetSpatialBass_.store(std::isfinite(bass) ? std::clamp(bass, -0.5F, 0.5F) : 0.0F, std::memory_order_relaxed);
+    targetSpatialTreble_.store(std::isfinite(treble) ? std::clamp(treble, -0.5F, 0.5F) : 0.0F, std::memory_order_relaxed);
 }
 
 void DspProcessor::setHrtfHeadScale(float scale) noexcept {
@@ -680,10 +701,24 @@ void DspProcessor::process(
     const float spatialStrength = targetSpatialImmersionStrength_.load(std::memory_order_relaxed);
     const float vocalSeparation = targetVocalInstrumentSeparation_.load(std::memory_order_relaxed);
 
+    const float targetRoom = roomPositionForStrength(spatialStrength);
+    if (currentSpatialWet_ == 0.0F) {
+        currentSpatialStrength_ = spatialStrength;
+        currentRoomPosition_ = targetRoom;
+        currentVocalSeparation_ = vocalSeparation;
+    }
+    const bool spatialControlsMoving = currentSpatialStrength_ != spatialStrength ||
+        currentRoomPosition_ != targetRoom || currentVocalSeparation_ != vocalSeparation;
+
     const float crossfeedTarget = targetCrossfeed ? 1.0F : 0.0F;
     const float tubeWarmthTarget = targetTubeWarmth ? 1.0F : 0.0F;
     const float monoBassTarget = targetMonoBass ? 1.0F : 0.0F;
     const float spatialTarget = targetSpatial ? 1.0F : 0.0F;
+    const float bassTarget = targetSpatialBass_.load(std::memory_order_relaxed);
+    const float trebleTarget = targetSpatialTreble_.load(std::memory_order_relaxed);
+    const bool runTone = (channels == 2U || channels >= 6U) &&
+        (targetSpatial || currentSpatialWet_ > 0.0F) &&
+        (bassTarget != 0.0F || trebleTarget != 0.0F || spatialBassMix_ != 0.0F || spatialTrebleMix_ != 0.0F);
     const float outputHardLimit = protectionRequired ? kOutputCeiling : 1.0F;
     bool clarityTrimsDirty =
         (targetClarityTrimRevision_.load(std::memory_order_acquire) != appliedClarityTrimRevision_);
@@ -705,6 +740,13 @@ void DspProcessor::process(
             monoBassTarget - currentMonoBassWet_, -rampPerFrame_, rampPerFrame_);
         currentSpatialWet_ += std::clamp(
             spatialTarget - currentSpatialWet_, -rampPerFrame_, rampPerFrame_);
+
+        if (spatialControlsMoving) {
+            currentSpatialStrength_ += std::clamp(spatialStrength - currentSpatialStrength_, -rampPerFrame_, rampPerFrame_);
+            currentVocalSeparation_ += std::clamp(vocalSeparation - currentVocalSeparation_, -rampPerFrame_, rampPerFrame_);
+            const float roomStep = 2.0F * rampPerFrame_;
+            currentRoomPosition_ += std::clamp(targetRoom - currentRoomPosition_, -roomStep, roomStep);
+        }
 
         if (currentClarityWet_ < targetClarityMix) {
             currentClarityWet_ = std::min(targetClarityMix, currentClarityWet_ + rampPerFrame_);
@@ -974,14 +1016,28 @@ void DspProcessor::process(
                     chOut[0],
                     chOut[1],
                     currentSpatialWet_,
-                    spatialStrength,
-                    vocalSeparation,
-                    atmosBypassed);
+                    currentSpatialStrength_,
+                    currentVocalSeparation_,
+                    atmosBypassed,
+                    currentRoomPosition_);
             }
         } else if (channels >= 6U && currentSpatialWet_ > 0.0F) {
             spatialChainActive_ = true;
             spatialImmersion_.processMultichannelAtmos(
-                chOut, channels, currentSpatialWet_, spatialStrength, vocalSeparation);
+                chOut, channels, currentSpatialWet_, currentSpatialStrength_, currentVocalSeparation_);
+        }
+
+        if (runTone && currentSpatialWet_ > 0.0F) {
+            spatialBassMix_ += std::clamp(bassTarget - spatialBassMix_, -rampPerFrame_, rampPerFrame_);
+            spatialTrebleMix_ += std::clamp(trebleTarget - spatialTrebleMix_, -rampPerFrame_, rampPerFrame_);
+            for (std::size_t ch = 0; ch < channels; ++ch) {
+                const float sample = chOut[ch];
+                float& low = spatialBassState_[ch];
+                float& midLow = spatialTrebleState_[ch];
+                low += spatialBassAlpha_ * (sample - low);
+                midLow += spatialTrebleAlpha_ * (sample - midLow);
+                chOut[ch] += currentSpatialWet_ * (spatialBassMix_ * low + spatialTrebleMix_ * (sample - midLow));
+            }
         }
 
         float peak = 0.0F;
@@ -1046,6 +1102,15 @@ void DspProcessor::process(
     if (crossfeedChainActive_) crossfeed_.sanitizeState();
     if (channels == 2U && monoBassChainActive_) monoBassFilter_.sanitizeState(1U);
     if (spatialChainActive_) spatialImmersion_.sanitizeState();
+    if (runTone) {
+        for (std::size_t ch = 0; ch < channels; ++ch) {
+            auto scrub = [](float& value) {
+                if (!std::isfinite(value) || std::abs(value) < 1.0e-20F) value = 0.0F;
+            };
+            scrub(spatialBassState_[ch]);
+            scrub(spatialTrebleState_[ch]);
+        }
+    }
     if (tubeChainActive_) {
         for (std::size_t ch = 0; ch < channels; ++ch) {
             if (!std::isfinite(tubeLowPassState_[ch]) || std::abs(tubeLowPassState_[ch]) < 1.0e-20F) {
@@ -1082,6 +1147,9 @@ void DspProcessor::process(
     }
     if (spatialChainActive_ && !targetSpatial && currentSpatialWet_ == 0.0F) {
         spatialImmersion_.clear();
+        spatialBassState_.fill(0.0F);
+        spatialTrebleState_.fill(0.0F);
+        spatialBassMix_ = spatialTrebleMix_ = 0.0F;
         spatialChainActive_ = false;
     }
     if (tubeChainActive_ && !targetTubeWarmth && currentTubeWarmthWet_ == 0.0F) {

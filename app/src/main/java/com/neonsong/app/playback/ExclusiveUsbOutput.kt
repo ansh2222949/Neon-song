@@ -58,7 +58,7 @@ class ExclusiveUsbOutput @Inject constructor(
     @Volatile private var queuedBytes = 0
     @Volatile private var flushRequested = false
     @Volatile private var writerStop = false
-    private var writer: Thread? = null
+    @Volatile private var writer: Thread? = null
     @Volatile private var sourceEncoding = 0
     @Volatile private var configuredChannels = 0
     @Volatile private var configuredSourceBits = 0
@@ -371,17 +371,16 @@ class ExclusiveUsbOutput @Inject constructor(
     }
 
     /**
-     * Writes are blocking and consume the Media3 buffer. Reporting "pending"
-     * while the ISO stream is merely alive makes ExoPlayer wait to drain an
-     * AudioTrack that does not exist — next-track / seek stalls for seconds.
-     */
-    /**
      * ExoPlayer treats "no pending data" as "the sink is idle" and drops to
      * BUFFERING between DASH chunks. While exclusive USB is playing, the
      * isochronous pipeline is that pending audio.
      */
     fun hasPendingData(): Boolean =
         active && (queuedBytes > 0 || (!paused && stream?.isAlive == true))
+
+    fun hasQueuedWrites(): Boolean = synchronized(pcmLock) {
+        active && !writerStop && (queuedBytes > 0 || writingInProgress) && writer?.isAlive == true
+    }
 
     fun flush() {
         synchronized(pcmLock) {
@@ -792,6 +791,7 @@ class ExclusiveUsbOutput @Inject constructor(
                     return@synchronized FLUSH_MARKER
                 }
                 if (paused || pcmQueue.isEmpty()) return@synchronized IDLE_MARKER
+                writingInProgress = true
                 val chunk = pcmQueue.removeFirst()
                 queuedBytes = (queuedBytes - chunk.byteSize).coerceAtLeast(0)
                 chunk
@@ -806,10 +806,10 @@ class ExclusiveUsbOutput @Inject constructor(
                 continue
             }
             if (!target.isAlive) {
+                writingInProgress = false
                 synchronized(pcmLock) { recycleChunkLocked(next) }
                 break
             }
-            writingInProgress = true
             lastWriteElapsedMs = SystemClock.elapsedRealtime()
             val writeOk = try {
                 if (next.floats != null) {

@@ -214,6 +214,12 @@ fun SpotifyIntegrationSheet(
                 }
             }
 
+            TextButton(onClick = onOpenExternalImport) {
+                Icon(Icons.Filled.Link, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Import a public playlist link")
+            }
+
             // Real-time batch import progress card
             AnimatedVisibility(visible = importProgress != null) {
                 if (importProgress != null) {
@@ -492,7 +498,7 @@ fun SpotifyIntegrationSheet(
                     // Error Notice / Spotify Developer Premium Policy Alert
                     if (!errorMessage.isNullOrBlank()) {
                         item(key = "spotify_error_notice") {
-                            val isPremiumError = errorMessage.contains("premium", ignoreCase = true) || errorMessage.contains("403", ignoreCase = true)
+                            val isPremiumError = errorMessage.contains("premium", ignoreCase = true)
                             val alertShape = remember { SquircleShape(16.dp) }
                             Box(
                                 modifier = Modifier
@@ -526,7 +532,7 @@ fun SpotifyIntegrationSheet(
 
                                     Text(
                                         text = if (isPremiumError) {
-                                            "Spotify requires the developer account that created this Client ID to have an Active Spotify Premium subscription.\n\nDon't have Spotify Premium? You can still import ANY Spotify playlist for 100% free using our built-in URL Importer below!"
+                                            "Spotify requires Premium for this developer account. Use a public playlist link to import without account access."
                                         } else {
                                             errorMessage
                                         },
@@ -535,28 +541,7 @@ fun SpotifyIntegrationSheet(
                                         lineHeight = 18.sp,
                                     )
 
-                                    if (isPremiumError) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(SquircleShape(12.dp))
-                                                .background(SpotifyGreen)
-                                                .bounceClick {
-                                                    onOpenExternalImport()
-                                                }
-                                                .padding(vertical = 11.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = "Import via Playlist Link (Free • No Premium)",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.Black,
-                                                ),
-                                            )
-                                        }
-                                    }
+
                                 }
                             }
                         }

@@ -1,6 +1,13 @@
 package com.neonsong.app
 
 import android.Manifest
+import android.animation.ValueAnimator
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.view.View
+import android.view.animation.PathInterpolator
+import androidx.core.animation.doOnEnd
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -54,6 +61,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     @Inject
     lateinit var appLocaleManager: AppLocaleManager
 
+    @Inject
+    lateinit var ytMusicLibraryManager: dagger.Lazy<com.neonsong.app.data.ytmusic.YtMusicLibraryManager>
+
+    @Inject
+    lateinit var ytMusicSyncManager: dagger.Lazy<com.neonsong.app.data.ytmusic.YtMusicSyncManager>
+
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun attachBaseContext(newBase: Context) {
@@ -94,23 +107,71 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         handleSpotifyAuthIntent(intent)
         handlePlaybackIntent(intent)
         handleNavigationIntent(intent)
+        val logoFlight = com.neonsong.app.ui.common.HomeLogoFlight(
+            enabled = savedInstanceState == null && splashScreen != null && ValueAnimator.areAnimatorsEnabled(),
+        )
         runCatching {
             splashScreen?.setOnExitAnimationListener { provider ->
                 runCatching {
-                    provider.view.animate()
-                        .alpha(0f)
-                        .scaleX(1.025f)
-                        .scaleY(1.025f)
-                        .setDuration(260L)
-                        .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
-                        .withEndAction { runCatching { provider.remove() } }
-                        .start()
+                    val splash = provider.view
+                    if (!ValueAnimator.areAnimatorsEnabled()) {
+                        logoFlight.finished = true
+                        provider.remove()
+                        return@setOnExitAnimationListener
+                    }
+                    // Android can supply an icon-less splash after a task or package restart.
+                    val icon = launchLogo(splash, runCatching { provider.iconView }.getOrNull())
+                    if (icon == null) {
+                        logoFlight.finished = true
+                        provider.remove()
+                        return@setOnExitAnimationListener
+                    }
+                    // Only the logo gets a temporary layer. Raise contrast as the colour
+                    // drains out, then let the first ready screen show through.
+                    val matrix = ColorMatrix()
+                    val paint = Paint()
+                    val canTint = icon.isHardwareAccelerated && icon !is android.view.SurfaceView
+                    if (canTint) icon.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                    ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 420L
+                        interpolator = PathInterpolator(0.32f, 0f, 0.35f, 1f)
+                        addUpdateListener { animator ->
+                            val t = animator.animatedFraction
+                            if (canTint) {
+                                val ink = (t / 0.72f).coerceAtMost(1f)
+                                matrix.setSaturation(1f - ink)
+                                val values = matrix.array
+                                val contrast = 1f + 1.35f * ink
+                                for (row in 0..2) {
+                                    val base = row * 5
+                                    for (channel in 0..2) values[base + channel] *= contrast
+                                    values[base + 4] = 116f * (1f - contrast)
+                                }
+                                paint.colorFilter = ColorMatrixColorFilter(matrix)
+                                icon.setLayerPaint(paint)
+                            }
+                            val exit = ((t - 0.63f) / 0.37f).coerceIn(0f, 1f)
+                            if (exit > 0f) logoFlight.exiting = true
+                            icon.scaleX = if (logoFlight.destination.isEmpty) 1f - 0.10f * exit else 1f
+                            icon.scaleY = icon.scaleX
+                            splash.alpha = 1f - exit
+                        }
+                        doOnEnd {
+                            runCatching { provider.remove() }
+                            logoFlight.released = true
+                        }
+                        start()
+                    }
                 }.onFailure {
+                    logoFlight.finished = true
                     android.util.Log.w(STARTUP_TAG, "Splash exit animation skipped", it)
                     runCatching { provider.remove() }
                 }
             }
-        }.onFailure { android.util.Log.w(STARTUP_TAG, "Splash exit listener unavailable", it) }
+        }.onFailure {
+            logoFlight.finished = true
+            android.util.Log.w(STARTUP_TAG, "Splash exit listener unavailable", it)
+        }
         runCatching {
             enableEdgeToEdge(
                 statusBarStyle = androidx.activity.SystemBarStyle.auto(
@@ -145,14 +206,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     }
                 }
                 androidx.compose.runtime.CompositionLocalProvider(
+                    com.neonsong.app.ui.common.LocalHomeLogoFlight provides logoFlight,
                     androidx.compose.ui.platform.LocalViewConfiguration provides customViewConfig
                 ) {
                     val navController = rememberNavController()
                     val backStackEntry by navController.currentBackStackEntryAsState()
                     val hasBottomNavigation = backStackEntry?.destination?.route == Screen.MainShell.route
 
-                    PlayerHost(hasBottomNavigation = hasBottomNavigation) {
-                        NeonSongNavHost(navController)
+                    com.neonsong.app.ui.common.HomeLogoHost(logoFlight) {
+                        PlayerHost(hasBottomNavigation = hasBottomNavigation) {
+                            NeonSongNavHost(navController)
+                        }
                     }
                 }
             }
@@ -176,6 +240,37 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         }
     }
 
+    private fun launchLogo(splash: View, systemIcon: View?): View? {
+        val brand = com.neonsong.app.ui.common.NeonBrand
+        val photo = brand.photo
+        if (systemIcon != null && photo == null && brand.AppIconRes == R.drawable.beru_icon_3d) return systemIcon
+        val host = splash as? android.view.ViewGroup ?: return systemIcon
+        val size = minOf(host.width, host.height, (192f * resources.displayMetrics.density).toInt())
+        if (size <= 0) return systemIcon
+        val view = android.widget.ImageView(this).apply {
+            if (photo != null) setImageBitmap(photo) else setImageResource(brand.AppIconRes)
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setOval(0, 0, size, size)
+                }
+            }
+            clipToOutline = true
+            val left = (host.width - size) / 2
+            val top = (host.height - size) / 2
+            layout(left, top, left + size, top + size)
+        }
+        host.overlay.add(view)
+        systemIcon?.alpha = 0f
+        return view
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runCatching { ytMusicLibraryManager.get().onForeground() }
+        runCatching { ytMusicSyncManager.get().onForeground() }
+    }
+
     override fun onResume() {
         super.onResume()
     }
@@ -187,6 +282,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      */
     override fun onStop() {
         super.onStop()
+        runCatching { ytMusicSyncManager.get().onBackground() }
         com.neonsong.app.diagnostics.AppLog.flush()
     }
 
@@ -204,11 +300,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         super.onDestroy()
     }
 
-    private fun handlePlaybackIntent(intent: Intent?) {
+    private fun handlePlaybackIntent(intent: Intent?, newIntent: Boolean = false) {
         if (intent?.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {
-            val playbackIntent = Intent(this, com.neonsong.app.playback.MusicPlaybackService::class.java)
-                .setAction(intent.action)
-            intent.extras?.let { playbackIntent.putExtras(it) }
+            // Never turn an unidentified external activity intent into a trusted service start.
+            // System media-session voice searches also have a separate onPlayFromSearch path.
+            if (Build.VERSION.SDK_INT < 35) return
+            val source = if (newIntent) currentCaller else initialCaller
+            val sourcePackage = source.getPackage() ?: return
+            if (!com.neonsong.app.playback.MediaBrowserAccess.allowed(packageManager, sourcePackage, source.uid)) return
+            val playbackIntent = com.neonsong.app.playback.PlaybackRequests.create(this, intent.action)
+            for (key in listOf(android.app.SearchManager.QUERY, android.provider.MediaStore.EXTRA_MEDIA_TITLE,
+                android.provider.MediaStore.EXTRA_MEDIA_ARTIST, android.provider.MediaStore.EXTRA_MEDIA_ALBUM)) {
+                intent.getStringExtra(key)?.takeIf { it.length <= 512 }?.let { playbackIntent.putExtra(key, it) }
+            }
             androidx.core.content.ContextCompat.startForegroundService(this, playbackIntent)
             return
         }
@@ -226,12 +330,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     }
 
     private fun handleNavigationIntent(intent: Intent?) {
-        if (intent == null) return
-        val isDownloadsTarget = intent.action == com.neonsong.app.data.download.TrackDownloadManager.ACTION_VIEW_DOWNLOADS ||
-            intent.getStringExtra(com.neonsong.app.data.download.TrackDownloadManager.EXTRA_NAVIGATE_TO) == Screen.Downloads.route
-        if (isDownloadsTarget) {
-            runCatching { appRouteNavigator.get().navigateTo(Screen.Downloads.route) }
+        if (intent?.component?.className != "com.neonsong.app.NotificationEntry") return
+        val route = when (intent.action) {
+            com.neonsong.app.data.download.TrackDownloadManager.ACTION_VIEW_DOWNLOADS -> Screen.Downloads.route
+            com.neonsong.app.playback.WatchPlaybackService.ACTION_OPEN_WATCH_PLAYER ->
+                intent.getStringExtra(com.neonsong.app.data.download.TrackDownloadManager.EXTRA_NAVIGATE_TO)
+                    ?.takeIf { it.length <= 8192 && it.matches(Regex("watch_player/[A-Za-z0-9_-]{11}\\?title=[^&#]*&channel=[^&#]*&thumb=[^&#]*")) }
+            else -> null
         }
+        if (route != null) appRouteNavigator.get().navigateTo(route)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -239,13 +346,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         setIntent(intent)
         runCatching { lastFmAuthCallback.capture(intent) }
         handleSpotifyAuthIntent(intent)
-        handlePlaybackIntent(intent)
+        handlePlaybackIntent(intent, newIntent = true)
         handleNavigationIntent(intent)
     }
 
     private fun handleSpotifyAuthIntent(intent: Intent?) {
         val uri = intent?.data ?: return
-        val isSpotifyScheme = (uri.scheme == "neonsong" && (uri.host == "spotify-auth-callback" || uri.host == "callback" || uri.path?.contains("callback") == true)) ||
+        if (intent.action != Intent.ACTION_VIEW) return
+        val isSpotifyScheme = (uri.scheme == "neonsong" && (uri.host == "spotify-auth-callback" || uri.host == "callback")) ||
             (uri.scheme == "com.neonsong.app")
         if (isSpotifyScheme) {
             lifecycleScope.launch {

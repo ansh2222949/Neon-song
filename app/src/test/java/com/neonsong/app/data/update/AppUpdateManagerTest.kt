@@ -91,7 +91,7 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun evaluateApkInstallability_warnsOnSigningKeyMismatchAndAllowsMatchingUpgrade() {
+    fun evaluateApkInstallability_blocksSigningKeyMismatchAndAllowsMatchingUpgrade() {
         val mismatch = AppUpdateManager.evaluateApkInstallability(
             expectedPackageName = "com.neonsong.app",
             installedVersionCode = 25L,
@@ -101,9 +101,9 @@ class AppUpdateManagerTest {
             archiveVersionName = "5.0.0",
             archiveSigningDigests = setOf("newkey"),
         )
-        assertThat(mismatch.canInstall).isTrue()
+        assertThat(mismatch.canInstall).isFalse()
         assertThat(mismatch.signatureMismatch).isTrue()
-        assertThat(mismatch.message).contains("Signing key differs")
+        assertThat(mismatch.message).contains("blocked")
 
         val validUpgrade = AppUpdateManager.evaluateApkInstallability(
             expectedPackageName = "com.neonsong.app",
@@ -120,6 +120,19 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun rejectsUntrustedUpdateSourcesAndIncompleteSignerSets() {
+        assertThat(AppUpdateManager.buildUpdateSourceUrls("http://example.com")).hasSize(2)
+        assertThat(AppUpdateManager.buildUpdateSourceUrls(AppUpdateManager.DEFAULT_MANIFEST_URL)).hasSize(2)
+        assertThat(AppUpdateManager.selectPreferredApkAsset(listOf("NeonSong.apk" to "http://example.com/app.apk"))).isNull()
+        for (signers in listOf(emptySet(), setOf("expected", "extra"))) {
+            val result = AppUpdateManager.evaluateApkInstallability(
+                "com.neonsong.app", 25L, setOf("expected"), "com.neonsong.app", 26L, "test", signers,
+            )
+            assertThat(result.canInstall).isFalse()
+        }
+    }
+
+    @Test
     fun isNewerVersion_comparesSemanticVersionNumbersAccurately() {
         val prefs = mockk<SharedPreferences>(relaxed = true)
         every { prefs.getString(any(), any()) } returns ""
@@ -129,7 +142,7 @@ class AppUpdateManagerTest {
 
         val manager = AppUpdateManager(context, okHttpClient)
 
-        assertThat(manager.isNewerVersion("5.0.0", "4.2.5")).isTrue()
+        assertThat(manager.isNewerVersion("5.0.2", "5.0.0")).isTrue()
         assertThat(manager.isNewerVersion("5.0.1", "5.0.0")).isTrue()
         assertThat(manager.isNewerVersion("4.2.5", "4.2.5")).isFalse()
         assertThat(manager.isNewerVersion("4.2.4", "4.2.5")).isFalse()

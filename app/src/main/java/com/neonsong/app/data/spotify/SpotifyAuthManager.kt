@@ -101,17 +101,22 @@ class SpotifyAuthManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
     private val authClient = okHttpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .cache(null)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val refreshMutex = Mutex()
 
-    // Transient in-memory PKCE challenge state for callback validation
-    @Volatile private var pendingCodeVerifier: String? = null
-    @Volatile private var pendingState: String? = null
+    @Serializable
+    private class PendingLogin(
+        val state: String, val verifier: String, val redirect: String, val clientId: String, val created: Long,
+    )
 
     object PreferencesKeys {
+        val PENDING_LOGIN = stringPreferencesKey("spotify_pending_login")
         val SPOTIFY_CLIENT_ID = stringPreferencesKey("spotify_client_id")
         val SPOTIFY_REDIRECT_URI = stringPreferencesKey("spotify_redirect_uri")
         val SPOTIFY_ACCESS_TOKEN = stringPreferencesKey("spotify_access_token")
@@ -160,7 +165,10 @@ class SpotifyAuthManager @Inject constructor(
      * Updates or sets a custom Spotify developer Client ID if not using default.
      */
     suspend fun setClientId(clientId: String) {
-        dataStore.edit { it[PreferencesKeys.SPOTIFY_CLIENT_ID] = clientId.trim() }
+        dataStore.edit {
+            it.remove(PreferencesKeys.PENDING_LOGIN)
+            it[PreferencesKeys.SPOTIFY_CLIENT_ID] = clientId.trim()
+        }
     }
 
     private suspend fun getClientId(): String {
@@ -173,7 +181,10 @@ class SpotifyAuthManager @Inject constructor(
      * Updates or sets a custom Spotify Redirect URI if configured differently in developer dashboard.
      */
     suspend fun setRedirectUri(redirectUri: String) {
-        dataStore.edit { it[PreferencesKeys.SPOTIFY_REDIRECT_URI] = redirectUri.trim() }
+        dataStore.edit {
+            it.remove(PreferencesKeys.PENDING_LOGIN)
+            it[PreferencesKeys.SPOTIFY_REDIRECT_URI] = redirectUri.trim()
+        }
     }
 
     suspend fun getRedirectUri(): String {
@@ -190,11 +201,11 @@ class SpotifyAuthManager @Inject constructor(
         val challenge = generateCodeChallenge(verifier)
         val state = UUID.randomUUID().toString()
 
-        pendingCodeVerifier = verifier
-        pendingState = state
-
         val clientId = getClientId()
         val redirectUri = getRedirectUri()
+
+        val pending = PendingLogin(state, verifier, redirectUri, clientId, System.currentTimeMillis())
+        dataStore.edit { it[PreferencesKeys.PENDING_LOGIN] = json.encodeToString(PendingLogin.serializer(), pending) }
 
         Uri.parse(SpotifyAuthConfig.AUTH_URL).buildUpon()
             .appendQueryParameter("client_id", clientId)
@@ -231,36 +242,33 @@ class SpotifyAuthManager @Inject constructor(
      */
     suspend fun handleAuthRedirect(redirectUri: Uri): Result<SpotifyTokenResponse> = withContext(Dispatchers.IO) {
         try {
-            val error = redirectUri.getQueryParameter("error")
-            if (!error.isNullOrBlank()) {
-                return@withContext Result.failure(IllegalStateException("Spotify Auth Error: $error"))
+            val returnedState = redirectUri.getQueryParameters("state").singleOrNull()
+                ?.takeIf { it.isNotBlank() } ?: return@withContext Result.failure(SecurityException("Missing login state"))
+            var accepted: PendingLogin? = null
+            dataStore.edit { prefs ->
+                val raw = prefs[PreferencesKeys.PENDING_LOGIN] ?: return@edit
+                val request = runCatching { json.decodeFromString(PendingLogin.serializer(), raw) }.getOrNull()
+                if (request == null || System.currentTimeMillis() - request.created !in 0L..600_000L) {
+                    prefs.remove(PreferencesKeys.PENDING_LOGIN)
+                    return@edit
+                }
+                if (request.state != returnedState || request.verifier.isBlank() ||
+                    redirectUri.fragment != null ||
+                    redirectUri.buildUpon().clearQuery().build().toString() != request.redirect) return@edit
+                prefs.remove(PreferencesKeys.PENDING_LOGIN)
+                accepted = request
             }
-
-            val returnedState = redirectUri.getQueryParameter("state")
-            val expectedState = pendingState
-            if (expectedState != null && returnedState != expectedState) {
-                return@withContext Result.failure(SecurityException("State mismatch: possible CSRF attempt"))
+            val request = accepted ?: return@withContext Result.failure(SecurityException("Invalid or expired login"))
+            if (redirectUri.getQueryParameter("error") != null) {
+                return@withContext Result.failure(IllegalStateException("Spotify login declined"))
             }
-
-            val authCode = redirectUri.getQueryParameter("code")
-                ?: return@withContext Result.failure(IllegalStateException("No authorization code in redirect URI"))
-
-            val verifier = pendingCodeVerifier
-                ?: return@withContext Result.failure(IllegalStateException("Missing code_verifier for PKCE exchange"))
-
-            val tokenResult = exchangeAuthCodeForTokens(authCode, verifier)
-            tokenResult.onSuccess { response ->
-                saveTokens(
-                    accessToken = response.accessToken,
-                    refreshToken = response.refreshToken,
-                    expiresInSec = response.expiresIn,
-                )
-                pendingCodeVerifier = null
-                pendingState = null
+            val code = redirectUri.getQueryParameters("code").singleOrNull()?.takeIf { it.isNotBlank() }
+                ?: return@withContext Result.failure(IllegalStateException("Missing login code"))
+            exchangeAuthCodeForTokens(code, request.verifier, request.clientId, request.redirect).onSuccess { response ->
+                saveTokens(response.accessToken, response.refreshToken, response.expiresIn)
             }
-            tokenResult
         } catch (e: Exception) {
-            Log.e(TAG, "Error handling Spotify auth redirect", e)
+            Log.e(TAG, "Error handling Spotify auth redirect")
             Result.failure(e)
         }
     }
@@ -268,9 +276,9 @@ class SpotifyAuthManager @Inject constructor(
     /**
      * Exchanges code for initial access and refresh tokens.
      */
-    private suspend fun exchangeAuthCodeForTokens(code: String, verifier: String): Result<SpotifyTokenResponse> = withContext(Dispatchers.IO) {
-        val clientId = getClientId()
-        val redirectUri = getRedirectUri()
+    private suspend fun exchangeAuthCodeForTokens(
+        code: String, verifier: String, clientId: String, redirectUri: String,
+    ): Result<SpotifyTokenResponse> = withContext(Dispatchers.IO) {
         val formBody = FormBody.Builder()
             .add("client_id", clientId)
             .add("grant_type", "authorization_code")
@@ -348,8 +356,8 @@ class SpotifyAuthManager @Inject constructor(
                 expiresInSec = response.expiresIn,
             )
             Log.i(TAG, "Spotify access token refreshed successfully!")
-        }.onFailure { error ->
-            Log.e(TAG, "Failed to refresh Spotify token. Clearing session", error)
+        }.onFailure {
+            Log.e(TAG, "Failed to refresh Spotify token. Clearing session")
             logout()
         }
         result
@@ -358,17 +366,16 @@ class SpotifyAuthManager @Inject constructor(
     private fun executeTokenRequest(request: Request): Result<SpotifyTokenResponse> {
         return try {
             authClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
                 if (response.isSuccessful) {
+                    val body = response.body?.string().orEmpty()
                     val tokenResponse = json.decodeFromString<SpotifyTokenResponse>(body)
                     Result.success(tokenResponse)
                 } else {
-                    val errorMsg = "HTTP ${response.code}: $body"
-                    Result.failure(IOException(errorMsg))
+                    Result.failure(IOException("Spotify token request failed (HTTP ${response.code})"))
                 }
             }
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (_: Exception) {
+            Result.failure(IOException("Spotify token request failed"))
         }
     }
 
@@ -400,12 +407,11 @@ class SpotifyAuthManager @Inject constructor(
      */
     suspend fun logout() = withContext(Dispatchers.IO) {
         dataStore.edit { prefs ->
+            prefs.remove(PreferencesKeys.PENDING_LOGIN)
             prefs.remove(PreferencesKeys.SPOTIFY_ACCESS_TOKEN)
             prefs.remove(PreferencesKeys.SPOTIFY_REFRESH_TOKEN)
             prefs.remove(PreferencesKeys.SPOTIFY_EXPIRES_AT_MS)
         }
-        pendingCodeVerifier = null
-        pendingState = null
     }
 
     // --- PKCE Crypto Primitives ---

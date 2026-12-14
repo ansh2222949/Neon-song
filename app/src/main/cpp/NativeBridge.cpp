@@ -3,6 +3,7 @@
 #include "PcmConverter.h"
 
 #include <jni.h>
+#include "NativeHandles.h"
 
 #include <algorithm>
 #include <array>
@@ -17,8 +18,10 @@ namespace {
 using neonsong::audio::AudioEngine;
 using neonsong::audio::PcmFormat;
 
-AudioEngine* fromHandle(jlong handle) noexcept {
-    return reinterpret_cast<AudioEngine*>(static_cast<std::uintptr_t>(handle));
+neonsong::NativeHandles<AudioEngine, 1> handles;
+
+auto fromHandle(jlong handle) noexcept {
+    return handles.acquire(handle);
 }
 
 bool parseFormat(jint value, PcmFormat& format) noexcept {
@@ -91,8 +94,7 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_neonsong_app_playback_NativeAudioEngine_nativeCreate(
     JNIEnv*,
     jobject) {
-    const auto pointer = reinterpret_cast<std::uintptr_t>(new (std::nothrow) AudioEngine());
-    return static_cast<jlong>(pointer);
+    return handles.add(std::shared_ptr<AudioEngine>(new (std::nothrow) AudioEngine()));
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -100,7 +102,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeDestroy(
     JNIEnv*,
     jobject,
     jlong handle) {
-    delete fromHandle(handle);
+    handles.erase(handle);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -109,7 +111,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeStart(
     jobject,
     jlong handle,
     jint preferredOutputSampleRate) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine == nullptr) return JNI_FALSE;
     try {
         return engine->start(preferredOutputSampleRate) ? JNI_TRUE : JNI_FALSE;
@@ -125,7 +127,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeStop(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) engine->stop();
+    if (auto engine = fromHandle(handle); engine != nullptr) engine->stop();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -133,7 +135,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeIsRunning(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return (engine != nullptr && engine->isRunning()) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -142,7 +144,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeFlushOutput(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) engine->flushOutput();
+    if (auto engine = fromHandle(handle); engine != nullptr) engine->flushOutput();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -151,7 +153,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetPlaying(
     jobject,
     jlong handle,
     jboolean playing) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setPlaying(playing == JNI_TRUE);
     }
 }
@@ -162,7 +164,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetOutputVolume(
     jobject,
     jlong handle,
     jfloat volume) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setOutputVolume(volume);
     }
 }
@@ -173,7 +175,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetStudioMasterClarity(
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setStudioMasterClarity(enabled == JNI_TRUE);
     }
 }
@@ -184,7 +186,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetBauerCrossfeedEnabled(
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setBauerCrossfeedEnabled(enabled == JNI_TRUE);
     }
 }
@@ -195,7 +197,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetAnalogTubeWarmthEnable
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setAnalogTubeWarmthEnabled(enabled == JNI_TRUE);
     }
 }
@@ -206,7 +208,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetMonoBassEnabled(
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setMonoBassEnabled(enabled == JNI_TRUE);
     }
 }
@@ -217,7 +219,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetSpatialImmersionEnable
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setSpatialImmersionEnabled(enabled == JNI_TRUE);
     }
 }
@@ -228,8 +230,16 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetSpatialImmersionStreng
     jobject,
     jlong handle,
     jfloat strength) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setSpatialImmersionStrength(strength);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetSpatialTone(
+    JNIEnv*, jobject, jlong handle, jfloat bass, jfloat treble) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
+        engine->setSpatialTone(bass, treble);
     }
 }
 
@@ -238,7 +248,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeIsSpatialImmersionEnabled
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->isSpatialImmersionEnabled() ? JNI_TRUE : JNI_FALSE;
     }
     return JNI_FALSE;
@@ -260,7 +270,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetHrtfHeadScale(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->getHrtfHeadScale();
     }
     return neonsong::audio::DspProcessor::kHrtfHeadScaleDefault;
@@ -368,7 +378,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetBitPerfect(
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setBitPerfect(enabled == JNI_TRUE);
     }
 }
@@ -379,7 +389,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetBtAacOptimization(
     jobject,
     jlong handle,
     jboolean enabled) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setBtAacOptimizationEnabled(enabled == JNI_TRUE);
     }
 }
@@ -389,7 +399,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeIsBitPerfect(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return (engine != nullptr && engine->isBitPerfect()) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -402,7 +412,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetEqualizer(
     jlong handle,
     jboolean enabled,
     jfloatArray gainsDb) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine == nullptr || gainsDb == nullptr ||
         env->GetArrayLength(gainsDb) !=
             static_cast<jsize>(neonsong::audio::DspProcessor::kEqualizerBandCount)) {
@@ -422,7 +432,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeConfigureMediaProcessor(
     jint inputSampleRate,
     jint outputSampleRate,
     jint channelCount) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         try {
             return engine->configureMediaProcessor(
                 inputSampleRate, outputSampleRate, channelCount) ? JNI_TRUE : JNI_FALSE;
@@ -447,7 +457,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeProcessMediaPcm(
     jint frameCount,
     jint encoding,
     jint channelCount) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     PcmFormat format{};
     DirectSlice inSlice{};
     DirectSlice outSlice{};
@@ -505,7 +515,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeFlushMediaProcessor(
     jobject outputBuffer,
     jint outputByteOffset,
     jint channelCount) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     DirectSlice outSlice{};
     if (engine == nullptr ||
         channelCount < 1 ||
@@ -537,7 +547,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeResetMediaProcessor(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         runJniSafe([&]() {
             engine->resetMediaProcessor();
         });
@@ -556,7 +566,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeWriteDeckPcm(
     jint encoding,
     jint inputSampleRate,
     jint inputChannelCount) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine == nullptr) return -3;
     if (deckId < 0 || deckId >= static_cast<jint>(AudioEngine::kDeckCount)) return -4;
 
@@ -614,7 +624,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeFlushDeck(
     jobject,
     jlong handle,
     jint deckId) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->flushDeck(deckId);
     }
 }
@@ -625,7 +635,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetDeckBufferedFrames(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return static_cast<jlong>(engine->deckBufferedFrames(deckId));
     }
     return 0L;
@@ -638,7 +648,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetDeckVolume(
     jlong handle,
     jint deckId,
     jfloat volume) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setDeckVolume(deckId, volume);
     }
 }
@@ -649,7 +659,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetCrossfade(
     jobject,
     jlong handle,
     jfloat progress) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setCrossfadeProgress(progress);
     }
 }
@@ -659,7 +669,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetCrossfade(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->crossfadeProgress();
     }
     return 0.0F;
@@ -673,7 +683,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetDeckPlaybackParameters
     jint deckId,
     jfloat speed,
     jfloat pitch) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setDeckPlaybackParameters(deckId, speed, pitch);
     }
 }
@@ -684,7 +694,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetDeckSpeed(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->deckSpeed(deckId);
     }
     return 1.0F;
@@ -696,7 +706,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetDeckPitch(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->deckPitch(deckId);
     }
     return 1.0F;
@@ -709,7 +719,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetDeckTimeRatio(
     jlong handle,
     jint deckId,
     jfloat ratio) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setDeckTimeRatio(deckId, ratio);
     }
 }
@@ -720,7 +730,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetDeckTimeRatio(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->deckTimeRatio(deckId);
     }
     return 1.0F;
@@ -733,7 +743,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeSetDeckPlaying(
     jlong handle,
     jint deckId,
     jboolean playing) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->setDeckPlaying(deckId, playing == JNI_TRUE);
     }
 }
@@ -744,7 +754,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeIsDeckPlaying(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->isDeckPlaying(deckId) ? JNI_TRUE : JNI_FALSE;
     }
     return JNI_FALSE;
@@ -756,7 +766,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeDrainDeckResampler(
     jobject,
     jlong handle,
     jint deckId) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         engine->drainDeckResampler(deckId);
     }
 }
@@ -767,7 +777,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeIsDeckResamplerDrained(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->isDeckResamplerDrained(deckId) ? JNI_TRUE : JNI_FALSE;
     }
     return JNI_TRUE;
@@ -779,7 +789,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetDeckFramesRendered(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return static_cast<jlong>(engine->deckFramesRendered(deckId));
     }
     return 0L;
@@ -791,7 +801,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeIsDeckWsolaDrained(
     jobject,
     jlong handle,
     jint deckId) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return engine->isDeckWsolaDrained(deckId) ? JNI_TRUE : JNI_FALSE;
     }
     return JNI_TRUE;
@@ -802,7 +812,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeGetPresentationLatencyUs(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (const auto* engine = fromHandle(handle); engine != nullptr) {
+    if (const auto engine = fromHandle(handle); engine != nullptr) {
         return static_cast<jlong>(engine->presentationLatencyUs());
     }
     return 0L;
@@ -818,7 +828,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeWriteProcessedPcm(
     jint frameCount,
     jint inputSampleRate,
     jint inputChannelCount) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     DirectSlice slice{};
     if (engine == nullptr || frameCount <= 0 || inputSampleRate <= 0 ||
         (inputChannelCount != 1 && inputChannelCount != 2) ||
@@ -850,7 +860,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeFlushResampler(
     JNIEnv*,
     jobject,
     jlong handle) {
-    if (auto* engine = fromHandle(handle); engine != nullptr) {
+    if (auto engine = fromHandle(handle); engine != nullptr) {
         runJniSafe([&]() {
             engine->flushResampler();
         });
@@ -862,7 +872,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeOutputSampleRate(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : engine->outputSampleRate();
 }
 
@@ -871,7 +881,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeBufferedFrames(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jlong>(engine->bufferedFrames());
 }
 
@@ -880,7 +890,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeUnderrunCount(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jlong>(engine->underrunCount());
 }
 
@@ -889,7 +899,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeRenderedFrames(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jlong>(engine->renderedFrames());
 }
 
@@ -898,7 +908,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeRequestedSampleRate(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : engine->requestedSampleRate();
 }
 
@@ -907,7 +917,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeStreamOpenCount(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jlong>(engine->streamOpenCount());
 }
 
@@ -916,7 +926,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeStreamRestartCount(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jlong>(engine->streamRestartCount());
 }
 
@@ -925,7 +935,7 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeRateAdaptationCount(
     JNIEnv*,
     jobject,
     jlong handle) {
-    const auto* engine = fromHandle(handle);
+    const auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jlong>(engine->rateAdaptationCount());
 }
 
@@ -934,6 +944,6 @@ Java_com_neonsong_app_playback_NativeAudioEngine_nativeConsumeHapticTelemetry(
     JNIEnv*,
     jobject,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     return engine == nullptr ? 0 : static_cast<jint>(engine->consumeHapticTelemetry());
 }

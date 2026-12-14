@@ -141,6 +141,7 @@ fun WavySeekBar(
     isPlaying: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    isBuffering: Boolean = false,
     isTranslucent: Boolean = false,
     trackKey: String? = null,
     showTimeLabels: Boolean = true,
@@ -305,7 +306,7 @@ fun WavySeekBar(
     }
     val isScreenInteractive = powerManager?.isInteractive ?: true
 
-    val wavesActive = isPlaying && !dragging
+    val wavesActive = (isPlaying || isBuffering) && !dragging
 
     LaunchedEffect(wavesActive, lifecycleState, isScreenInteractive) {
         if (!wavesActive || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED) || !isScreenInteractive) return@LaunchedEffect
@@ -314,23 +315,19 @@ fun WavySeekBar(
         val speed1 = twoPi / 2.5f
         val speed2 = twoPi / 1.85f
         val speed3 = twoPi / 1.35f
-        val minIntervalNs = 31_000_000L // ~30fps aligned to 60/120Hz VSync
+        val minIntervalNs = 15_500_000L // Pure VSync-locked ~60fps without delay phase jitter
         while (isActive) {
-            var updated = false
             withFrameNanos { now ->
                 if (lastTickNs == 0L) {
                     lastTickNs = now
-                    updated = true
                 } else if (now - lastTickNs >= minIntervalNs) {
                     val dt = ((now - lastTickNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
                     phase1 = (phase1 + dt * speed1) % twoPi
                     phase2 = (phase2 + dt * speed2) % twoPi
                     phase3 = (phase3 + dt * speed3) % twoPi
                     lastTickNs = now
-                    updated = true
                 }
             }
-            if (updated) delay(22L)
         }
     }
 
@@ -567,7 +564,7 @@ fun WavySeekBar(
                             cap = StrokeCap.Round,
                         )
 
-                        clipPathBounds.reset()
+                        clipPathBounds.rewind()
                         clipPathBounds.addRoundRect(
                             RoundRect(
                                 rect = Rect(
@@ -596,8 +593,8 @@ fun WavySeekBar(
                                 amplitude: Float,
                                 phase: Float,
                             ) {
-                                filled.reset()
-                                contour.reset()
+                                filled.rewind()
+                                contour.rewind()
                                 filled.moveTo(trackStartX, bottomY)
                                 filled.lineTo(trackStartX, topBaselineY)
                                 contour.moveTo(trackStartX, topBaselineY)

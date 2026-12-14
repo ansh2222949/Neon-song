@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,6 +47,7 @@ import com.neonsong.app.data.canvas.CANVAS_UA
 import com.neonsong.app.data.canvas.CanvasArtwork
 import com.neonsong.app.data.canvas.CanvasCache
 import com.neonsong.app.data.canvas.CanvasSource
+import com.neonsong.app.data.music.resolveYouTubeStreamHeaders
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.util.Locale
@@ -84,17 +86,21 @@ fun CanvasArtworkPlayer(
     bottomFadeEndPx: Float? = null,
     pausedForTransition: Boolean = false,
 ) {
+    val sources = remember(canvas.url, canvas.fallbackUrl, canvas.tallUrl) {
+        listOfNotNull(canvas.url, canvas.fallbackUrl, canvas.tallUrl).filter(String::isNotBlank).distinct()
+    }
+    if (sources.isEmpty()) return
     // Key by primary canvas.url so Next/Prev track transitions in Fullscreen always get a clean
     // ExoPlayer + TextureView SurfaceTexture (avoids Samsung MediaCodec frozen-frame stalls).
     key(canvas.url) {
     val context = LocalContext.current
 
-    var url by remember(canvas.url) { mutableStateOf(canvas.url) }
+    var sourceIndex by remember(sources) { mutableIntStateOf(0) }
+    val url = sources[sourceIndex]
     var rendered by remember(canvas.url) { mutableStateOf(false) }
     var clipAspect by remember(canvas.url) { mutableFloatStateOf(1f) }
     var textureView by remember { mutableStateOf<TextureView?>(null) }
 
-    val currentCanvas by rememberUpdatedState(canvas)
     val currentContentMode by rememberUpdatedState(contentMode)
     val currentAlignPortraitTop by rememberUpdatedState(alignPortraitTop)
     val currentPresentationAlpha by rememberUpdatedState(presentationAlpha)
@@ -152,7 +158,7 @@ fun CanvasArtworkPlayer(
             }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, sources) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 val width = videoSize.width * videoSize.pixelWidthHeightRatio
@@ -174,18 +180,11 @@ fun CanvasArtworkPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val alternate = currentCanvas.fallbackUrl
-                val tall = currentCanvas.tallUrl
-                val nextFallback = when {
-                    !alternate.isNullOrBlank() && alternate != url -> alternate
-                    !tall.isNullOrBlank() && tall != url && tall != alternate -> tall
-                    else -> null
-                }
-                if (nextFallback != null) {
-                    Log.d(TAG, "Primary canvas error (${error.message}), falling back to: $nextFallback")
-                    url = nextFallback
+                if (sourceIndex < sources.lastIndex) {
+                    Log.d(TAG, "Retrying canvas with alternate source (${error.errorCodeName})")
+                    sourceIndex++
                 } else {
-                    Log.w(TAG, "Canvas playback error for $url: ${error.message}")
+                    Log.w(TAG, "Canvas sources exhausted (${error.errorCodeName})")
                     rendered = false
                 }
             }
@@ -193,23 +192,20 @@ fun CanvasArtworkPlayer(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.release()
         }
     }
+    DisposableEffect(player) { onDispose { player.release() } }
 
     val foreground = rememberIsForeground()
     val currentForeground by rememberUpdatedState(foreground)
     val currentIsPlaying by rememberUpdatedState(isPlaying)
-    val currentPausedForTransition by rememberUpdatedState(pausedForTransition)
-
-    LaunchedEffect(url) {
+    LaunchedEffect(url, canvas.source, canvas.clipStartMs, canvas.clipEndMs, canvas.requestHeaders) {
         rendered = false
         clipAspect = 1f
         reportAspect(1f)
         val mime = mimeTypeOf(url)
-        val activeHeaders = currentCanvas.requestHeaders
-        val clipStart = currentCanvas.clipStartMs
-        val clipEnd = currentCanvas.clipEndMs
+        val clipStart = canvas.clipStartMs
+        val clipEnd = canvas.clipEndMs
         val itemBuilder = MediaItem.Builder()
             .setUri(url)
             .apply { if (mime != null) setMimeType(mime) }
@@ -224,28 +220,37 @@ fun CanvasArtworkPlayer(
         val item = itemBuilder.build()
 
         val isHls = mime == MimeTypes.APPLICATION_M3U8 || url.contains(".m3u8", ignoreCase = true)
-        val isMvStream = currentCanvas.source == CanvasSource.YOUTUBE_MV
-        val mediaSource = when {
-            activeHeaders.isNotEmpty() || isMvStream -> {
-                val headers = buildMap {
-                    if (activeHeaders.isEmpty()) {
-                        put("Origin", "https://www.youtube.com")
-                        put("Referer", "https://www.youtube.com/")
-                    } else {
-                        putAll(activeHeaders)
-                    }
-                }
+        val headers = resolveCanvasPlaybackHeaders(canvas, url)
+        val sourceFactory = when {
+            headers.isNotEmpty() -> {
+                val userAgent = headers.entries
+                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                    ?.value
+                    ?: CANVAS_UA
+                val extraHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+                Log.d(
+                    TAG,
+                    "Preparing canvas source=${canvas.source} headers=${headers.keys} clip=${clipStart ?: 0}..${clipEnd ?: -1}",
+                )
                 val customHttp = DefaultHttpDataSource.Factory()
-                    .setUserAgent(headers["User-Agent"] ?: CANVAS_UA)
+                    .setUserAgent(userAgent)
                     .setAllowCrossProtocolRedirects(true)
-                    .setDefaultRequestProperties(headers)
-                DefaultMediaSourceFactory(DefaultDataSource.Factory(context, customHttp))
-                    .createMediaSource(item)
+                    .setDefaultRequestProperties(extraHeaders)
+                val upstream = DefaultDataSource.Factory(context, customHttp)
+                DefaultMediaSourceFactory(if (isHls) upstream else CanvasCache.dataSourceFactory(context, upstream))
             }
-            isHls -> directMediaSourceFactory.createMediaSource(item)
-            else -> cachedMediaSourceFactory.createMediaSource(item)
+            isHls -> directMediaSourceFactory
+            else -> cachedMediaSourceFactory
         }
-        player.setMediaSource(mediaSource)
+        val youtubeLoop = canvas.source == CanvasSource.YOUTUBE_MV || canvas.source == CanvasSource.YOUTUBE_SHORTS
+        if (youtubeLoop && !isHls) {
+            // Queue the next pass on the same decoder so its clipped start is buffered before the seam.
+            player.repeatMode = Player.REPEAT_MODE_ALL
+            player.setMediaSources(listOf(sourceFactory.createMediaSource(item), sourceFactory.createMediaSource(item)))
+        } else {
+            player.repeatMode = Player.REPEAT_MODE_ONE
+            player.setMediaSource(sourceFactory.createMediaSource(item))
+        }
         player.prepare()
         // Always re-apply playWhenReady on media source changes / fallback retries even if rendered stayed false
         player.playWhenReady = currentForeground && currentIsPlaying
@@ -445,5 +450,21 @@ private fun mimeTypeOf(url: String): String? {
         path.endsWith(".m3u8") || url.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
         path.endsWith(".mp4") || url.contains(".mp4", ignoreCase = true) -> MimeTypes.VIDEO_MP4
         else -> null
+    }
+}
+
+internal fun resolveCanvasPlaybackHeaders(
+    canvas: CanvasArtwork,
+    activeUrl: String,
+): Map<String, String> {
+    val isMvStream = canvas.source == CanvasSource.YOUTUBE_MV ||
+        canvas.source == CanvasSource.YOUTUBE_SHORTS
+    return if (isMvStream) {
+        resolveYouTubeStreamHeaders(
+            url = activeUrl,
+            existingHeaders = canvas.requestHeaders,
+        )
+    } else {
+        canvas.requestHeaders
     }
 }

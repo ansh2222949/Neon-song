@@ -37,20 +37,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
-internal fun extractYouTubeVideoId(input: String): String {
-    val trimmed = input.trim()
-    if (trimmed.isEmpty()) return ""
+private val youtubeId = Regex("[A-Za-z0-9_-]{11}")
+private val embedHosts = setOf("www.youtube.com", "www.youtube-nocookie.com")
 
-    val patterns = listOf(
-        Regex("""shorts/([a-zA-Z0-9_-]{11})"""),
-        Regex("""youtu\.be/([a-zA-Z0-9_-]{11})"""),
-        Regex("""(?:v=|embed/|vi/|v/)([a-zA-Z0-9_-]{11})""")
-    )
-    for (pattern in patterns) {
-        pattern.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
-    }
+internal fun extractYouTubeVideoId(input: String): String =
+    input.trim().takeIf(youtubeId::matches)
+        ?: com.neonsong.app.data.watch.WatchUrlAndTimeUtils.parseYouTubeVideoLink(input)?.videoId.orEmpty()
 
-    return if (Regex("""^[a-zA-Z0-9_-]{11}$""").matches(trimmed)) trimmed else ""
+internal fun allowedVideoOrigin(uri: android.net.Uri): Boolean =
+    uri.scheme == "https" && uri.userInfo == null && uri.host in embedHosts &&
+        uri.port in setOf(-1, 443) && uri.encodedAuthority in setOf(uri.host, "${uri.host}:443")
+
+internal fun isVideoEmbed(uri: android.net.Uri): Boolean {
+    if (!allowedVideoOrigin(uri)) return false
+    val path = uri.encodedPath ?: return false
+    return path == "/embed" || path == "/embed/" ||
+        (path.startsWith("/embed/") && youtubeId.matches(path.removePrefix("/embed/")))
 }
 
 internal class YouTubeJsBridge {
@@ -148,30 +150,25 @@ internal object MusicVideoHolder {
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val url = request?.url?.toString().orEmpty()
-                    if (request?.isForMainFrame == true) {
-                        if (url.startsWith("https://www.youtube.com/embed") ||
-                            url.startsWith("https://www.youtube-nocookie.com/embed")
-                        ) {
-                            return false
-                        }
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, request.url).apply {
+                    val uri = request?.url ?: return true
+                    if (isVideoEmbed(uri)) return false
+                    if (request.isForMainFrame && request.hasGesture() && !request.isRedirect &&
+                        allowedVideoOrigin(uri)
+                    ) {
+                        runCatching {
+                            view?.context?.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            view?.context?.startActivity(intent)
-                        } catch (_: Exception) {}
-                        return true
+                            })
+                        }
                     }
-                    return false
+                    return true
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
                 override fun getDefaultVideoPoster(): Bitmap = blankPoster
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                    android.util.Log.d("MusicVideoWeb", "${consoleMessage?.message()} [${consoleMessage?.sourceId()}:${consoleMessage?.lineNumber()}]")
-                    return super.onConsoleMessage(consoleMessage)
+                    return true
                 }
             }
 
@@ -209,6 +206,7 @@ internal object MusicVideoHolder {
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
           <meta name="referrer" content="strict-origin-when-cross-origin">
+          <meta http-equiv="Content-Security-Policy" content="frame-src https://www.youtube.com/embed/ https://www.youtube-nocookie.com/embed/; object-src 'none'; base-uri 'none'">
           <link rel="preconnect" href="https://www.youtube-nocookie.com" crossorigin>
           <link rel="preconnect" href="https://www.youtube.com" crossorigin>
           <link rel="preconnect" href="https://i.ytimg.com" crossorigin>

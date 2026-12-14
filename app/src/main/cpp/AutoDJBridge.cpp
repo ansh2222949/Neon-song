@@ -1,6 +1,7 @@
 #include "AutoDJProcessor.h"
 
 #include <jni.h>
+#include "NativeHandles.h"
 #include <cstdint>
 #include <new>
 
@@ -10,8 +11,10 @@ using neonsong::AutoDJProcessor;
 using neonsong::TrackLifecycleStage;
 using neonsong::AutoDJDecision;
 
-AutoDJProcessor* fromHandle(jlong handle) noexcept {
-    return reinterpret_cast<AutoDJProcessor*>(static_cast<std::uintptr_t>(handle));
+neonsong::NativeHandles<AutoDJProcessor, 3> handles;
+
+auto fromHandle(jlong handle) noexcept {
+    return handles.acquire(handle);
 }
 
 inline TrackLifecycleStage sanitizeStage(jint raw) noexcept {
@@ -32,9 +35,7 @@ Java_com_neonsong_app_playback_NativeAutoDJEngine_nativeCreate(
     jclass,
     jint maxRetries,
     jint refillThreshold) {
-    const auto ptr = reinterpret_cast<std::uintptr_t>(
-        new (std::nothrow) AutoDJProcessor(maxRetries, refillThreshold));
-    return static_cast<jlong>(ptr);
+    return handles.add(std::shared_ptr<AutoDJProcessor>(new (std::nothrow) AutoDJProcessor(maxRetries, refillThreshold)));
 }
 
 JNIEXPORT void JNICALL
@@ -42,7 +43,7 @@ Java_com_neonsong_app_playback_NativeAutoDJEngine_nativeDestroy(
     JNIEnv*,
     jclass,
     jlong handle) {
-    delete fromHandle(handle);
+    handles.erase(handle);
 }
 
 JNIEXPORT void JNICALL
@@ -52,7 +53,7 @@ Java_com_neonsong_app_playback_NativeAutoDJEngine_nativeRecordLatency(
     jlong handle,
     jlong latencyMs,
     jboolean wasSuccess) {
-    auto* processor = fromHandle(handle);
+    auto processor = fromHandle(handle);
     if (processor != nullptr) {
         try {
             processor->recordResolutionLatency(static_cast<int64_t>(latencyMs), wasSuccess == JNI_TRUE);
@@ -72,7 +73,7 @@ Java_com_neonsong_app_playback_NativeAutoDJEngine_nativeEvaluate(
     jint nextStage,
     jint retryCount,
     jint unplayedCount) {
-    auto* processor = fromHandle(handle);
+    auto processor = fromHandle(handle);
     if (processor == nullptr) {
         return static_cast<jint>(AutoDJDecision::DO_NOTHING);
     }
@@ -98,7 +99,7 @@ Java_com_neonsong_app_playback_NativeAutoDJEngine_nativeGetLatencyStats(
     jclass,
     jlong handle,
     jlong transitionDurationMs) {
-    auto* processor = fromHandle(handle);
+    auto processor = fromHandle(handle);
     jfloat stats[3] = {2500.0f, 1000.0f, 15000.0f};
     if (processor != nullptr) {
         try {

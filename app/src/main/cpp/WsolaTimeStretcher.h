@@ -24,6 +24,10 @@ public:
 
     std::size_t flush(float* outputInterleaved, std::size_t outputCapacityFrames) noexcept;
 
+    [[nodiscard]] std::size_t availableInputFrames() const noexcept {
+        return inputCapacityFrames_ - inputFramesAvailable_;
+    }
+
     [[nodiscard]] float currentRatio() const noexcept {
         return currentRatio_;
     }

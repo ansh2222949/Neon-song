@@ -42,7 +42,7 @@ class FileExportHelper @Inject constructor(
     }
 
     private fun documentsDir(): File {
-        val dir = context.getExternalFilesDir("Documents") ?: context.filesDir
+        val dir = context.getExternalFilesDir("Documents") ?: File(context.filesDir, "exports")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -50,7 +50,7 @@ class FileExportHelper @Inject constructor(
     /** Writes [content] to a file named [filename] under app-external
      *  Documents/. Returns the written File on success. */
     fun saveToDocuments(filename: String, content: String): File {
-        val file = File(documentsDir(), filename)
+        val file = confinedExportFile(documentsDir(), filename)
         file.writeText(content)
         return file
     }
@@ -423,4 +423,12 @@ object PlaylistExportFormat {
         }
         return sb.toString()
     }
+}
+
+internal fun confinedExportFile(directory: File, filename: String): File {
+    require(filename.isNotBlank() && '/' !in filename && '\\' !in filename)
+    val base = directory.canonicalFile
+    val target = File(base, filename).canonicalFile
+    require(target.parentFile == base && target.name == filename) { "Invalid export filename" }
+    return target
 }

@@ -30,6 +30,57 @@ sealed class Screen(val route: String) {
     data object YouTubeLogin : Screen("youtube_login")
     data object ExternalPlaylistImport : Screen("external_playlist_import")
     data object NewReleases : Screen("new_releases")
+    data object YouTubeWatch : Screen("youtube_watch")
+    data object WatchPlayer : Screen("watch_player/{videoId}?title={title}&channel={channel}&thumb={thumb}") {
+        fun createRoute(
+            videoId: String,
+            title: String? = null,
+            channel: String? = null,
+            thumbnailUrl: String? = null,
+        ): String {
+            val encId = encodeArg(videoId)
+            val encTitle = encodeArg(title.orEmpty())
+            val encChannel = encodeArg(channel.orEmpty())
+            val encThumb = encodeArg(thumbnailUrl.orEmpty())
+            return "watch_player/$encId?title=$encTitle&channel=$encChannel&thumb=$encThumb"
+        }
+    }
+    data object WatchShorts : Screen("watch_shorts/{videoId}?title={title}&channel={channel}&thumb={thumb}") {
+        fun createRoute(
+            videoId: String,
+            title: String? = null,
+            channel: String? = null,
+            thumbnailUrl: String? = null,
+        ): String {
+            val encId = encodeArg(videoId)
+            val encTitle = encodeArg(title.orEmpty())
+            val encChannel = encodeArg(channel.orEmpty())
+            val encThumb = encodeArg(thumbnailUrl.orEmpty())
+            return "watch_shorts/$encId?title=$encTitle&channel=$encChannel&thumb=$encThumb"
+        }
+    }
+    data object WatchChannel : Screen("watch_channel/{channelId}?name={name}&avatar={avatar}") {
+        fun createRoute(
+            channelIdOrUrl: String,
+            name: String = "",
+            avatarUrl: String? = null,
+        ): String {
+            val encId = encodeArg(channelIdOrUrl)
+            val encName = encodeArg(name)
+            val encAvatar = encodeArg(avatarUrl.orEmpty())
+            return "watch_channel/$encId?name=$encName&avatar=$encAvatar"
+        }
+    }
+    data object WatchPlaylist : Screen("watch_playlist/{playlistId}?title={title}") {
+        fun createRoute(
+            playlistId: String,
+            title: String? = null,
+        ): String {
+            val encId = encodeArg(playlistId)
+            val encTitle = encodeArg(title.orEmpty())
+            return "watch_playlist/$encId?title=$encTitle"
+        }
+    }
     data object FeedPlaylistDetail : Screen("feed_playlist/{playlistId}") {
         fun createRoute(playlistId: String) = "feed_playlist/${encodeArg(playlistId)}"
     }
@@ -68,13 +119,15 @@ sealed class Screen(val route: String) {
          * params (which crashed navigation or opened the wrong page).
          * Navigation decodes the value once on read, so this round-trips.
          */
-        fun encodeArg(raw: String): String =
-            android.net.Uri.encode(raw)
-                ?.replace("/", "%2F")
-                ?.replace("?", "%3F")
-                ?.replace("&", "%26")
-                ?.replace("#", "%23")
-                .orEmpty()
+        fun encodeArg(raw: String): String {
+            val encoded = runCatching { android.net.Uri.encode(raw) }.getOrNull()
+                ?: java.net.URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+            return encoded
+                .replace("/", "%2F")
+                .replace("?", "%3F")
+                .replace("&", "%26")
+                .replace("#", "%23")
+        }
     }
 }
 

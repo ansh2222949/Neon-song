@@ -4,11 +4,14 @@ import android.app.Application
 import com.google.common.truth.Truth.assertThat
 import com.neonsong.app.data.local.MiscSettings
 import com.neonsong.app.data.local.SettingsPreferences
+import com.neonsong.app.playback.AutoDJDecision
+import com.neonsong.app.playback.mediaIdKey
 import com.neonsong.app.playback.NativeAutoDJEngine
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.playback.TrackLifecycleStage
 import com.neonsong.app.playback.resolve.StreamResolveCoordinator
 import io.mockk.every
+import io.mockk.verify
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +74,20 @@ class AutoDJControllerLifecycleTest {
         settingsFlow.value = MiscSettings(autoDJEnabled = true)
         assertThat(controller.status.value).isEqualTo(AutoDJStatus.Idle)
         assertThat(controller.isEnabled).isTrue()
+    }
+
+    @Test
+    fun cancelledNextTrackCanBePrefetchedOnTheNextTick() {
+        val track = PlayableTrack(title = "Next", artist = "Artist", videoId = "next")
+        every { host.getCurrentIndex() } returns 0
+        every { host.getQueueSize() } returns 2
+        every { host.getNextQueueIndex() } returns 1
+        every { host.getTrackAt(1) } returns track
+        every { nativeEngine.evaluate(any(), any(), any(), any(), any(), any(), any()) } returns AutoDJDecision.DO_NOTHING
+        controller.attachHost(host, scope, resolver)
+        controller.setTrackStage(track.mediaIdKey(), TrackLifecycleStage.CANCELLED)
+        controller.onPlaybackTick(95_000L, 100_000L, true, 5_000L)
+        verify { nativeEngine.evaluate(95_000L, 100_000L, true, 5_000L, TrackLifecycleStage.QUEUED, 0, 1) }
     }
 
     @Test

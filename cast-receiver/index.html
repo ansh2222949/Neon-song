@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neon Song Chromecast Receiver</title>
+  <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  <style>
+    :root {
+      --bg-a: #1d2140;
+      --bg-b: #0b1e28;
+      --accent: #818cf8;
+      --accent-duet: #f48fb1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #06070c; color: #fff;
+      font-family: "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    }
+    .ambient {
+      position: fixed; inset: -14%; z-index: 0;
+      background:
+        radial-gradient(circle at 24% 30%, var(--bg-a), transparent 58%),
+        radial-gradient(circle at 76% 70%, var(--bg-b), transparent 62%);
+      filter: blur(76px) saturate(1.45);
+      transition: background 1.2s ease;
+    }
+    cast-media-player {
+      position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1;
+      --theme-hue: 230deg;
+      --playback-logo-image: none;
+    }
+    .overlay {
+      position: fixed; inset: 0; z-index: 3; pointer-events: none;
+      display: grid; grid-template-columns: 38% 1fr; gap: 48px; align-items: center;
+      padding: 48px 64px;
+      background: linear-gradient(135deg, rgba(6,7,12,0.55), rgba(6,7,12,0.72));
+      transition: opacity 0.45s ease;
+    }
+    .overlay.video-mode {
+      display: block; padding: 0; background: transparent;
+    }
+    .quality-badge {
+      position: fixed; top: 32px; right: 48px; z-index: 6;
+      padding: 10px 18px; border-radius: 999px;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.24);
+      backdrop-filter: blur(20px);
+      font-size: 16px; font-weight: 700; letter-spacing: 0.03em;
+    }
+    .left-card { display: flex; flex-direction: column; gap: 20px; }
+    .overlay.video-mode .left-card { display: none; }
+    .art {
+      width: 340px; height: 340px; border-radius: 26px; overflow: hidden;
+      box-shadow: 0 28px 70px rgba(0,0,0,0.68), 0 0 0 1px rgba(255,255,255,0.18);
+      background: rgba(255,255,255,0.06);
+    }
+    .art img { width: 100%; height: 100%; object-fit: cover; }
+    .title { font-size: 38px; font-weight: 800; line-height: 1.15; }
+    .artist { font-size: 22px; font-weight: 600; color: rgba(255,255,255,0.68); }
+    .lyrics-scroll {
+      height: 82vh; overflow: hidden; padding-top: 22vh;
+      mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 84%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 84%, transparent 100%);
+    }
+    .overlay.video-mode .lyrics-scroll { display: none; }
+    .line {
+      font-size: 38px; font-weight: 800; line-height: 1.25; margin-bottom: 22px;
+      color: rgba(255,255,255,0.28); transition: all 0.35s ease;
+    }
+    .line.duet { text-align: right; }
+    .line.active { color: #ffffff; transform: scale(1.02); transform-origin: left center; text-shadow: 0 4px 28px rgba(255,255,255,0.3); }
+    .line.duet.active { color: #ffd4e5; transform-origin: right center; }
+    .video-caption {
+      display: none; position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%);
+      width: 86%; text-align: center; font-size: 38px; font-weight: 800;
+      text-shadow: 0 4px 18px rgba(0,0,0,0.92);
+    }
+    .overlay.video-mode .video-caption { display: block; }
+  </style>
+</head>
+<body>
+  <div class="ambient"></div>
+  <cast-media-player></cast-media-player>
+  <div class="quality-badge" id="qualityBadge">Neon Song Cast</div>
+  <div class="overlay" id="overlay">
+    <div class="left-card">
+      <div class="art"><img id="artImg" alt="" /></div>
+      <div class="title" id="titleEl">Neon Song</div>
+      <div class="artist" id="artistEl">Ready</div>
+    </div>
+    <div class="lyrics-scroll" id="lyricsBox"></div>
+    <div class="video-caption" id="videoCaption"></div>
+  </div>
+
+  <script>
+    (function () {
+      const NAMESPACE = "urn:x-cast:com.neonsong.app";
+      const context = cast.framework.CastReceiverContext.getInstance();
+      const playerManager = context.getPlayerManager();
+
+      let tvLyricsEnabled = true;
+      let isVideoMode = false;
+      let lyricsPayload = null;
+      let offsetMs = 0;
+      let lastActiveIdx = -1;
+
+      const overlay = document.getElementById("overlay");
+      const qualityBadge = document.getElementById("qualityBadge");
+      const titleEl = document.getElementById("titleEl");
+      const artistEl = document.getElementById("artistEl");
+      const artImg = document.getElementById("artImg");
+      const lyricsBox = document.getElementById("lyricsBox");
+      const videoCaption = document.getElementById("videoCaption");
+
+      function renderLyricsDom() {
+        lyricsBox.innerHTML = "";
+        lastActiveIdx = -1;
+        if (!tvLyricsEnabled || !lyricsPayload || !lyricsPayload.lines || !lyricsPayload.lines.length) {
+          return;
+        }
+        lyricsPayload.lines.forEach((ln) => {
+          const el = document.createElement("div");
+          el.className = "line" + (ln.vocalist === 1 ? " duet" : "");
+          el.textContent = ln.text;
+          lyricsBox.appendChild(el);
+        });
+      }
+
+      context.addCustomMessageListener(NAMESPACE, (event) => {
+        const msg = event.data;
+        if (!msg) return;
+        if (msg.type === "meta") {
+          titleEl.textContent = msg.title || titleEl.textContent;
+          artistEl.textContent = msg.artist || artistEl.textContent;
+          qualityBadge.textContent = msg.qualityBadge || "Neon Song Cast";
+          if (msg.artworkUrl) artImg.src = msg.artworkUrl;
+          tvLyricsEnabled = !!msg.tvLyricsEnabled;
+          isVideoMode = !!msg.isVideoMode;
+          overlay.classList.toggle("video-mode", isVideoMode);
+          renderLyricsDom();
+        } else if (msg.type === "lyrics") {
+          lyricsPayload = msg;
+          offsetMs = msg.offsetMs || 0;
+          renderLyricsDom();
+        } else if (msg.type === "settings") {
+          if (typeof msg.tvLyricsEnabled === "boolean") tvLyricsEnabled = msg.tvLyricsEnabled;
+          if (typeof msg.offsetMs === "number") offsetMs = msg.offsetMs;
+          renderLyricsDom();
+        }
+      });
+
+      function tick() {
+        const curSec = playerManager.getCurrentTimeSec() || 0;
+        const posMs = curSec * 1000 + offsetMs;
+        if (tvLyricsEnabled && lyricsPayload && lyricsPayload.lines && lyricsPayload.lines.length) {
+          const lines = lyricsPayload.lines;
+          let idx = -1;
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].timeMs <= posMs) idx = i;
+            else break;
+          }
+          if (idx !== lastActiveIdx) {
+            lastActiveIdx = idx;
+            const nodes = lyricsBox.children;
+            for (let j = 0; j < nodes.length; j++) {
+              nodes[j].classList.toggle("active", j === idx);
+            }
+            if (idx >= 0 && nodes[idx]) {
+              nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          }
+          videoCaption.textContent = (isVideoMode && idx >= 0) ? lines[idx].text : "";
+        } else {
+          videoCaption.textContent = "";
+        }
+        requestAnimationFrame(tick);
+      }
+
+      const options = new cast.framework.CastReceiverOptions();
+      options.customNamespaces = {};
+      options.customNamespaces[NAMESPACE] = cast.framework.system.MessageType.JSON;
+      context.start(options);
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

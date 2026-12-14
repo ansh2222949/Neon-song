@@ -87,8 +87,13 @@ struct UsbAudioContext {
     /** Scratch buffer for PCM format conversion (float -> int16/24/32). */
     uint8_t *transferBuffer;
     int32_t transferBufferCapacity;
+    // Reused for bounded JNI region copies. Never hold a Java array during USB I/O.
+    void *inputBuffer = nullptr;
+    int32_t inputBufferCapacity = 0;
 
-    int64_t framesWritten;
+    std::atomic<int64_t> framesWritten{0};
+    int64_t feedbackCount{0};
+    long writeCallCount{0};
     bool interfaceClaimed;
 
     // ── Ring buffer ─────────────────────────────────────────────
@@ -156,6 +161,3 @@ void padInt16ToInt32(const uint8_t *src, uint8_t *dst, int numSamples);
 
 /** 24-bit packed (3 bytes/sample) → 32-bit: sign-extend + shift left 8. */
 void padInt24ToInt32(const uint8_t *src, uint8_t *dst, int numSamples);
-
-/** int32 (24-bit sign-extended from libFLAC) → 32-bit: shift left 8. */
-void shiftInt32From24(const uint8_t *src, uint8_t *dst, int numSamples);

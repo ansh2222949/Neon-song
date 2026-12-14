@@ -9,10 +9,29 @@ import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ArtworkWaterfallPerformanceTest {
+
+    @Test
+    fun repeatedArtworkMissDoesNotRestartProviderLookup() = runTest {
+        val dao = mockk<ArtworkCacheDao>(relaxed = true)
+        val itunes = mockk<ITunesArtworkProvider>()
+        val innerTube = mockk<com.neonsong.app.data.music.InnerTubeMusicApi>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(404).message("Test").body("{}".toResponseBody()).build()
+        }.build()
+        coEvery { dao.getNewest(any()) } returns emptyList()
+        coEvery { dao.get(any()) } returns null
+        coEvery { itunes.fetchArtworkUrl(any(), any()) } returns null
+        coEvery { innerTube.searchSongs(any(), any(), any()) } returns emptyList()
+        val repo = ArtworkRepository(dao, mockk(relaxed = true), itunes, innerTube, http)
+        repeat(2) { repo.resolve("Sample Song", "Test Artist") }
+        coVerify(exactly = 1) { itunes.fetchArtworkUrl("Sample Song", "Test Artist") }
+    }
 
     @Test
     fun appleMusicHitAvoidsSecondaryProviderCalls() = runTest {

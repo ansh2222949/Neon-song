@@ -15,7 +15,9 @@ import org.xml.sax.InputSource
  * (seconds float, mm:ss.mmm, hh:mm:ss.mmm, ms/s suffixes).
  */
 object TtmlParser {
-    private val SKIPPED_ROLES = setOf("x-translation", "x-roman")
+    private const val ROLE_TRANSLATION = "x-translation"
+    private const val ROLE_ROMAN = "x-roman"
+    private val SKIPPED_ROLES = setOf(ROLE_TRANSLATION, ROLE_ROMAN)
     private const val BACKGROUND_ROLE = "x-bg"
 
     fun parse(ttml: String): List<LyricLine> {
@@ -34,11 +36,24 @@ object TtmlParser {
             // carry <head><metadata><audio lyricOffset="…"/> shifting every
             // timestamp. Ignoring it offsets the whole song's sync.
             val offsetMs = readLyricOffset(document)
+            val agentTypes = readAgentTypes(document)
+            val metadataRomans = readKeyedMetadataText(document, "transliteration")
+            val metadataTranslations = readKeyedMetadataText(document, "translation")
+            val primaryAgents = mutableListOf<String>()
+            agentTypes.entries.firstOrNull { (_, t) -> t == "person" }?.key?.let {
+                primaryAgents += it
+            }
             val paragraphs = document.getElementsByTagName("p")
             val sung = ArrayList<LyricLine>(paragraphs.length)
             for (i in 0 until paragraphs.length) {
                 val paragraph = paragraphs.item(i) as? Element ?: continue
-                lineFrom(paragraph)?.let { sung += it.shiftTimes(offsetMs) }
+                lineFrom(
+                    paragraph = paragraph,
+                    agentTypes = agentTypes,
+                    primaryAgents = primaryAgents,
+                    metadataRomans = metadataRomans,
+                    metadataTranslations = metadataTranslations,
+                )?.let { sung += it.shiftTimes(offsetMs) }
             }
             sung.sortedBy { it.timeMs }
         }.getOrDefault(emptyList())
@@ -98,10 +113,42 @@ object TtmlParser {
         )
     }
 
-    private fun lineFrom(paragraph: Element): LyricLine? {
+    private fun readAgentTypes(document: org.w3c.dom.Document): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        runCatching {
+            val nodes = document.getElementsByTagName("*")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as? Element ?: continue
+                if (el.tagName.substringAfter(':').equals("agent", ignoreCase = true)) {
+                    val id = qualified(el, "xml:id").ifEmpty { el.getAttribute("id") }.trim()
+                    if (id.isNotEmpty()) {
+                        map[id] = el.getAttribute("type").orEmpty().lowercase().trim()
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    private fun lineFrom(
+        paragraph: Element,
+        agentTypes: Map<String, String>,
+        primaryAgents: MutableList<String>,
+        metadataRomans: Map<String, String> = emptyMap(),
+        metadataTranslations: Map<String, String> = emptyMap(),
+    ): LyricLine? {
+        val rawAgent = qualified(paragraph, "ttm:agent").ifEmpty { paragraph.getAttribute("agent") }
+        val lineKey = qualified(paragraph, "itunes:key").ifEmpty { qualified(paragraph, "xml:id") }.trim()
+        val vocalist = DuetVocalistHelper.resolveAgentSlot(rawAgent, agentTypes, primaryAgents)
         val pieces = mutableListOf<Piece>()
         val backingPieces = mutableListOf<Piece>()
-        collect(paragraph, pieces, backingPieces)
+        val inlineRomans = mutableListOf<String>()
+        val inlineTranslations = mutableListOf<String>()
+        collect(paragraph, pieces, backingPieces, inlineRomans, inlineTranslations)
+        val resolvedRoman = inlineRomans.joinToString(" ").trim().takeIf { it.isNotEmpty() }
+            ?: lineKey.takeIf { it.isNotEmpty() }?.let { metadataRomans[it] }
+        val resolvedTranslation = inlineTranslations.joinToString(" ").trim().takeIf { it.isNotEmpty() }
+            ?: lineKey.takeIf { it.isNotEmpty() }?.let { metadataTranslations[it] }
         val words = mergeIntoWords(pieces)
         val backingWords = mergeIntoWords(backingPieces)
         if (words.isEmpty()) {
@@ -115,6 +162,9 @@ object TtmlParser {
                 timeMs = begin,
                 durationMs = duration,
                 text = text,
+                transliteration = resolvedRoman,
+                translation = resolvedTranslation,
+                vocalist = vocalist,
             )
         }
         val begin = attrTime(paragraph, "begin") ?: words.first().timeMs
@@ -129,6 +179,7 @@ object TtmlParser {
                 durationMs = 0L,
                 text = it.joinToString(" ") { w -> w.text },
                 syllables = it.map { w -> w.copy(isBackground = true) },
+                vocalist = vocalist,
             )
         }
         val syllables = buildList {
@@ -140,23 +191,63 @@ object TtmlParser {
             durationMs = lineDuration,
             text = words.joinToString(" ") { it.text },
             syllables = syllables,
+            transliteration = resolvedRoman,
+            translation = resolvedTranslation,
+            vocalist = vocalist,
         )
     }
 
-    private fun collect(node: Node, out: MutableList<Piece>, backing: MutableList<Piece>) {
+    private fun readKeyedMetadataText(document: org.w3c.dom.Document, containerLocalName: String): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        runCatching {
+            val nodes = document.getElementsByTagName("*")
+            for (i in 0 until nodes.length) {
+                val container = nodes.item(i) as? Element ?: continue
+                if (!container.tagName.substringAfter(':').equals(containerLocalName, ignoreCase = true)) continue
+                val children = container.getElementsByTagName("*")
+                for (j in 0 until children.length) {
+                    val child = children.item(j) as? Element ?: continue
+                    if (!child.tagName.substringAfter(':').equals("text", ignoreCase = true)) continue
+                    val targetKey = child.getAttribute("for").trim()
+                    val value = child.textContent?.trim().orEmpty()
+                    if (targetKey.isNotEmpty() && value.isNotEmpty() && !map.containsKey(targetKey)) {
+                        map[targetKey] = value
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    private fun collect(
+        node: Node,
+        out: MutableList<Piece>,
+        backing: MutableList<Piece>,
+        romans: MutableList<String>,
+        translations: MutableList<String>,
+    ) {
         val children = node.childNodes
         for (i in 0 until children.length) {
             when (val child = children.item(i)) {
                 is Element -> {
                     val role = qualified(child, "ttm:role")
-                    if (role in SKIPPED_ROLES) continue
+                    if (role in SKIPPED_ROLES) {
+                        val content = child.textContent?.trim().orEmpty()
+                        if (content.isNotEmpty()) {
+                            when (role) {
+                                ROLE_ROMAN -> romans += content
+                                ROLE_TRANSLATION -> translations += content
+                            }
+                        }
+                        continue
+                    }
                     val sink = if (role == BACKGROUND_ROLE) backing else out
                     val begin = attrTime(child, "begin")
                     val end = attrTime(child, "end") ?: (begin?.let { attrDuration(child, it) })
                     if (begin != null && end != null && !hasTimedChild(child)) {
                         sink += Piece.Timed(child.textContent.orEmpty(), begin, end)
                     } else {
-                        collect(child, sink, backing)
+                        collect(child, sink, backing, romans, translations)
                     }
                 }
                 else -> if (child.nodeType == Node.TEXT_NODE) {

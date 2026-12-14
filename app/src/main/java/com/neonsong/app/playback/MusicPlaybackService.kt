@@ -91,6 +91,7 @@ private fun sameServiceState(previous: MusicPlayerState, current: MusicPlayerSta
  */
 @AndroidEntryPoint
 class MusicPlaybackService : MediaBrowserServiceCompat() {
+    @Inject lateinit var playbackPreferences: com.neonsong.app.data.local.SettingsPreferences
     @Inject lateinit var musicPlayer: MusicPlayer
     @Inject lateinit var scrobbleRepository: ScrobbleRepository
     @Inject lateinit var scrobblerPreferences: ScrobblerPreferences
@@ -145,6 +146,7 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
     private var notificationSignature = ""
     private var widgetSignature = ""
     private var systemStateSignature = ""
+    private var shareLegacyPlayback = false
     private var legacyBroadcastSignature = ""
     private var sessionQueueSignature = ""
     private var carBrowseQueueSignature = ""
@@ -250,6 +252,15 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
         }
         notificationPalette = NotificationPalette.from(themeRepository.uiState.value.colorScheme)
         scope.launch { scrobblerPreferences.settings.collect { settings = it } }
+        scope.launch {
+            playbackPreferences.settings.collect { prefs ->
+                if (shareLegacyPlayback != prefs.shareLegacyPlayback) {
+                    shareLegacyPlayback = prefs.shareLegacyPlayback
+                    legacyBroadcastSignature = ""
+                    if (shareLegacyPlayback) broadcastLegacyState(musicPlayer.state.value)
+                }
+            }
+        }
         scope.launch {
             themeRepository.uiState.collectLatest { theme ->
                 val newPalette = NotificationPalette.from(theme.colorScheme)
@@ -363,20 +374,8 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
         }
     }
 
-    private fun isAllowedMediaClient(clientPackageName: String, clientUid: Int): Boolean = runCatching {
-        // System_server sometimes proxies browse connections (notably some
-        // Android Auto ROMs); always allow it.
-        if (clientUid == android.os.Process.SYSTEM_UID || clientUid == android.os.Process.myUid()) return@runCatching true
-        // Android Auto projection & automotive packages
-        if (clientPackageName == "com.google.android.projection.gearhead" ||
-            clientPackageName == "com.google.android.carprojection" ||
-            clientPackageName == "com.google.android.apps.auto.repl" ||
-            clientPackageName == "com.google.android.googlequicksearchbox"
-        ) return@runCatching true
-        val packages = packageManager.getPackagesForUid(clientUid)
-        if (packages.isNullOrEmpty()) return@runCatching true
-        packages.contains(clientPackageName)
-    }.getOrDefault(true)
+    private fun isAllowedMediaClient(clientPackageName: String, clientUid: Int): Boolean =
+        MediaBrowserAccess.allowed(packageManager, clientPackageName, clientUid)
 
     private fun playCarMediaId(mediaId: String) {
         scope.launch {
@@ -451,6 +450,7 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
      * are intentionally NOT rebroadcast.
      */
     private fun broadcastLegacyState(state: MusicPlayerState) {
+        if (!shareLegacyPlayback) return
         val track = state.current
         val playing = state.isPlaying
         val signature = "${track?.title}|${track?.artist}|${track?.album}|$playing"
@@ -565,6 +565,10 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!PlaybackRequests.trusted(intent)) {
+            if (!isPlaybackForeground) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         if (!promoteForPlayback()) return START_NOT_STICKY
         when (intent.action) {
             Intent.ACTION_MEDIA_BUTTON -> androidx.media.session.MediaButtonReceiver.handleIntent(mediaSession, intent)
@@ -618,7 +622,7 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
         runCatching { mediaSession?.isActive = false }
         runCatching { mediaSession?.release() }
         // Let KWGT-style listeners clear their cached track on service death.
-        runCatching { sendBroadcast(Intent("com.android.music.playbackcomplete")) }
+        if (shareLegacyPlayback) runCatching { sendBroadcast(Intent("com.android.music.playbackcomplete")) }
         platformSessionToken = null
         ownController?.let { controller -> ActiveMediaSessionHolder.clear(controller) }
         ActiveMediaSessionHolder.clearToken(releasedToken)
@@ -1407,7 +1411,7 @@ class MusicPlaybackService : MediaBrowserServiceCompat() {
     private fun serviceAction(action: String, requestCode: Int): PendingIntent = PendingIntent.getService(
         this,
         requestCode,
-        Intent(this, MusicPlaybackService::class.java).setAction(action),
+        PlaybackRequests.create(this, action),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 

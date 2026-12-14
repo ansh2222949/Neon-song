@@ -1,7 +1,9 @@
 package com.neonsong.app.ui.feed
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,10 +65,9 @@ import com.neonsong.app.ui.common.ExpressiveGroupTrackRow
 import com.neonsong.app.ui.common.ExpressiveHeader
 import com.neonsong.app.ui.common.ExpressiveInlineLoadingIndicator
 import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
+import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.common.GroupGap
-import com.neonsong.app.ui.common.NeonGlassSection
 import com.neonsong.app.ui.common.NeonLivingCanvas
-import com.neonsong.app.ui.common.NeonTokens
 import com.neonsong.app.ui.common.NeonType
 import com.neonsong.app.ui.common.TrackContextMenuSheet
 import com.neonsong.app.ui.common.TrackMenuCapabilities
@@ -120,6 +121,7 @@ fun FeedPlaylistDetailScreen(
         currentTrack = chromeState.current,
         fallbackTrack = fallbackArtworkTrack,
         isPlaying = chromeState.isPlaying || chromeState.current == null,
+        beatLevel = com.neonsong.app.ui.common.rememberMusicBeatState(musicPlayer, chromeState.isPlaying),
         isScrolling = isScrolling,
     ) {
         Box(
@@ -240,7 +242,7 @@ private fun PlaylistContent(
         ).joinToString(" · ")
     }
 
-    val heroCoverSize = rememberAdaptiveHeroSize(
+    val coverHeight = rememberAdaptiveHeroSize(
         smallPhone = 180.dp,
         standardPhone = 210.dp,
         largePhone = 240.dp,
@@ -253,39 +255,33 @@ private fun PlaylistContent(
             .fillMaxSize()
             .liquidGlassSource(backdrop),
         contentPadding = PaddingValues(
-            top = headerHeight + 12.dp,
+            top = headerHeight,
             bottom = 24.dp + LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding(),
         ),
         verticalArrangement = Arrangement.spacedBy(GroupGap),
     ) {
         item(key = "hero") {
-            NeonGlassSection(verticalPadding = 20.dp) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            Column {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(coverHeight).clipToBounds(),
                 ) {
-                    Surface(
-                        shape = com.neonsong.app.ui.theme.SquircleShape(
-                            com.neonsong.app.ui.theme.NeonSpacing.concentricRadius(
-                                com.neonsong.app.ui.theme.NeonSpacing.HeroRadius,
-                                8.dp,
-                            ),
-                        ),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shadowElevation = 12.dp,
-                        modifier = Modifier.size(heroCoverSize),
-                    ) {
-                        ArtworkImage(
-                            name = playlist.title,
-                            artist = playlist.author.orEmpty(),
-                            embeddedUrl = playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl,
-                            fallbackIcon = if (playlist.id == "yt_liked") Icons.Filled.Favorite else Icons.Filled.MusicNote,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    Spacer(Modifier.height(24.dp))
+                    ArtworkImage(
+                        name = playlist.title,
+                        artist = playlist.author.orEmpty(),
+                        embeddedUrl = playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl,
+                        fallbackIcon = if (playlist.id == "yt_liked") Icons.Filled.Favorite else Icons.Filled.MusicNote,
+                        enable3DGlass = false,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            val offset = listState.firstVisibleItemScrollOffset.toFloat()
+                            translationY = offset * 0.45f
+                            alpha = 1f - (offset / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        },
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.Start,
+                ) {
                     Text(
                         text = playlist.title.ifBlank { "Playlist" },
                         style = MaterialTheme.typography.displaySmall.copy(
@@ -293,7 +289,7 @@ private fun PlaylistContent(
                             letterSpacing = (-1.0).sp,
                         ),
                         color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -301,46 +297,46 @@ private fun PlaylistContent(
                     Text(
                         text = subtitleInfo,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        textAlign = TextAlign.Start,
                     )
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(18.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
                             onClick = { onPlay(0) },
                             shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp),
+                                .height(48.dp),
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Play", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(21.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text("Play", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         }
                         FilledTonalButton(
                             onClick = onShuffle,
                             shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp),
+                                .height(48.dp),
                         ) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Shuffle", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text("Shuffle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     FilledTonalButton(
                         onClick = onSave,
                         enabled = !isSaving && !savedToLibrary,
                         shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
+                            .height(44.dp),
                     ) {
                         if (savedToLibrary) {
                             Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -431,7 +427,13 @@ private fun PlaylistContent(
                 position = groupPositionFor(index, playlist.tracks.size),
                 onClick = { onPlay(index) },
                 onLongClick = { miniTrayIndex = index },
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .animateItem(
+                        fadeInSpec = tween(180),
+                        fadeOutSpec = tween(130),
+                        placementSpec = ExpressiveMotion.appleFluidSpring(),
+                    ),
                 leading = {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -468,7 +470,7 @@ private fun PlaylistContent(
                         track.durationSeconds?.let { duration ->
                             Text(
                                 text = duration.toDurationLabel(),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -489,7 +491,7 @@ private fun PlaylistContent(
         }
     }
 
-    menuTrack?.let { track ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = menuTrack, exitDurationMs = 240L) { track ->
         TrackContextMenuSheet(
             target = TrackMenuTarget.Track(track.title, track.artist, ""),
             capabilities = TrackMenuCapabilities(showCopyActions = true, showDeleteScrobble = false),

@@ -1,65 +1,67 @@
 package com.neonsong.app.ui.settings
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.view.View
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import com.neonsong.app.ui.theme.SquircleShape
-import com.neonsong.app.ui.theme.liquidGlassSurface
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudSync
-import com.neonsong.app.ui.theme.GlassActionButton as Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import com.neonsong.app.ui.theme.GlassCircularProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.Icon
-import com.neonsong.app.ui.theme.GlassLinearProgressIndicator as LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neonsong.app.R
+import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.NeonLoadingWave
+import com.neonsong.app.ui.common.NeonTokens
 import com.neonsong.app.ui.common.adaptiveContentWidth
-import com.neonsong.app.ui.theme.LocalIsDarkTheme
+import com.neonsong.app.ui.theme.GlassActionButton
+import com.neonsong.app.ui.theme.GlassLinearProgressIndicator
+import com.neonsong.app.ui.theme.SquircleShape
+import com.neonsong.app.ui.theme.liquidGlassSurface
 
 private const val LOGIN_URL =
     "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en"
 
-private fun readYouTubeCookies(): String? = try {
+internal fun readYouTubeCookies(): String? = try {
     CookieManager.getInstance().getCookie("https://music.youtube.com")
 } catch (error: Exception) {
     null
@@ -67,14 +69,6 @@ private fun readYouTubeCookies(): String? = try {
     null
 }
 
-/**
- * Native-feeling YouTube Music sign-in redesign.
- *
- * Implements:
- * 1. Song-Reactive Liquid Glass Scaffold.
- * 2. Embedded secure WebView with curved glass container and directional specular border.
- * 3. Liquid Glass helper security panel and status cards.
- */
 @Composable
 fun YouTubeLoginScreen(
     onBack: () -> Unit,
@@ -82,245 +76,184 @@ fun YouTubeLoginScreen(
     viewModel: YouTubeLoginViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val isDark = LocalIsDarkTheme.current
-    val primary = MaterialTheme.colorScheme.primary
-    var loadProgressVisible by remember { mutableStateOf(true) }
-    var webViewError by remember { mutableStateOf<String?>(null) }
+    val connected = state.connectedName
+    var failed by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var host by remember { mutableStateOf("accounts.google.com") }
+    val colors = MaterialTheme.colorScheme
 
-    LaunchedEffect(Unit) {
-        val cookies = readYouTubeCookies()
-        val hasSession = listOf("__Secure-3PAPISID=", "SAPISID=").any { token ->
-            cookies?.contains(token) == true
-        } && cookies?.contains("LOGIN_INFO=") == true
-        if (hasSession && !state.verifying && state.connectedName == null) {
-            viewModel.attemptConnect(cookies)
-        }
+    LaunchedEffect(viewModel) {
+        viewModel.attemptConnect(readYouTubeCookies(), automatic = true)
     }
 
     SettingsGlassScaffold(
-        title = "Connect YouTube Music",
-        subtitle = "Sign in with your Google account",
+        title = stringResource(R.string.login_connect),
+        subtitle = when {
+            connected != null -> stringResource(R.string.login_connected)
+            failed -> stringResource(R.string.login_google)
+            else -> host
+        },
         onBack = onBack,
     ) { contentPadding, _ ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(contentPadding)
-                .adaptiveContentWidth(maxWidth = 780.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize().padding(contentPadding).adaptiveContentWidth(maxWidth = 780.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 1. WebView Frame in Liquid Glass Card
-            val webFrameShape = remember { SquircleShape(26.dp) }
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .liquidGlassSurface(
-                        shape = webFrameShape,
-                        borderWidth = 0.95.dp,
-                        alphaScale = 1.10f,
-                    ),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .liquidGlassSurface(shape = SquircleShape(NeonTokens.SectionRadius)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(webFrameShape),
-                        factory = { ctx ->
-                            var createdWebView: WebView? = null
-                            try {
-                                WebView(ctx).also { createdWebView = it }.apply {
-                                    @SuppressLint("SetJavaScriptEnabled")
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.userAgentString =
-                                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-                                    CookieManager.getInstance().setAcceptCookie(true)
-                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            super.onPageFinished(view, url)
-                                            loadProgressVisible = false
-                                            val current = viewModel.uiState.value
-                                            if (current.verifying || current.connectedName != null) return
-                                            val cookies = readYouTubeCookies()
-                                            val hasSession = listOf("__Secure-3PAPISID=", "SAPISID=").any { token ->
-                                                cookies?.contains(token) == true
-                                            } && cookies?.contains("LOGIN_INFO=") == true
-                                            if (hasSession && url?.startsWith("https://music.youtube.com") == true) {
-                                                viewModel.attemptConnect(cookies)
-                                            }
-                                        }
-                                    }
-                                    loadUrl(LOGIN_URL)
-                                }
-                            } catch (error: Exception) {
-                                runCatching { createdWebView?.destroy() }
-                                loadProgressVisible = false
-                                webViewError = "Android System WebView is unavailable. Install or enable a WebView provider to connect YouTube Music."
-                                android.widget.FrameLayout(ctx)
-                            } catch (error: LinkageError) {
-                                runCatching { createdWebView?.destroy() }
-                                loadProgressVisible = false
-                                webViewError = "This ROM's WebView implementation is incompatible. YouTube Music sign-in is disabled safely."
-                                android.widget.FrameLayout(ctx)
-                            }
-                        },
-                    )
-
-                    if (webViewError != null) {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                        ) {
-                            Text(
-                                text = webViewError.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(20.dp),
-                            )
-                        }
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.connectedName != null,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
+                when {
+                    connected != null -> Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Surface(
-                            shape = SquircleShape(26.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                            tonalElevation = 6.dp,
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(56.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Filled.CheckCircle,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(32.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "Connected Successfully",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                                Text(
-                                    text = state.connectedName.orEmpty(),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                )
-                                Button(
-                                    onClick = onConnected,
-                                    shape = CircleShape,
-                                    modifier = Modifier.padding(top = 8.dp),
-                                ) {
-                                    Text("Continue to Settings")
-                                }
-                            }
-                        }
+                        Icon(Icons.Filled.CheckCircle, null, Modifier.size(48.dp), tint = colors.primary)
+                        Text(connected, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     }
-
-                    if (loadProgressVisible && state.connectedName == null) {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter),
+                    failed -> Text(stringResource(R.string.login_page_error), modifier = Modifier.padding(20.dp),
+                        style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, textAlign = TextAlign.Center)
+                    else -> key(attempt) {
+                        LoginWebView(
+                            onHost = { host = it },
+                            onFailure = { failed = true },
+                            onMusicPage = { viewModel.attemptConnect(readYouTubeCookies(), automatic = true) },
                         )
                     }
                 }
             }
-
-            // 2. Bottom Helper Bar — Privacy & Action Card
-            val helperShape = remember { SquircleShape(22.dp) }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlassSurface(
-                        shape = helperShape,
-                        borderWidth = 0.85.dp,
-                        alphaScale = 1.12f,
-                    ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Filled.CloudSync,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Neon Song never sees your password — sign-in occurs strictly inside Google's official page.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            lineHeight = 18.sp,
-                        )
-                    }
-                    if (state.errorMessage != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = state.errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            viewModel.attemptConnect(readYouTubeCookies())
-                        },
-                        enabled = webViewError == null && !state.verifying && state.connectedName == null,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        if (state.verifying) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Verifying session...")
-                        } else {
-                            Text("I'm signed in")
+            if (!failed && state.errorMessage != null) {
+                Text(state.errorMessage.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodySmall)
+            }
+            GlassActionButton(
+                onClick = {
+                    when {
+                        connected != null -> onConnected()
+                        failed -> {
+                            viewModel.dismissError()
+                            failed = false
+                            host = "accounts.google.com"
+                            attempt++
                         }
+                        else -> viewModel.attemptConnect(readYouTubeCookies())
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Once signed in, you will be authenticated and returned automatically.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
+                },
+                enabled = !state.verifying,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) {
+                if (state.verifying) {
+                    NeonLoadingWave(Modifier.width(56.dp).height(20.dp), color = colors.onSurface)
+                    Spacer(Modifier.width(10.dp))
                 }
+                Text(stringResource(when {
+                    state.verifying -> R.string.login_verifying
+                    connected != null -> R.string.login_continue
+                    failed -> R.string.login_retry
+                    else -> R.string.login_check
+                }))
             }
         }
     }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LoginWebView(onHost: (String) -> Unit, onFailure: () -> Unit, onMusicPage: () -> Unit) {
+    var loading by remember { mutableStateOf(true) }
+    val progress = remember { mutableIntStateOf(0) }
+    Box(Modifier.fillMaxSize()) {
+        AndroidView<View>(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                var created: WebView? = null
+                try {
+                    WebView(context).also { created = it }.apply {
+                        settings.javaScriptEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.domStorageEnabled = true
+                        settings.userAgentString =
+                            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                progress.intValue = newProgress
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                                !allowedLoginPage(request.url)
+
+                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                if (!request.isForMainFrame || allowedLoginPage(request.url)) return null
+                                return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
+                            }
+
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                val page = Uri.parse(url)
+                                if (!allowedLoginPage(page)) {
+                                    view.stopLoading()
+                                    onFailure()
+                                    return
+                                }
+                                onHost(page.host.orEmpty())
+                                loading = true
+                            }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                if (request.isForMainFrame) onFailure()
+                            }
+
+                            override fun onPageFinished(view: WebView, url: String) {
+                                if (view.url != url) return
+                                loading = false
+                                val page = Uri.parse(url)
+                                if (allowedLoginPage(page) && page.host == "music.youtube.com") onMusicPage()
+                            }
+                        }
+                        loadUrl(LOGIN_URL)
+                    }
+                } catch (_: Exception) {
+                    runCatching { created?.destroy() }
+                    onFailure()
+                    View(context)
+                } catch (_: LinkageError) {
+                    runCatching { created?.destroy() }
+                    onFailure()
+                    View(context)
+                }
+            },
+            onRelease = { view ->
+                if (view is WebView) {
+                    view.webChromeClient = null
+                    view.webViewClient = WebViewClient()
+                    view.stopLoading()
+                    view.destroy()
+                }
+            },
+        )
+        AnimatedVisibility(
+            visible = loading,
+            enter = fadeIn(tween(ExpressiveMotion.Quick)),
+            exit = fadeOut(tween(ExpressiveMotion.Quick)),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            GlassLinearProgressIndicator(progress = { progress.intValue / 100f }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+private val LoginHosts = setOf(
+    "accounts.google.com", "accounts.youtube.com", "music.youtube.com", "www.youtube.com",
+    "consent.youtube.com", "consent.google.com", "myaccount.google.com",
+)
+
+internal fun allowedLoginPage(uri: Uri): Boolean {
+    val host = uri.host ?: return false
+    return uri.scheme == "https" && host in LoginHosts &&
+        (uri.encodedAuthority == host || uri.encodedAuthority == "$host:443")
 }

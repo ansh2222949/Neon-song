@@ -114,6 +114,28 @@ class DiscordIpcTransport private constructor(
         fun findDiscordPackage(context: Context): String? =
             runCatching { findRpcComponent(context)?.packageName }.getOrNull()
 
+        fun findInstalledDiscordPackage(context: Context): String? {
+            val pm = context.packageManager
+            return DISCORD_PACKAGES.firstOrNull { pkg ->
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(pkg, 0)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+        }
+
+        fun findLaunchIntent(context: Context): Intent? {
+            val pm = context.packageManager
+            val pkg = findDiscordPackage(context) ?: findInstalledDiscordPackage(context) ?: return null
+            return pm.getLaunchIntentForPackage(pkg)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
         /**
          * Finds an explicit component for Discord's RPC service.
          *
@@ -138,7 +160,7 @@ class DiscordIpcTransport private constructor(
 
         private fun exportedRpcComponent(pm: PackageManager, pkg: String): ComponentName? {
             val services = if (Build.VERSION.SDK_INT >= 33) {
-                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0)).services
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_SERVICES.toLong())).services
             } else {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(pkg, PackageManager.GET_SERVICES).services
@@ -188,7 +210,12 @@ class DiscordIpcTransport private constructor(
          * — never on the main thread. A bind timeout always unbinds via
          * `invokeOnCancellation` so retries do not leak connections.
          */
-        suspend fun connectOrNull(context: Context, timeoutMs: Long = 3_000L): DiscordIpcTransport? {
+        suspend fun connectOrNull(
+            context: Context,
+            timeoutMs: Long = 3_000L,
+            onFrameCallback: ((String) -> Unit)? = null,
+            onClosedCallback: ((Int, String?) -> Unit)? = null,
+        ): DiscordIpcTransport? {
             val component = runCatching { findRpcComponent(context) }.getOrNull()
             if (component == null) {
                 Log.w(TAG, "Discord RPC service not found (Discord missing, outdated, or queries blocked)")
@@ -255,9 +282,18 @@ class DiscordIpcTransport private constructor(
             // Phase 2: handshake off the main thread.
             val rpcService = IDiscordRpcService.Stub.asInterface(bound.binder)
             val callback = object : IDiscordRpcCallback.Stub() {
-                override fun onFrame(frame: String?) {}
+                override fun onFrame(frame: String?) {
+                    val text = frame?.takeIf { it.isNotBlank() } ?: return
+                    if (text.contains("\"ERROR\"", ignoreCase = true)) {
+                        Log.w(TAG, "Discord RPC error frame: ${text.take(900)}")
+                    } else {
+                        Log.i(TAG, "Discord RPC frame: ${text.take(900)}")
+                    }
+                    onFrameCallback?.invoke(text)
+                }
                 override fun onClose(code: Int, message: String?) {
-                    Log.d(TAG, "Discord RPC closed: $code - $message")
+                    Log.w(TAG, "Discord RPC closed: $code - $message")
+                    onClosedCallback?.invoke(code, message)
                 }
             }
             val rpcConn = runCatching {
@@ -277,7 +313,7 @@ class DiscordIpcTransport private constructor(
                 return null
             }
 
-            Log.d(TAG, "Discord RPC connected via $component")
+            Log.i(TAG, "Discord RPC connected via $component")
             return DiscordIpcTransport(appContext, bound.connection, rpcConn)
         }
 

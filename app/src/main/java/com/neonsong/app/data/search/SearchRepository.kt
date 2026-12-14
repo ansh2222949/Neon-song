@@ -22,7 +22,7 @@ import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
 
-enum class SearchTab { TRACKS, ARTISTS, ALBUMS, PLAYLISTS, USERS }
+enum class SearchTab { TRACKS, ARTISTS, ALBUMS, PLAYLISTS, USERS, VIDEOS }
 
 @Immutable
 data class SearchResultItem(
@@ -46,6 +46,7 @@ class SearchRepository @Inject constructor(
     private val api: LastFmApiService,
     private val sessionPreferences: SessionPreferences,
     private val innerTube: InnerTubeMusicApi,
+    private val watchRepository: com.neonsong.app.data.watch.YouTubeWatchRepository,
     private val http: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -127,6 +128,22 @@ class SearchRepository @Inject constructor(
                 val key = sessionPreferences.session.first().apiKey
                 if (key.isBlank()) emptyList() else lookupUser(key, query)
             }
+            SearchTab.VIDEOS -> watchRepository.searchGeneralVideos(query).items.map { video ->
+                SearchResultItem(
+                    name = video.title,
+                    artist = video.channelName,
+                    url = "https://www.youtube.com/watch?v=${video.videoId}",
+                    artworkUrl = video.thumbnailUrl,
+                    subtitle = listOfNotNull(
+                        video.viewCountText,
+                        video.publishedTimeText,
+                        if (video.isLive) "LIVE" else video.durationText,
+                    ).joinToString(" • ").takeIf(String::isNotBlank),
+                    videoId = video.videoId,
+                    entityId = video.videoId,
+                    durationSeconds = video.durationSeconds,
+                )
+            }
         }.filter { it.name.isNotBlank() }
     }
 
@@ -144,133 +161,60 @@ class SearchRepository @Inject constructor(
         targetDurationMs: Long? = null,
     ): String? = withContext(Dispatchers.IO) {
         if (title.isBlank()) return@withContext null
-        val cleanedSearchTitle = title
-            .replace(Regex("【[^】]*】"), " ")
-            .replace(Regex("\\((?i)(feat\\.?[^)]*|with[^)]*|official[^)]*|from\\s+[^)]*|remaster[^)]*)\\)"), " ")
-            .replace(Regex("\\[(?i)(feat\\.?[^\\]]*|with[^\\]]*|official[^\\]]*|from\\s+[^\\]]*|remaster[^\\]]*)]"), " ")
-            .replace(Regex("\\s*[|•—–]\\s*.*$"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val cleanedSearchTitle = com.neonsong.app.data.video.VideoTitleMatcher.buildCleanSearchTitle(title, artist)
             .ifBlank { title.trim() }
-        val primarySearchArtist = artist.split(Regex("\\s*(?:,|&|\\bx\\b|(?i)\\bfeat\\.?\\b|(?i)\\bft\\.?\\b)\\s*"))
-            .firstOrNull()?.trim().orEmpty().ifBlank { artist.trim() }
+        val primarySearchArtist = com.neonsong.app.data.video.VideoTitleMatcher.splitArtists(artist)
+            .firstOrNull()?.ifBlank { artist.trim() } ?: artist.trim()
 
-        val query = "$cleanedSearchTitle $primarySearchArtist official music video".trim()
+        val primaryQuery = if (cleanedSearchTitle.length <= 2) {
+            "$primarySearchArtist \"$cleanedSearchTitle\" official music video"
+        } else {
+            "$cleanedSearchTitle $primarySearchArtist official music video".trim()
+        }
         val primaryVideos = com.neonsong.app.util.cancellableRunCatching {
-            innerTube.searchVideos(query, limit = 12)
+            innerTube.searchVideos(primaryQuery, limit = 15)
         }.getOrDefault(emptyList())
-        val videos = if (primaryVideos.isEmpty()) {
+        val fallbackVideos = if (primaryVideos.isEmpty() || cleanedSearchTitle.length <= 2) {
+            val secondQuery = if (cleanedSearchTitle.length <= 2) {
+                "【$primarySearchArtist】$cleanedSearchTitle"
+            } else {
+                "$cleanedSearchTitle $primarySearchArtist official video"
+            }
             com.neonsong.app.util.cancellableRunCatching {
-                innerTube.searchVideos("$cleanedSearchTitle $primarySearchArtist video", limit = 10)
+                innerTube.searchVideos(secondQuery, limit = 12)
             }.getOrDefault(emptyList())
         } else {
-            primaryVideos
+            emptyList()
         }
+        val videos = (primaryVideos + fallbackVideos).distinctBy { it.videoId }
         if (videos.isEmpty()) return@withContext null
 
-        val targetSeconds = targetDurationMs?.let { it / 1000 }
-
-        // Preserve Unicode letters/digits (Hindi, Japanese, Korean, accents) instead of stripping to a-z only
-        val cleanTitle = cleanedSearchTitle.lowercase()
-            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        val fillerWords = setOf("the", "and", "with", "feat", "ft", "official", "music", "video", "song")
-        val titleTokens = cleanTitle.split(Regex("\\s+")).filter { (it.length > 1 || it.all(Char::isDigit)) && it !in fillerWords }
-
-        val cleanArtist = artist.lowercase()
-            .replace(Regex("\\(feat\\..*?\\)|\\[feat\\..*?\\]|\\(with.*?\\)|\\[with.*?\\]"), "")
-            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        val artistTokens = cleanArtist.split(Regex("\\s+")).filter { it.length > 1 && it !in fillerWords }
-
-        // Bad words list: covers, reactions, tutorials, remakes, slowed, etc. (unless requested by track title)
-        val rawLowerTitle = title.lowercase()
-        val conditionalVariantTags = listOf("remix", "live", "acoustic", "unplugged", "instrumental", "lofi", "lo-fi", "cover")
-            .filterNot { rawLowerTitle.contains(it) }
-        val forbiddenTags = listOf(
-            "reaction", "karaoke", "parody", "tutorial", "lyrical",
-            "slowed", "reverb", "sped up", "1 hour", "nightcore", "bass boosted",
-            "tribute", "dance cover", "how to play", "guitar lesson", "piano tutorial",
-            "lyrics", "lyric", "official audio", "audio only", "(audio)", "[audio]", "audio version",
-            "visualizer", "art track", "full album", "static image", "still image", "cover art",
-            "wallpaper", "single image", "provided to youtube by", "poster", "jukebox", "mashup",
-            "status", "shorts", "#shorts",
-            "生歌", "歌ってみた", "弾いてみた", "カラオケ", "ニコカラ", "utattemita",
-        ) + conditionalVariantTags
-
-        data class ScoredVideo(val videoId: String, val score: Int)
-
-        val scored = videos.mapNotNull { v ->
-            val vTitle = v.title.lowercase()
-            val vArtist = v.artist.lowercase()
-
-            // 1. Strict disqualification for foreign/junk tags
-            if (forbiddenTags.any { vTitle.contains(it) } ||
-                vArtist.endsWith(" - topic") || vArtist == "topic" || vArtist.contains("art track")
-            ) return@mapNotNull null
-
-            // 2. Artist verification:
-            // At least one significant artist token must be found in candidate's artist or title
-            val hasArtistMatch = if (artistTokens.isNotEmpty()) {
-                artistTokens.any { vArtist.contains(it) || vTitle.contains(it) }
-            } else true
-
-            if (!hasArtistMatch) return@mapNotNull null
-
-            // 3. Title keyword overlap:
-            val matchingTitleTokens = titleTokens.count { vTitle.contains(it) }
-            val titleRatio = if (titleTokens.isNotEmpty()) matchingTitleTokens.toFloat() / titleTokens.size else 1.0f
-            if (titleRatio < 0.6f) return@mapNotNull null
-
-            // 4. Duration check:
-            val ds = v.durationSeconds
-            val durationDiff = if (targetSeconds != null && targetSeconds > 10 && ds != null) {
-                kotlin.math.abs(ds - targetSeconds)
-            } else null
-
-            // Disqualify if duration differs by more than 45 seconds
-            if (durationDiff != null && durationDiff > 45) return@mapNotNull null
-
-            var score = 0
-            // Exact title phrase match
-            if (cleanTitle.isNotBlank() && vTitle.contains(cleanTitle)) {
-                score += 45
-            } else {
-                score += (titleRatio * 35).toInt()
-            }
-
-            // Artist match bonus
-            if (cleanArtist.isNotBlank() && (vArtist.contains(cleanArtist) || vTitle.contains(cleanArtist))) {
-                score += 35
-            } else {
-                score += 20
-            }
-
-            // Official video labels
-            if (vTitle.contains("official music video") || vTitle.contains("official video") || vTitle.contains(" m/v") || vTitle.contains("[mv]")) {
-                score += 40
-            } else if (vTitle.contains("official audio") || vTitle.contains("official visualizer")) {
-                score += 15
-            }
-
-            // Duration accuracy bonus
-            if (durationDiff != null) {
-                when {
-                    durationDiff <= 6 -> score += 30
-                    durationDiff <= 18 -> score += 20
-                    durationDiff <= 30 -> score += 10
-                }
-            }
-
-            ScoredVideo(v.videoId, score)
+        videos.mapNotNull { v ->
+            val candidate = com.neonsong.app.data.video.VideoMatchCandidate(
+                videoId = v.videoId,
+                title = v.title,
+                artist = v.artist,
+                durationSeconds = v.durationSeconds,
+                channelId = v.channelId,
+                isVerifiedArtistChannel = v.isVerifiedArtistChannel,
+                isOfficialMusicVideo = v.isOfficialMusicVideo,
+                isAudioArtTrack = v.isAudioArtTrack,
+                isShortForm = v.isShortForm,
+            )
+            val scored = com.neonsong.app.data.video.VideoTitleMatcher.scoreMusicVideoCandidate(
+                trackTitle = title,
+                trackArtist = artist,
+                candidate = candidate,
+                targetDurationMs = targetDurationMs,
+            ) ?: return@mapNotNull null
+            v.videoId to scored
         }
-
-        // Must meet high-confidence threshold
-        scored.filter { it.score >= 50 }
-            .maxByOrNull { it.score }
-            ?.videoId
+            .sortedWith(
+                compareByDescending<Pair<String, com.neonsong.app.data.video.ScoredVideoMatch>> { it.second.score }
+                    .thenByDescending { it.second.exactCoreTitleMatch },
+            )
+            .firstOrNull()
+            ?.first
     }
 
     /**

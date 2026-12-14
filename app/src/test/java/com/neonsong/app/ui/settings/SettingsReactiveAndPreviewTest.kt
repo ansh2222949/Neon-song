@@ -10,6 +10,7 @@ import com.neonsong.app.data.discover.DiscoverRepository
 import com.neonsong.app.data.download.TrackDownloadManager
 import com.neonsong.app.data.generate.GenerateRepository
 import com.neonsong.app.data.local.EqualizerPreferences
+import com.neonsong.app.data.local.AutoMixPreset
 import com.neonsong.app.data.local.EqualizerPresets
 import com.neonsong.app.data.local.EqualizerSettings
 import com.neonsong.app.data.local.MiscSettings
@@ -124,6 +125,9 @@ class SettingsReactiveAndPreviewTest {
         val discordPresencePreferences = mockk<DiscordPresencePreferences>(relaxed = true).apply {
             every { enabled } returns MutableStateFlow(true)
         }
+        val discordPresenceManager = mockk<com.neonsong.app.presence.DiscordPresenceManager>(relaxed = true).apply {
+            every { status } returns MutableStateFlow(com.neonsong.app.presence.DiscordConnectionStatus())
+        }
         val equalizerPreferences = mockk<EqualizerPreferences>(relaxed = true).apply {
             every { settings } returns MutableStateFlow(EqualizerSettings())
         }
@@ -157,6 +161,9 @@ class SettingsReactiveAndPreviewTest {
             every { updateInfo } returns MutableStateFlow(UpdateInfo())
         }
         every { musicPlayer.state } returns MutableStateFlow(MusicPlayerState())
+        every { musicPlayer.progressState } returns MutableStateFlow(
+            com.neonsong.app.playback.PlaybackProgressState(),
+        )
 
         return SettingsViewModel(
             authRepository = authRepository,
@@ -175,6 +182,7 @@ class SettingsReactiveAndPreviewTest {
             fileExportHelper = mockk<FileExportHelper>(relaxed = true),
             scrobblerPreferences = scrobblerPreferences,
             discordPresencePreferences = discordPresencePreferences,
+            discordPresenceManager = discordPresenceManager,
             equalizerPreferences = equalizerPreferences,
             loudnessPrefs = loudnessPrefs,
             ytAuthManager = ytAuthManager,
@@ -189,6 +197,7 @@ class SettingsReactiveAndPreviewTest {
             spotifyAuthManager = mockk<SpotifyAuthManager>(relaxed = true),
             spotifyLibraryManager = mockk<SpotifyLibraryManager>(relaxed = true),
             spotifyIsrcMatcher = mockk<SpotifyIsrcMatcher>(relaxed = true),
+            neonAudioGatewayClient = mockk(relaxed = true),
             context = RuntimeEnvironment.getApplication(),
         )
     }
@@ -236,6 +245,47 @@ class SettingsReactiveAndPreviewTest {
         assertThat(scaled.scale).isEqualTo(1.25f)
         assertThat(scaled.mediumDp.value).isWithin(0.01f).of(22.5f)
         assertThat(clampCornerScale(Float.NaN)).isEqualTo(1.0f)
+    }
+
+    @Test
+    fun customLogoKeyPersistsWithoutStoringAPickerUriAndResetsToBuiltIn() = runTest {
+        val store = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("app_logo.preferences_pb")
+        }
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = SettingsPreferences(store, context)
+        val photos = com.neonsong.app.data.local.LogoPhotos(context)
+        val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+        val key = photos.save(bitmap)
+        assertThat(NeonBrand.isPhoto(key)).isTrue()
+        prefs.setAppIconKey(key)
+        assertThat(prefs.settings.first().appIconKey).isEqualTo(key)
+        assertThat(prefs.readAppIconKeySync()).isEqualTo(key)
+        assertThat(photos.read(key)?.width).isEqualTo(96)
+        NeonBrand.applyKey(key, bitmap)
+        assertThat(NeonBrand.photo).isSameInstanceAs(bitmap)
+        prefs.setAppIconKey(NeonBrand.KEY_BERU_3D)
+        NeonBrand.applyKey(NeonBrand.KEY_BERU_3D)
+        assertThat(NeonBrand.photo).isNull()
+        assertThat(photos.read(key)).isNull()
+        assertThat(prefs.settings.first().appIconKey).isEqualTo(NeonBrand.KEY_BERU_3D)
+    }
+
+    @Test
+    fun logoStoreRejectsOversizedAndUncroppedImages() {
+        val photos = com.neonsong.app.data.local.LogoPhotos(RuntimeEnvironment.getApplication())
+        for ((width, height) in listOf(641 to 641, 64 to 96)) {
+            val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+            assertThat(runCatching { photos.save(bitmap) }.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
+        }
+        assertThat(photos.read("photo_../../files")).isNull()
+    }
+
+    @Test
+    fun logoKeysRejectPathsAndUnknownValues() {
+        listOf(null, "", "photo_../test", "content://test/a", "file:///private.png", "photo_abc").forEach {
+            assertThat(NeonBrand.normalize(it)).isEqualTo(NeonBrand.KEY_BERU_3D)
+        }
     }
 
     @Test
@@ -287,11 +337,62 @@ class SettingsReactiveAndPreviewTest {
     }
 
     @Test
+    fun autoMixPresetsChangeTimingAndCurveTogetherAndRespectManualEdits() = runTest {
+        val store = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("mix_presets.preferences_pb")
+        }
+        val prefs = SettingsPreferences(store, RuntimeEnvironment.getApplication())
+        prefs.setAutomixBars(16)
+        prefs.setAutomixRecovery(false)
+        prefs.setAutoDJEnabled(true)
+        for (preset in listOf(AutoMixPreset.SMOOTH, AutoMixPreset.CLUB, AutoMixPreset.DROP, AutoMixPreset.RANDOM, AutoMixPreset.ADAPTIVE)) {
+            prefs.applyAutoMixPreset(preset)
+            val settings = prefs.settings.first()
+            assertThat(AutoMixPreset.entries.filter { it.matches(settings) }).containsExactly(preset)
+            assertThat(settings.autoMixDurationSeconds).isEqualTo(prefs.autoMixDurationSeconds.first())
+            assertThat(settings.automixBars).isEqualTo(16)
+            assertThat(settings.automixRecovery).isFalse()
+            assertThat(settings.autoDJEnabled).isTrue()
+        }
+        assertThat(prefs.autoMixDurationSeconds.first()).isNull()
+        prefs.applyAutoMixPreset(AutoMixPreset.RANDOM)
+        prefs.setAutoMixDurationSeconds(7)
+        val manual = prefs.settings.first()
+        assertThat(manual.automixRandom).isFalse()
+        assertThat(AutoMixPreset.entries.any { it.matches(manual) }).isFalse()
+        prefs.setAutoMixDurationSeconds(null)
+        assertThat(AutoMixPreset.ADAPTIVE.matches(prefs.settings.first())).isTrue()
+        prefs.applyAutoMixPreset(AutoMixPreset.RANDOM)
+        prefs.setAutomixAdaptiveMode(false)
+        prefs.setAutomixAdaptiveMode(true)
+        assertThat(AutoMixPreset.ADAPTIVE.matches(prefs.settings.first())).isTrue()
+    }
+
+    @Test
+    fun autoMixTimerDefaultsToAutoAndRestoresManualSecondsAcrossReaders() = runTest {
+        val store = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("mix_duration.preferences_pb")
+        }
+        val prefs = SettingsPreferences(store, RuntimeEnvironment.getApplication())
+        assertThat(prefs.autoMixDurationSeconds.first()).isNull()
+        prefs.setAutoMixDurationSeconds(7)
+        val reopened = SettingsPreferences(store, RuntimeEnvironment.getApplication())
+        assertThat(reopened.autoMixDurationSeconds.first()).isEqualTo(7)
+        prefs.setAutoMixDurationSeconds(40)
+        assertThat(reopened.autoMixDurationSeconds.first()).isEqualTo(12)
+        prefs.setAutoMixDurationSeconds(null)
+        assertThat(reopened.autoMixDurationSeconds.first()).isNull()
+    }
+
+    @Test
     fun inlinePlayerLyricsSetting_persistsAndUpdatesViaViewModel() = runTest {
         val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
             tempFolder.newFile("settings_inline_lyrics_test.preferences_pb")
         }
         val prefs = SettingsPreferences(dataStore, RuntimeEnvironment.getApplication())
+        assertThat(prefs.settings.first().inlinePlayerLyricsEnabled).isTrue()
+
+        prefs.setInlinePlayerLyricsEnabled(false)
         assertThat(prefs.settings.first().inlinePlayerLyricsEnabled).isFalse()
 
         prefs.setInlinePlayerLyricsEnabled(true)
@@ -323,6 +424,246 @@ class SettingsReactiveAndPreviewTest {
         try {
             vm.setCanvasStyle(com.neonsong.app.data.local.CanvasStyle.SPOTIFY)
             coVerify { settingsMock.setCanvasStyle(com.neonsong.app.data.local.CanvasStyle.SPOTIFY) }
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun autoHidePlayerControlsSetting_defaultsOnPersistsAndIsSearchable() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("settings_auto_hide_controls_test.preferences_pb")
+        }
+        val prefs = SettingsPreferences(dataStore, RuntimeEnvironment.getApplication())
+        assertThat(prefs.settings.first().autoHidePlayerControlsEnabled).isTrue()
+
+        prefs.setAutoHidePlayerControlsEnabled(false)
+        assertThat(prefs.settings.first().autoHidePlayerControlsEnabled).isFalse()
+
+        prefs.setAutoHidePlayerControlsEnabled(true)
+        assertThat(prefs.settings.first().autoHidePlayerControlsEnabled).isTrue()
+
+        val settingsMock = mockk<SettingsPreferences>(relaxed = true)
+        val vm = createViewModel(settingsPreferences = settingsMock)
+        try {
+            vm.setAutoHidePlayerControlsEnabled(false)
+            coVerify { settingsMock.setAutoHidePlayerControlsEnabled(false) }
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+
+        assertThat(
+            SettingsSearchIndex.allEntries.any { it.id == "appearance.auto_hide_player_controls" },
+        ).isTrue()
+    }
+
+    @Test
+    fun neonGatewayAndReactiveLyricsBounce_defaultOnPersistAndAreSearchable() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("settings_gateway_and_bounce_test.preferences_pb")
+        }
+        val prefs = SettingsPreferences(dataStore, RuntimeEnvironment.getApplication())
+        val initial = prefs.settings.first()
+        assertThat(initial.neonGatewayEnabled).isTrue()
+        assertThat(initial.neonGatewayQuality).isEqualTo(320)
+        assertThat(initial.reactiveLyricsBounceEnabled).isTrue()
+
+        prefs.setNeonGatewayEnabled(false)
+        prefs.setNeonGatewayQuality(160)
+        prefs.setReactiveLyricsBounceEnabled(false)
+
+        val updated = prefs.settings.first()
+        assertThat(updated.neonGatewayEnabled).isFalse()
+        assertThat(updated.neonGatewayQuality).isEqualTo(160)
+        assertThat(updated.reactiveLyricsBounceEnabled).isFalse()
+
+        prefs.setReactiveLyricsBounceEnabled(true)
+        assertThat(prefs.settings.first().reactiveLyricsBounceEnabled).isTrue()
+
+        assertThat(
+            SettingsSearchIndex.allEntries.any { it.id == "audio.neon_gateway" },
+        ).isTrue()
+        assertThat(
+            SettingsSearchIndex.allEntries.any { it.id == "appearance.reactive_lyrics_bounce" },
+        ).isTrue()
+    }
+
+    @Test
+    fun lyricsUiVersion_preservesExistingIdsAndPersistsEveryDesign() = runTest {
+        val versions = com.neonsong.app.data.local.LyricsUiVersion.entries
+        assertThat(versions.map { it.id }).containsExactly(
+            "modern",
+            "aurora_pill",
+            "editorial_stage",
+            "classic",
+            "focus_glass",
+        ).inOrder()
+        versions.forEach { version ->
+            assertThat(version.title.isNotBlank()).isTrue()
+            assertThat(version.subtitle.isNotBlank()).isTrue()
+            assertThat(com.neonsong.app.data.local.LyricsUiVersion.fromId(version.id)).isEqualTo(version)
+        }
+        assertThat(com.neonsong.app.data.local.LyricsUiVersion.fromId(null))
+            .isEqualTo(com.neonsong.app.data.local.LyricsUiVersion.MODERN)
+        assertThat(com.neonsong.app.data.local.LyricsUiVersion.fromId("unknown_style"))
+            .isEqualTo(com.neonsong.app.data.local.LyricsUiVersion.MODERN)
+
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("settings_lyrics_ui_version_test.preferences_pb")
+        }
+        val prefs = SettingsPreferences(dataStore, RuntimeEnvironment.getApplication())
+        assertThat(prefs.settings.first().lyricsUiVersion)
+            .isEqualTo(com.neonsong.app.data.local.LyricsUiVersion.MODERN)
+
+        versions.forEach { version ->
+            prefs.setLyricsUiVersion(version)
+            assertThat(prefs.settings.first().lyricsUiVersion).isEqualTo(version)
+        }
+
+        val settingsMock = mockk<SettingsPreferences>(relaxed = true)
+        val vm = createViewModel(settingsPreferences = settingsMock)
+        try {
+            vm.setLyricsUiVersion(com.neonsong.app.data.local.LyricsUiVersion.AURORA_PILL)
+            coVerify { settingsMock.setLyricsUiVersion(com.neonsong.app.data.local.LyricsUiVersion.AURORA_PILL) }
+            vm.setLyricsTextStyle(com.neonsong.app.data.local.LyricsTextStyle.EDITORIAL_SERIF)
+            coVerify { settingsMock.setLyricsTextStyle(com.neonsong.app.data.local.LyricsTextStyle.EDITORIAL_SERIF) }
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun lyricsTextStyle_resolvesDistinctFontsForEveryDesignAndOverridesAcrossOgAndModern() = runTest {
+        val textStyles = com.neonsong.app.data.local.LyricsTextStyle.entries
+        assertThat(textStyles.map { it.id }).containsExactly(
+            "match_design",
+            "apple_sans",
+            "aurora_rounded",
+            "editorial_serif",
+            "mono_studio",
+            "slanted_script",
+        ).inOrder()
+        textStyles.forEach { style ->
+            assertThat(style.title.isNotBlank()).isTrue()
+            assertThat(style.subtitle.isNotBlank()).isTrue()
+            assertThat(com.neonsong.app.data.local.LyricsTextStyle.fromId(style.id)).isEqualTo(style)
+        }
+        assertThat(com.neonsong.app.data.local.LyricsTextStyle.fromId(null))
+            .isEqualTo(com.neonsong.app.data.local.LyricsTextStyle.MATCH_DESIGN)
+
+        // When auto-matching by design, every LyricsUiVersion gets a distinct font profile
+        val byDesign = com.neonsong.app.data.local.LyricsUiVersion.entries.map { version ->
+            com.neonsong.app.features.lyrics.resolveLyricsTypography(
+                design = version,
+                textStyle = com.neonsong.app.data.local.LyricsTextStyle.MATCH_DESIGN,
+            )
+        }
+        assertThat(byDesign.map { it.fontFamily }.distinct()).hasSize(com.neonsong.app.data.local.LyricsUiVersion.entries.size)
+
+        // Explicit text style overrides apply uniformly to BOTH Modern AND Classic (OG) lyrics
+        val serifModern = com.neonsong.app.features.lyrics.resolveLyricsTypography(
+            design = com.neonsong.app.data.local.LyricsUiVersion.MODERN,
+            textStyle = com.neonsong.app.data.local.LyricsTextStyle.EDITORIAL_SERIF,
+        )
+        val serifClassic = com.neonsong.app.features.lyrics.resolveLyricsTypography(
+            design = com.neonsong.app.data.local.LyricsUiVersion.CLASSIC,
+            textStyle = com.neonsong.app.data.local.LyricsTextStyle.EDITORIAL_SERIF,
+        )
+        assertThat(serifModern.fontFamily).isEqualTo(androidx.compose.ui.text.font.FontFamily.Serif)
+        assertThat(serifClassic.fontFamily).isEqualTo(androidx.compose.ui.text.font.FontFamily.Serif)
+
+        val monoClassic = com.neonsong.app.features.lyrics.resolveLyricsTypography(
+            design = com.neonsong.app.data.local.LyricsUiVersion.CLASSIC,
+            textStyle = com.neonsong.app.data.local.LyricsTextStyle.MONO_STUDIO,
+        )
+        assertThat(monoClassic.fontFamily).isEqualTo(androidx.compose.ui.text.font.FontFamily.Monospace)
+
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            tempFolder.newFile("settings_lyrics_text_style_test.preferences_pb")
+        }
+        val prefs = SettingsPreferences(dataStore, RuntimeEnvironment.getApplication())
+        assertThat(prefs.settings.first().lyricsTextStyle)
+            .isEqualTo(com.neonsong.app.data.local.LyricsTextStyle.MATCH_DESIGN)
+        prefs.setLyricsTextStyle(com.neonsong.app.data.local.LyricsTextStyle.MONO_STUDIO)
+        assertThat(prefs.settings.first().lyricsTextStyle)
+            .isEqualTo(com.neonsong.app.data.local.LyricsTextStyle.MONO_STUDIO)
+    }
+
+    @Test
+    fun discordSettings_areSearchableAndReconnectInvokesManager() = runTest {
+        assertThat(
+            SettingsSearchIndex.allEntries.any { it.id == "services.discord" && it.parentTab == SettingsTab.DISCORD },
+        ).isTrue()
+        assertThat(
+            SettingsSearchIndex.allEntries.any { it.id == "services.discord_status" && it.parentTab == SettingsTab.DISCORD },
+        ).isTrue()
+
+        val manager = mockk<com.neonsong.app.presence.DiscordPresenceManager>(relaxed = true).apply {
+            every { status } returns MutableStateFlow(com.neonsong.app.presence.DiscordConnectionStatus())
+        }
+        val prefs = mockk<DiscordPresencePreferences>(relaxed = true).apply {
+            every { enabled } returns MutableStateFlow(true)
+        }
+        val themeRepo = mockk<ThemeRepository>(relaxed = true).apply {
+            every { uiState } returns MutableStateFlow(mockk<ThemeUiState>(relaxed = true))
+        }
+        val settingsPrefs = mockk<SettingsPreferences>(relaxed = true).apply {
+            every { settings } returns MutableStateFlow(MiscSettings())
+        }
+        val player = mockk<MusicPlayer>(relaxed = true).apply {
+            every { state } returns MutableStateFlow(MusicPlayerState())
+            every { progressState } returns MutableStateFlow(
+                com.neonsong.app.playback.PlaybackProgressState(),
+            )
+        }
+        val vm = SettingsViewModel(
+            authRepository = mockk<AuthRepository>(relaxed = true).apply { every { authState } returns MutableStateFlow(AuthState.SignedOut) },
+            authCallback = mockk<LastFmAuthCallbackCoordinator>(relaxed = true).apply { every { pendingToken } returns MutableStateFlow(null) },
+            homeRepository = mockk<HomeRepository>(relaxed = true),
+            sessionPreferences = mockk<SessionPreferences>(relaxed = true).apply { every { session } returns MutableStateFlow(SessionData()) },
+            themeRepository = themeRepo,
+            settingsPreferences = settingsPrefs,
+            audioEngine = mockk<dagger.Lazy<NativeAudioEngine>>(relaxed = true),
+            generateRepository = mockk<GenerateRepository>(relaxed = true).apply { every { observeRecommendationExclusions() } returns MutableStateFlow(emptyList()) },
+            discoverRepository = mockk<DiscoverRepository>(relaxed = true),
+            backupRepository = mockk<BackupRepository>(relaxed = true),
+            playlistRepository = mockk<PlaylistRepository>(relaxed = true).apply { every { playlists } returns MutableStateFlow(emptyList()) },
+            musicPlayer = player,
+            downloadManager = mockk<TrackDownloadManager>(relaxed = true),
+            fileExportHelper = mockk<FileExportHelper>(relaxed = true),
+            scrobblerPreferences = mockk<ScrobblerPreferences>(relaxed = true).apply { every { settings } returns MutableStateFlow(ScrobblerSettings()) },
+            discordPresencePreferences = prefs,
+            discordPresenceManager = manager,
+            equalizerPreferences = mockk<EqualizerPreferences>(relaxed = true).apply { every { settings } returns MutableStateFlow(EqualizerSettings()) },
+            loudnessPrefs = mockk<LoudnessPrefs>(relaxed = true).apply { every { settings } returns MutableStateFlow(LoudnessSettings()) },
+            ytAuthManager = mockk<YtMusicAuthManager>(relaxed = true).apply { every { connection } returns MutableStateFlow(YtConnection.DISCONNECTED) },
+            ytMusicSyncManager = mockk<YtMusicSyncManager>(relaxed = true).apply { every { state } returns MutableStateFlow(YtSyncState.Idle) },
+            ytMusicPreferences = mockk<YtMusicPreferences>(relaxed = true).apply {
+                every { syncEnabled } returns MutableStateFlow(false)
+                every { historySyncEnabled } returns MutableStateFlow(true)
+                every { lastSyncAt } returns MutableStateFlow(0L)
+                every { syncedPlaylistIds } returns MutableStateFlow(null)
+                every { hiddenLibraryPlaylistIds } returns MutableStateFlow(emptySet())
+            },
+            ytMusicLibraryManager = mockk<YtMusicLibraryManager>(relaxed = true).apply { every { accountPlaylists } returns MutableStateFlow(emptyList()) },
+            downloadedTrackDao = mockk<DownloadedTrackDao>(relaxed = true).apply {
+                every { count() } returns MutableStateFlow(0)
+                every { totalBytes() } returns MutableStateFlow(0L)
+            },
+            appLocaleManager = mockk<AppLocaleManager>(relaxed = true),
+            playlistImportManager = mockk<PlaylistImportManager>(relaxed = true),
+            innerTube = mockk<InnerTubeMusicApi>(relaxed = true),
+            appUpdateManager = mockk<AppUpdateManager>(relaxed = true).apply { every { updateInfo } returns MutableStateFlow(UpdateInfo()) },
+            spotifyAuthManager = mockk<SpotifyAuthManager>(relaxed = true),
+            spotifyLibraryManager = mockk<SpotifyLibraryManager>(relaxed = true),
+            spotifyIsrcMatcher = mockk<SpotifyIsrcMatcher>(relaxed = true),
+            neonAudioGatewayClient = mockk(relaxed = true),
+            context = RuntimeEnvironment.getApplication(),
+        )
+        try {
+            vm.reconnectDiscord()
+            io.mockk.verify { manager.start() }
+            io.mockk.verify { manager.reconnectNow() }
         } finally {
             vm.viewModelScope.cancel()
         }

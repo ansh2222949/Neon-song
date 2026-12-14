@@ -39,6 +39,9 @@ internal object Mp4FlacRemuxer {
     /** True when [input] is an fMP4 whose `moov` declares a FLAC track. */
     fun isMp4Flac(input: File): Boolean = runCatching {
         if (!input.isFile || input.length() <= 0L) return false
+        if (NativeMediaBridge.isLoaded) {
+            return NativeMediaBridge.isMp4Flac(input.absolutePath)
+        }
         val length = input.length()
         RandomAccessFile(input, "r").use { raf ->
             readLayout(raf, length) != null
@@ -53,6 +56,9 @@ internal object Mp4FlacRemuxer {
     fun remux(input: File, output: File): Boolean {
         if (!input.isFile || input.length() <= 0L || input == output) return false
         if (output.exists() && output.length() > 0L) return false
+        if (NativeMediaBridge.isLoaded) {
+            return NativeMediaBridge.remuxMp4ToFlac(input.absolutePath, output.absolutePath)
+        }
         val length = input.length()
         return try {
             val layout = RandomAccessFile(input, "r").use { raf -> readLayout(raf, length) }

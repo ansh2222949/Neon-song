@@ -759,8 +759,8 @@ private fun ResponseChart(state: AutoEqState, measurement: AutoEqMeasurement?, t
                             stroke: Stroke,
                             fillUnder: Boolean = false,
                         ) {
-                            linePath.reset()
-                            if (fillUnder) areaPath.reset()
+                            linePath.rewind()
+                            if (fillUnder) areaPath.rewind()
                             var started = false
                             var firstX = 0f
                             var lastX = 0f

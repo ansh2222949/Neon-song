@@ -1,6 +1,6 @@
 package com.neonsong.app.data.lyrics
 
-import com.neonsong.app.BuildConfig
+import com.neonsong.app.data.local.ProviderAccess
 import com.neonsong.app.data.artwork.awaitSuccessfulBodyOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,37 +38,32 @@ private data class NeonSongLyricsResponse(
     val source: String? = null,
 )
 
-/**
- * Syllable and line-synced Apple lyrics provided by Neon Song backend.
- *
- * Configured via GitHub Actions secrets / BuildConfig:
- * - `NEONSONG_LYRICS_TOKEN`: Access token passed via `X-Lyrics-Token` header.
- * - `NEONSONG_LYRICS_URL`: Base backend URL.
- */
 @Singleton
 class NeonSongLyricsApi @Inject constructor(
+    private val client: OkHttpClient,
+    private val access: ProviderAccess = ProviderAccess(),
+) {
+    suspend fun fetchLyricsWithIsrc(
+        title: String, artist: String, album: String?, durationSeconds: Int?, isrc: String?,
+    ): Pair<String?, LyricsResult.Success>? {
+        val keys = access.current()
+        if (keys.lyricsToken.isBlank() || !keys.valid) return null
+        return ConfiguredLyricsClient(
+            client.newBuilder().followRedirects(false).cache(null).build(),
+            keys.lyricsUrl.trimEnd('/'), keys.lyricsToken,
+        ).fetchLyricsWithIsrc(title, artist, album, durationSeconds, isrc)
+    }
+}
+
+private class ConfiguredLyricsClient(
     private val okHttpClient: OkHttpClient,
+    private val baseUrl: String,
+    private val token: String,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
-    }
-
-    private val baseUrl: String
-        get() = BuildConfig.NEONSONG_LYRICS_URL.trimEnd('/')
-
-    private val token: String
-        get() = BuildConfig.NEONSONG_LYRICS_TOKEN
-
-    suspend fun fetchLyrics(
-        title: String,
-        artist: String,
-        album: String? = null,
-        durationSeconds: Int? = null,
-        isrc: String? = null,
-    ): LyricsResult.Success? {
-        return fetchLyricsWithIsrc(title, artist, album, durationSeconds, isrc)?.second
     }
 
     suspend fun fetchLyricsWithIsrc(

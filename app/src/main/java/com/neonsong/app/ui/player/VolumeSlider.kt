@@ -147,31 +147,30 @@ fun VolumeSlider(
 
     val volumeRange = (maxVol - minVol).coerceAtLeast(1)
     val liveFraction = ((currentVolume - minVol).toFloat() / volumeRange.toFloat()).coerceIn(0f, 1f)
-    val animatedFraction by animateFloatAsState(
+    val animatedFractionState = animateFloatAsState(
         targetValue = liveFraction,
         animationSpec = spring(
-            dampingRatio = 0.82f,
-            stiffness = 420f,
+            dampingRatio = 0.88f,
+            stiffness = 440f,
         ),
         label = "volumeFractionGlide",
     )
-    val displayFraction = (dragFraction ?: animatedFraction).coerceIn(0f, 1f)
-    val trackScale by animateFloatAsState(
+    val trackScaleState = animateFloatAsState(
         targetValue = if (isInteracting) 1.22f else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
+            dampingRatio = 0.88f,
+            stiffness = 480f,
         ),
         label = "volumeTrackScale",
     )
-    val thumbWidthDp by animateDpAsState(
-        targetValue = if (isInteracting) 6.dp else 5.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+    val thumbWidthDpState = animateFloatAsState(
+        targetValue = if (isInteracting) 6f else 5f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
         label = "thumbWidth",
     )
-    val thumbHeightDp by animateDpAsState(
-        targetValue = if (isInteracting) 28.dp else 24.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+    val thumbHeightDpState = animateFloatAsState(
+        targetValue = if (isInteracting) 28f else 24f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
         label = "thumbHeight",
     )
 
@@ -226,6 +225,7 @@ fun VolumeSlider(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Mute / Restore shortcut button
+            val iconIsMuted = (dragFraction ?: liveFraction) <= 0.02f
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -249,8 +249,8 @@ fun VolumeSlider(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (displayFraction <= 0.02f) Icons.Filled.VolumeMute else Icons.Filled.VolumeDown,
-                    contentDescription = if (displayFraction <= 0.02f) "Unmute" else "Mute",
+                    imageVector = if (iconIsMuted) Icons.Filled.VolumeMute else Icons.Filled.VolumeDown,
+                    contentDescription = if (iconIsMuted) "Unmute" else "Mute",
                     tint = iconColor,
                     modifier = Modifier.size(20.dp),
                 )
@@ -267,11 +267,12 @@ fun VolumeSlider(
                     val width = size.width
                     val height = size.height
                     val centerY = height / 2f
-                    val trackHeightPx = 10.dp.toPx() * trackScale
+                    val trackHeightPx = 10.dp.toPx() * trackScaleState.value
                     val cornerRadius = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
-                    val thumbWidthPx = thumbWidthDp.toPx()
-                    val thumbHeightPx = thumbHeightDp.toPx()
+                    val thumbWidthPx = thumbWidthDpState.value.dp.toPx()
+                    val thumbHeightPx = thumbHeightDpState.value.dp.toPx()
                     val thumbClearancePx = 6.dp.toPx()
+                    val displayFraction = (dragFraction ?: animatedFractionState.value).coerceIn(0f, 1f)
                     val rawThumbCenterX = displayFraction * width
                     val thumbCenterX = if (width > thumbWidthPx) {
                         rawThumbCenterX.coerceIn(thumbWidthPx / 2f, width - thumbWidthPx / 2f)
@@ -323,7 +324,7 @@ fun VolumeSlider(
                 }
 
                 Slider(
-                    value = displayFraction,
+                    value = (dragFraction ?: liveFraction).coerceIn(0f, 1f),
                     onValueChange = { fraction ->
                         isInteracting = true
                         dragFraction = fraction

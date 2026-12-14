@@ -9,6 +9,7 @@ Thank you for your interest in contributing to Neon Song. This document outlines
 * Android Studio Ladybug or newer
 * JDK 17 (Temurin recommended)
 * Android SDK 37 & NDK 28.2.13676358
+* CMake 3.22.1, Rust and cargo-ndk
 * Git
 
 ### Cloning the Repository
@@ -23,10 +24,13 @@ For development discussions, suggestions, and feedback:
 * Issue Tracker: https://github.com/ansh2222949/Neon-song/issues
 
 ### Local Configuration
-Copy `.env.example` to `.env` to supply build-time environment properties:
+Follow the [Rust setup](README.md#build-from-source) to fetch the locked media dependencies. Debug builds work without release credentials.
+
 ```bash
-cp .env.example .env
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
+
+Keep signing keys and local settings out of Git. The [APK guide](builds/README.md) covers signed builds and release verification.
 
 ## Architecture Overview
 

@@ -56,6 +56,10 @@ data class SavedPlaylist(
     val remoteTrackCount: Int? = null,
 )
 
+// Both import flows store editable custom playlists, including on earlier app versions.
+internal val SavedPlaylist.isSpotifyImport: Boolean
+    get() = mode == "custom" && (subtitle.startsWith("Spotify Import •") || subtitle.endsWith("• Imported from Spotify"))
+
 val SavedPlaylist.isYouTubeOnly: Boolean
     get() = remotePlaylistId != null
 
@@ -74,7 +78,7 @@ class PlaylistRepository @Inject constructor(
     private val innerTube: InnerTubeMusicApi,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val _changes = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     val changes = _changes.asSharedFlow()
     private val likedSongsMutex = Mutex()
     private val saveMutex = Mutex()
@@ -182,7 +186,14 @@ class PlaylistRepository @Inject constructor(
      * playlist has the same title and complete ordered track identity.
      * Returns the saved playlist, or the pre-existing duplicate if skipped.
      */
-    suspend fun save(title: String, subtitle: String, mode: String, tracks: List<GeneratedTrack>, discoverSignature: String? = null): SavedPlaylist = saveMutex.withLock {
+    suspend fun save(
+        title: String,
+        subtitle: String,
+        mode: String,
+        tracks: List<GeneratedTrack>,
+        discoverSignature: String? = null,
+        coverUri: String? = null,
+    ): SavedPlaylist = saveMutex.withLock {
         val existing = runCatching { getAll() }.getOrDefault(emptyList())
         val playableTracks = if (mode == "custom" && tracks.isEmpty()) emptyList() else filterPlayable(tracks)
         existing.firstOrNull {
@@ -212,13 +223,10 @@ class PlaylistRepository @Inject constructor(
             tracksJson = json.encodeToString(playableTracks.map { it.toStored() }),
             createdAtMillis = System.currentTimeMillis(),
             discoverSignature = discoverSignature,
+            customCoverUri = coverUri,
         )
-        try {
-            dao.upsert(entity)
-            dao.trimGeneratedToNewest(MAX_SAVED_PLAYLISTS)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to upsert playlist entity in Room", e)
-        }
+        dao.upsert(entity)
+        if (mode != "custom") dao.trimGeneratedToNewest(MAX_SAVED_PLAYLISTS)
         val saved = entity.toDomain()
         syncPublicMirrorInBackground()
         _changes.tryEmit(Unit)

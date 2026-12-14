@@ -28,6 +28,7 @@ class ArtistRepository @Inject constructor(
     private val innerTube: InnerTubeMusicApi,
     private val lastFmApi: LastFmApiService,
     private val sessionPreferences: SessionPreferences,
+    private val okHttpClient: okhttp3.OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -64,6 +65,13 @@ class ArtistRepository @Inject constructor(
 
             val lastFmDeferred = async {
                 cancellableRunCatching { fetchLastFmArtistInfo(cleanName) }.getOrNull()
+            }
+            val publicMetaDeferred = async {
+                PublicArtistEnricher.fetch(
+                    okHttpClient = okHttpClient,
+                    artistName = cleanName,
+                    browseId = resolvedId ?: browseId,
+                )
             }
 
             val ytData = innerTubeDeferred.await()
@@ -111,6 +119,9 @@ class ArtistRepository @Inject constructor(
                 topSongs = (topSongs + additionalTracks).distinctBy { it.videoId ?: it.title }
             }
 
+            val initialYtChannelLink = listOfNotNull(
+                PublicArtistEnricher.buildYouTubeChannelLink(resolvedId ?: browseId),
+            )
             val pageData = ArtistPageData(
                 name = finalName,
                 browseId = resolvedId.orEmpty(),
@@ -124,17 +135,29 @@ class ArtistRepository @Inject constructor(
                 albums = ytData?.albums.orEmpty(),
                 singles = ytData?.singles.orEmpty(),
                 similarArtists = ytData?.similarArtists.orEmpty(),
+                externalLinks = initialYtChannelLink,
             )
             if (topSongs.isNotEmpty()) onLoaded(pageData)
             val lfmData = lastFmDeferred.await()
+            val publicMeta = publicMetaDeferred.await()
+            val ytChannelLink = listOfNotNull(
+                PublicArtistEnricher.buildYouTubeChannelLink(pageData.browseId.ifBlank { browseId }),
+            )
             pageData.copy(
                 artworkUrl = pageData.artworkUrl ?: lfmData?.artworkUrl?.takeIf(ArtworkNormalizer::isRealImage),
                 bannerUrl = pageData.bannerUrl ?: lfmData?.artworkUrl?.takeIf(ArtworkNormalizer::isRealImage),
-                bio = pageData.bio ?: lfmData?.bio,
+                bio = pageData.bio ?: lfmData?.bio ?: publicMeta.bio,
                 tags = lfmData?.tags.orEmpty(),
                 monthlyListeners = pageData.monthlyListeners ?: lfmData?.listeners,
                 subscribers = pageData.subscribers ?: lfmData?.listeners,
                 similarArtists = pageData.similarArtists.ifEmpty { lfmData?.similarArtists.orEmpty() },
+                artistType = publicMeta.artistType,
+                originCountry = publicMeta.originCountry,
+                activeYears = publicMeta.activeYears,
+                externalLinks = PublicArtistEnricher.mergeExternalLinks(
+                    publicMeta.externalLinks,
+                    ytChannelLink,
+                ),
             )
             }
         } ?: throw java.io.IOException("Couldn't load \"$cleanName\". Check your connection and try again.")

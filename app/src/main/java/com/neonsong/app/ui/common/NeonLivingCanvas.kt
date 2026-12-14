@@ -40,8 +40,101 @@ fun NeonLivingCanvas(
     fallbackTrack: PlayableTrack? = null,
     accentOverride: Color? = null,
     subtleMotion: Boolean = false,
+    beatLevel: androidx.compose.runtime.State<Float>? = null,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
+) {
+    val pageStyle = com.neonsong.app.ui.theme.LocalPageBackgroundStyle.current
+    Box(modifier = modifier.fillMaxSize()) {
+        when (pageStyle) {
+            com.neonsong.app.data.local.PageBackgroundStyle.NORMAL -> {
+                Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background))
+            }
+            com.neonsong.app.data.local.PageBackgroundStyle.GRADIENT -> {
+                EditorialPageGradientBackdrop(
+                    accentOverride = accentOverride,
+                    beatLevel = beatLevel,
+                )
+            }
+            com.neonsong.app.data.local.PageBackgroundStyle.SONG_REACTIVE -> {
+                SongPaletteBackdrop(currentTrack, fallbackTrack, accentOverride, beatLevel)
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun EditorialPageGradientBackdrop(
+    accentOverride: Color?,
+    beatLevel: androidx.compose.runtime.State<Float>?,
+) {
+    val isDark = LocalIsDarkTheme.current
+    val baseBg = MaterialTheme.colorScheme.background
+    val isAmoled = isDark && baseBg == Color.Black
+    val primary = accentOverride ?: MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+
+    val colorSpec = remember { tween<Color>(durationMillis = 280, easing = FastOutSlowInEasing) }
+    val c1State = animateColorAsState(primary, colorSpec, label = "gradPrimary")
+    val c2State = animateColorAsState(tertiary, colorSpec, label = "gradTertiary")
+    val c3State = animateColorAsState(secondary, colorSpec, label = "gradSecondary")
+
+    Box(
+        modifier = (if (beatLevel == null) Modifier else Modifier.beatZoom(beatLevel, strength = 0.08f))
+            .fillMaxSize()
+            .background(baseBg)
+            .drawWithCache {
+                val c1 = c1State.value
+                val c2 = c2State.value
+                val c3 = c3State.value
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                val topAlpha = when {
+                    isAmoled -> 0.24f
+                    isDark -> 0.30f
+                    else -> 0.16f
+                }
+                val midAlpha = when {
+                    isAmoled -> 0.16f
+                    isDark -> 0.22f
+                    else -> 0.11f
+                }
+                val topBloom = Brush.radialGradient(
+                    0.0f to c1.copy(alpha = topAlpha),
+                    0.55f to c2.copy(alpha = midAlpha),
+                    1.0f to Color.Transparent,
+                    center = Offset(w * 0.82f, h * 0.06f),
+                    radius = maxOf(w, h) * 0.78f,
+                )
+                val bottomBloom = Brush.radialGradient(
+                    0.0f to c3.copy(alpha = midAlpha),
+                    0.60f to c1.copy(alpha = midAlpha * 0.4f),
+                    1.0f to Color.Transparent,
+                    center = Offset(w * 0.16f, h * 0.88f),
+                    radius = maxOf(w, h) * 0.72f,
+                )
+                val smoothVerticalWash = Brush.verticalGradient(
+                    0.0f to c1.copy(alpha = topAlpha * 0.35f),
+                    0.45f to Color.Transparent,
+                    1.0f to if (isDark) Color.Black.copy(alpha = 0.22f) else Color.Transparent,
+                )
+                onDrawBehind {
+                    drawRect(smoothVerticalWash)
+                    drawRect(topBloom)
+                    drawRect(bottomBloom)
+                }
+            },
+    )
+}
+
+@Composable
+private fun SongPaletteBackdrop(
+    currentTrack: PlayableTrack?,
+    fallbackTrack: PlayableTrack?,
+    accentOverride: Color?,
+    beatLevel: androidx.compose.runtime.State<Float>?,
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
@@ -90,17 +183,15 @@ fun NeonLivingCanvas(
         ?: ArtworkPaletteCache.lastValidPalette?.tertiary
         ?: MaterialTheme.colorScheme.tertiary
 
-    Box(modifier = modifier.fillMaxSize()) {
-        NeonLivingBackdropLayer(
-            targetPrimary = targetPrimary,
-            targetSecondary = targetSecondary,
-            targetTertiary = targetTertiary,
-            baseBg = baseBg,
-            isDark = isDark,
-            isAmoled = isAmoled,
-        )
-        content()
-    }
+    NeonLivingBackdropLayer(
+        targetPrimary = targetPrimary,
+        targetSecondary = targetSecondary,
+        targetTertiary = targetTertiary,
+        baseBg = baseBg,
+        isDark = isDark,
+        isAmoled = isAmoled,
+        modifier = if (beatLevel == null) Modifier else Modifier.beatZoom(beatLevel, strength = 0.14f),
+    )
 }
 
 @Composable
@@ -119,6 +210,7 @@ private fun NeonLivingBackdropLayer(
     val c3State = animateColorAsState(targetTertiary, colorSpec, label = "mcTertiary")
     val topWavePath = remember { Path() }
     val topContourPath = remember { Path() }
+    val cachedPathDims = remember { FloatArray(2) { -1f } }
 
     Box(
         modifier = modifier
@@ -150,17 +242,21 @@ private fun NeonLivingBackdropLayer(
                 }
                 val strokeAlpha = if (isDark) 0.16f else 0.18f
 
-                // 1. Reuse Paths instead of allocating new Path objects on every color frame
-                topWavePath.reset()
-                topWavePath.moveTo(w * 0.04f, 0f)
-                topWavePath.lineTo(w, 0f)
-                topWavePath.lineTo(w, h * 0.46f)
-                topWavePath.cubicTo(w * 0.70f, h * 0.50f, w * 0.42f, h * 0.26f, w * 0.04f, 0f)
-                topWavePath.close()
+                // 1. Only rebuild cubic Path geometry when dimensions change (not on color frames)
+                if (cachedPathDims[0] != w || cachedPathDims[1] != h) {
+                    cachedPathDims[0] = w
+                    cachedPathDims[1] = h
+                    topWavePath.rewind()
+                    topWavePath.moveTo(w * 0.04f, 0f)
+                    topWavePath.lineTo(w, 0f)
+                    topWavePath.lineTo(w, h * 0.46f)
+                    topWavePath.cubicTo(w * 0.70f, h * 0.50f, w * 0.42f, h * 0.26f, w * 0.04f, 0f)
+                    topWavePath.close()
 
-                topContourPath.reset()
-                topContourPath.moveTo(w, h * 0.46f)
-                topContourPath.cubicTo(w * 0.70f, h * 0.50f, w * 0.42f, h * 0.26f, w * 0.04f, 0f)
+                    topContourPath.rewind()
+                    topContourPath.moveTo(w, h * 0.46f)
+                    topContourPath.cubicTo(w * 0.70f, h * 0.50f, w * 0.42f, h * 0.26f, w * 0.04f, 0f)
+                }
                 val topWaveBrush = Brush.linearGradient(
                     0.0f to c1.copy(alpha = waveAlpha),
                     0.52f to c2.copy(alpha = waveAlpha * 0.65f),

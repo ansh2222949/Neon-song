@@ -87,7 +87,6 @@ private data class TidalCandidateItem(
 class LosslessMusicApi @Inject constructor(
     okHttpClient: OkHttpClient,
     private val moduleManager: ModuleManager,
-    private val nativeSecrets: NativeSecrets,
     private val settingsPreferences: SettingsPreferences,
 ) {
     private val client = okHttpClient.newBuilder()
@@ -694,7 +693,7 @@ class LosslessMusicApi @Inject constructor(
             return if (leftNonAscii != rightNonAscii) listOf(left, right) else emptyList()
         }
 
-        internal fun verifiedMatchScoreForTesting(
+        internal fun scoreTrackMatch(
             candidateTitle: String,
             candidateArtist: String,
             candidateAlbum: String = "",
@@ -717,6 +716,60 @@ class LosslessMusicApi @Inject constructor(
             artist = targetArtist,
             expectedDurationSeconds = expectedDurationSeconds,
             expectedAlbum = expectedAlbum,
+        )
+
+        internal fun buildCandidateQueries(
+            title: String,
+            artist: String,
+            expectedAlbum: String? = null,
+        ): List<String> {
+            val cleanTitle = cleanForSearch(title).ifBlank { title }
+            val cleanArtist = cleanForSearch(artist).ifBlank { artist }
+            val bilingualTitles = extractBilingualTitles(title, cleanArtist, expectedAlbum)
+            val parsedTarget = parseTitle(title, cleanArtist, expectedAlbum)
+            val searchableTitle = (parsedTarget.words + parsedTarget.versions).joinToString(" ").ifBlank { cleanTitle }
+
+            val artistList = cleanArtist.split(ARTIST_SEPARATORS)
+                .map { cleanForSearch(it) }
+                .filter { it.isNotBlank() }
+            val primaryArtist = artistList.firstOrNull().orEmpty()
+            val secondaryArtist = artistList.getOrNull(1).orEmpty()
+
+            val titleQueries = (listOf(searchableTitle) + bilingualTitles)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            return buildList {
+                for (tq in titleQueries) {
+                    if (primaryArtist.isNotBlank()) add("$tq $primaryArtist".trim())
+                }
+                if (secondaryArtist.isNotBlank()) add("$searchableTitle $secondaryArtist".trim())
+                titleQueries.forEach { add(it) }
+                if (cleanArtist.isNotBlank() && cleanArtist != primaryArtist) add("$searchableTitle $cleanArtist".trim())
+                if (parsedTarget.core.length >= 4 && parsedTarget.core.all { it.code < 128 }) {
+                    add(foldTransliteration(searchableTitle).trim())
+                }
+            }.filter { it.isNotBlank() }.distinct()
+        }
+
+        internal fun verifiedMatchScoreForTesting(
+            candidateTitle: String,
+            candidateArtist: String,
+            candidateAlbum: String = "",
+            candidateDurationSec: Int = 0,
+            targetTitle: String,
+            targetArtist: String,
+            expectedDurationSeconds: Int? = null,
+            expectedAlbum: String? = null,
+        ): Int? = scoreTrackMatch(
+            candidateTitle,
+            candidateArtist,
+            candidateAlbum,
+            candidateDurationSec,
+            targetTitle,
+            targetArtist,
+            expectedDurationSeconds,
+            expectedAlbum,
         )
 
         private fun verifiedMatchScore(
@@ -1145,12 +1198,13 @@ class LosslessMusicApi @Inject constructor(
     }
 
     suspend fun getCredentials(): BackendCredentials? = withContext(Dispatchers.IO) {
-        val addonUrl = settingsPreferences.addonUrl.value
-        val addonEnabled = settingsPreferences.addonEnabled.value
-        val addonKey = settingsPreferences.addonSigningKey.value
-        if (addonEnabled && !addonUrl.isNullOrBlank()) {
+        // Read one revision to avoid pairing a new add-on host with an old key.
+        val settings = settingsPreferences.settings.first()
+        val addonUrl = settings.addonUrl
+        val addonKey = settings.addonSigningKey
+        if (settings.addonEnabled && addonUrl.isNotBlank()) {
             val normalized = AddonClient.normalizeBase(addonUrl)
-            val key = addonKey?.takeIf { it.isNotBlank() } ?: "addon"
+            val key = addonKey.takeIf { it.isNotBlank() } ?: "addon"
             val current = cachedCredentials
             if (current != null && current.baseUrl == normalized && current.apiKey == key) {
                 return@withContext current
@@ -1196,7 +1250,6 @@ class LosslessMusicApi @Inject constructor(
 
         val creds = getCredentials()
         if (creds == null || creds.baseUrl.isBlank() || !creds.isAddon) {
-            Log.i(TAG, "resolveStream skipped: creds=$creds")
             return@withContext null
         }
 
@@ -1214,7 +1267,6 @@ class LosslessMusicApi @Inject constructor(
                 return@withContext existing.await()
             }
             try {
-                Log.i(TAG, "resolveStream starting for '$title' by '$artist' via addon (preferredQuality=$preferredQuality, isDownload=false, baseUrl='${creds.baseUrl}', isCustomKey=${creds.apiKey != "addon"})")
                 val resolved = resolveFromAddon(
                     title = title,
                     artist = artist,
@@ -1246,7 +1298,6 @@ class LosslessMusicApi @Inject constructor(
             }
         }
 
-        Log.i(TAG, "resolveStream starting for '$title' by '$artist' via addon (preferredQuality=$preferredQuality, isDownload=$isDownload, baseUrl='${creds.baseUrl}', isCustomKey=${creds.apiKey != "addon"})")
 
         return@withContext resolveFromAddon(
             title = title,
@@ -1287,36 +1338,10 @@ class LosslessMusicApi @Inject constructor(
         isDownload: Boolean = false,
     ): LosslessAudioStream? {
         val httpClient = if (isDownload) client else resolutionClient
-        val addonClient = AddonClient(addonBaseUrl, httpClient, clientSecret = clientSecret, nativeSecrets = nativeSecrets)
+        val addonClient = AddonClient(addonBaseUrl, httpClient, clientSecret = clientSecret)
         var sawNetworkFailure = false
         var sawAnyResponse = false
-        val cleanTitle = cleanForSearch(title).ifBlank { title }
-        val cleanArtist = cleanForSearch(artist).ifBlank { artist }
-        val bilingualTitles = extractBilingualTitles(title, cleanArtist, expectedAlbum)
-        val parsedTarget = parseTitle(title, cleanArtist, expectedAlbum)
-        val searchableTitle = (parsedTarget.words + parsedTarget.versions).joinToString(" ").ifBlank { cleanTitle }
-
-        val artistList = cleanArtist.split(ARTIST_SEPARATORS)
-            .map { cleanForSearch(it) }
-            .filter { it.isNotBlank() }
-        val primaryArtist = artistList.firstOrNull().orEmpty()
-        val secondaryArtist = artistList.getOrNull(1).orEmpty()
-
-        val titleQueries = (listOf(searchableTitle) + bilingualTitles)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-        val queries = buildList {
-            for (tq in titleQueries) {
-                if (primaryArtist.isNotBlank()) add("$tq $primaryArtist".trim())
-            }
-            if (secondaryArtist.isNotBlank()) add("$searchableTitle $secondaryArtist".trim())
-            titleQueries.forEach { add(it) }
-            if (cleanArtist.isNotBlank() && cleanArtist != primaryArtist) add("$searchableTitle $cleanArtist".trim())
-            if (parsedTarget.core.length >= 4 && parsedTarget.core.all { it.code < 128 }) {
-                add(foldTransliteration(searchableTitle).trim())
-            }
-        }.filter { it.isNotBlank() }.distinct()
+        val queries = buildCandidateQueries(title, artist, expectedAlbum)
 
         val isAtmosPreferred = preferredQuality == QUALITY_DOLBY_ATMOS
         val qualityParam = when (preferredQuality) {

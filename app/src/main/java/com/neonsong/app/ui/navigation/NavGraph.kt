@@ -1,28 +1,11 @@
 package com.neonsong.app.ui.navigation
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import com.neonsong.app.ui.common.NeonLivingCanvas
-import com.neonsong.app.ui.theme.SquircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.runtime.remember
 import androidx.navigation.NavHostController
@@ -143,8 +126,10 @@ fun NeonSongNavHost(
                     currentRoute != Screen.Splash.route && currentRoute != Screen.Login.route
                 ) {
                     if (currentRoute != route) {
-                        navController.navigate(route) {
-                            launchSingleTop = true
+                        try {
+                            navController.navigate(route) { launchSingleTop = true }
+                        } catch (error: IllegalArgumentException) {
+                            android.util.Log.w("NavGraph", "Ignoring an unrecognized navigation destination")
                         }
                     }
                     appRouteBridge.routeNavigator.consumeRoute()
@@ -196,7 +181,16 @@ fun NeonSongNavHost(
         // YouTube Music-first gate: MainShell when Last.fm signed in OR
         // YouTube Music connected OR guest mode was previously selected.
         // This keeps login persistent without flashing Login on cold start.
-        composable(Screen.Splash.route) {
+        composable(
+            route = Screen.Splash.route,
+            exitTransition = {
+                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(210)) +
+                    androidx.compose.animation.scaleOut(
+                        animationSpec = androidx.compose.animation.core.tween(260, easing = ExpressiveMotion.AppleEaseOut),
+                        targetScale = 1.035f,
+                    )
+            },
+        ) {
             val gateViewModel: LaunchGateViewModel = hiltViewModel()
             val gateTarget by gateViewModel.gateTarget.collectAsStateWithLifecycle()
 
@@ -215,7 +209,14 @@ fun NeonSongNavHost(
             LaunchGate()
         }
 
-        composable(Screen.Login.route) {
+        composable(
+            route = Screen.Login.route,
+            enterTransition = {
+                if (initialState.destination.route == Screen.Splash.route) {
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(ExpressiveMotion.Quick))
+                } else ExpressiveMotion.forwardEnter()
+            },
+        ) {
             val authViewModel: AuthViewModel = hiltViewModel()
             val gateViewModel: LaunchGateViewModel = hiltViewModel()
             val gateTarget by gateViewModel.gateTarget.collectAsStateWithLifecycle()
@@ -260,7 +261,20 @@ fun NeonSongNavHost(
         // (profile icon / search icon / discover icon), on this same root
         // nav controller, so they can pop back cleanly and (on log out /
         // clear session) return all the way to Login.
-        composable(Screen.MainShell.route) {
+        composable(
+            route = Screen.MainShell.route,
+            enterTransition = {
+                if (initialState.destination.route == Screen.Splash.route) {
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(280, easing = ExpressiveMotion.AppleEaseOut)) +
+                        androidx.compose.animation.scaleIn(
+                            animationSpec = androidx.compose.animation.core.tween(320, easing = ExpressiveMotion.AppleEaseOut),
+                            initialScale = 0.965f,
+                        )
+                } else {
+                    ExpressiveMotion.forwardEnter()
+                }
+            },
+        ) {
             MainShell(
                 onOpenSettings = {
                     navController.navigate(Screen.Settings.route) { launchSingleTop = true }
@@ -291,6 +305,25 @@ fun NeonSongNavHost(
                 },
                 onOpenDownloads = {
                     navController.navigate(Screen.Downloads.route)
+                },
+                onOpenWatchVideo = { videoId, title, channel, thumb ->
+                    navController.navigate(Screen.WatchPlayer.createRoute(videoId, title, channel, thumb))
+                },
+                onOpenWatchShort = { videoId, title, channel, thumb ->
+                    navController.navigate(Screen.WatchShorts.createRoute(videoId, title, channel, thumb))
+                },
+                onOpenWatchChannel = { channelIdOrUrl, name, avatar ->
+                    if (channelIdOrUrl.isNotBlank()) {
+                        navController.navigate(Screen.WatchChannel.createRoute(channelIdOrUrl, name, avatar))
+                    }
+                },
+                onOpenWatchPlaylist = { playlistId, title ->
+                    if (playlistId.isNotBlank()) {
+                        navController.navigate(Screen.WatchPlaylist.createRoute(playlistId, title))
+                    }
+                },
+                onOpenYouTubeLogin = {
+                    navController.navigate(Screen.YouTubeLogin.route)
                 },
             )
         }
@@ -452,8 +485,10 @@ fun NeonSongNavHost(
             PredictiveBackScreen(onBack = { navController.popBackStack() }) {
                 com.neonsong.app.ui.settings.ExternalPlaylistImportScreen(
                     onBack = { navController.popBackStack() },
-                    onImportSuccess = {
-                        navController.popBackStack()
+                    onImportSuccess = { saved ->
+                        navController.navigate(Screen.PlaylistDetail.createRoute(saved.id)) {
+                            popUpTo(Screen.ExternalPlaylistImport.route) { inclusive = true }
+                        }
                     },
                 )
             }
@@ -496,6 +531,214 @@ fun NeonSongNavHost(
                     },
                     onOpenPlaylist = { playlistId ->
                         navController.navigate(Screen.FeedPlaylistDetail.createRoute(playlistId))
+                    },
+                    onOpenWatchVideo = { videoId, title, channel, thumb ->
+                        navController.navigate(Screen.WatchPlayer.createRoute(videoId, title, channel, thumb))
+                    },
+                )
+            }
+        }
+
+        composable(Screen.YouTubeWatch.route) {
+            PredictiveBackScreen(onBack = { navController.popBackStack() }) {
+                com.neonsong.app.ui.watch.YouTubeWatchScreen(
+                    onOpenVideo = { videoId, title, channel, thumb ->
+                        navController.navigate(Screen.WatchPlayer.createRoute(videoId, title, channel, thumb))
+                    },
+                    onOpenShort = { videoId, title, channel, thumb ->
+                        navController.navigate(Screen.WatchShorts.createRoute(videoId, title, channel, thumb))
+                    },
+                    onOpenChannel = { channelIdOrUrl, name, avatar ->
+                        if (channelIdOrUrl.isNotBlank()) {
+                            navController.navigate(Screen.WatchChannel.createRoute(channelIdOrUrl, name, avatar))
+                        }
+                    },
+                    onOpenPlaylist = { playlistId, title ->
+                        if (playlistId.isNotBlank()) {
+                            navController.navigate(Screen.WatchPlaylist.createRoute(playlistId, title))
+                        }
+                    },
+                    onOpenYouTubeLogin = {
+                        navController.navigate(Screen.YouTubeLogin.route)
+                    },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+        }
+
+        composable(
+            route = Screen.WatchPlayer.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("videoId") { type = androidx.navigation.NavType.StringType },
+                androidx.navigation.navArgument("title") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+                androidx.navigation.navArgument("channel") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+                androidx.navigation.navArgument("thumb") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+            ),
+        ) { backStackEntry ->
+            val videoId = backStackEntry.arguments?.getString("videoId").orEmpty()
+            val title = backStackEntry.arguments?.getString("title").orEmpty()
+            val channel = backStackEntry.arguments?.getString("channel").orEmpty()
+            val thumb = backStackEntry.arguments?.getString("thumb")?.takeIf(String::isNotBlank)
+            PredictiveBackScreen(onBack = { navController.popBackStack() }) {
+                com.neonsong.app.ui.watch.WatchPlayerScreen(
+                    videoId = videoId,
+                    initialTitle = title,
+                    initialChannel = channel,
+                    initialThumbnailUrl = thumb,
+                    onBack = { navController.popBackStack() },
+                    onOpenChannel = { channelIdOrUrl, name, avatar ->
+                        if (channelIdOrUrl.isNotBlank()) {
+                            navController.navigate(Screen.WatchChannel.createRoute(channelIdOrUrl, name, avatar))
+                        }
+                    },
+                )
+            }
+        }
+
+        composable(
+            route = Screen.WatchShorts.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("videoId") { type = androidx.navigation.NavType.StringType },
+                androidx.navigation.navArgument("title") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+                androidx.navigation.navArgument("channel") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+                androidx.navigation.navArgument("thumb") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+            ),
+        ) { backStackEntry ->
+            val videoId = backStackEntry.arguments?.getString("videoId").orEmpty()
+            val title = backStackEntry.arguments?.getString("title").orEmpty()
+            val channel = backStackEntry.arguments?.getString("channel").orEmpty()
+            val thumb = backStackEntry.arguments?.getString("thumb")?.takeIf(String::isNotBlank)
+            PredictiveBackScreen(onBack = { navController.popBackStack() }) {
+                com.neonsong.app.ui.watch.WatchShortsScreen(
+                    videoId = videoId,
+                    initialTitle = title,
+                    initialChannel = channel,
+                    initialThumbnailUrl = thumb,
+                    onBack = { navController.popBackStack() },
+                    onOpenChannel = { channelIdOrUrl, name, avatar ->
+                        if (channelIdOrUrl.isNotBlank()) {
+                            navController.navigate(Screen.WatchChannel.createRoute(channelIdOrUrl, name, avatar))
+                        }
+                    },
+                    onOpenInStandardPlayer = { vidId, vTitle, vChannel, vThumb ->
+                        navController.navigate(Screen.WatchPlayer.createRoute(vidId, vTitle, vChannel, vThumb))
+                    },
+                )
+            }
+        }
+
+        composable(
+            route = Screen.WatchChannel.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("channelId") { type = androidx.navigation.NavType.StringType },
+                androidx.navigation.navArgument("name") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+                androidx.navigation.navArgument("avatar") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+            ),
+        ) { backStackEntry ->
+            val channelId = backStackEntry.arguments?.getString("channelId").orEmpty()
+            val name = backStackEntry.arguments?.getString("name").orEmpty()
+            val avatar = backStackEntry.arguments?.getString("avatar")?.takeIf(String::isNotBlank)
+            PredictiveBackScreen(onBack = { navController.popBackStack() }) {
+                com.neonsong.app.ui.watch.ChannelDetailScreen(
+                    channelIdOrUrl = channelId,
+                    initialName = name,
+                    initialAvatarUrl = avatar,
+                    onBack = { navController.popBackStack() },
+                    onOpenVideo = { video ->
+                        val route = if (video.isShort) {
+                            Screen.WatchShorts.createRoute(video.videoId, video.title, video.channelName, video.thumbnailUrl)
+                        } else {
+                            Screen.WatchPlayer.createRoute(video.videoId, video.title, video.channelName, video.thumbnailUrl)
+                        }
+                        navController.navigate(route)
+                    },
+                    onOpenShort = { shortVideo ->
+                        navController.navigate(
+                            Screen.WatchShorts.createRoute(
+                                videoId = shortVideo.videoId,
+                                title = shortVideo.title,
+                                channel = shortVideo.channelName,
+                                thumbnailUrl = shortVideo.thumbnailUrl,
+                            ),
+                        )
+                    },
+                    onOpenPlaylist = { playlist ->
+                        if (playlist.playlistId.isNotBlank()) {
+                            navController.navigate(
+                                Screen.WatchPlaylist.createRoute(
+                                    playlistId = playlist.playlistId,
+                                    title = playlist.title,
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+
+        composable(
+            route = Screen.WatchPlaylist.route,
+            arguments = listOf(
+                androidx.navigation.navArgument("playlistId") { type = androidx.navigation.NavType.StringType },
+                androidx.navigation.navArgument("title") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
+            ),
+        ) { backStackEntry ->
+            val playlistId = backStackEntry.arguments?.getString("playlistId").orEmpty()
+            val title = backStackEntry.arguments?.getString("title").orEmpty()
+            PredictiveBackScreen(onBack = { navController.popBackStack() }) {
+                com.neonsong.app.ui.watch.WatchPlaylistDetailScreen(
+                    playlistId = playlistId,
+                    initialTitle = title,
+                    onBack = { navController.popBackStack() },
+                    onOpenVideo = { video ->
+                        val route = if (video.isShort) {
+                            Screen.WatchShorts.createRoute(
+                                videoId = video.videoId,
+                                title = video.title,
+                                channel = video.channelName,
+                                thumbnailUrl = video.thumbnailUrl,
+                            )
+                        } else {
+                            Screen.WatchPlayer.createRoute(
+                                videoId = video.videoId,
+                                title = video.title,
+                                channel = video.channelName,
+                                thumbnailUrl = video.thumbnailUrl,
+                            )
+                        }
+                        navController.navigate(route)
+                    },
+                    onOpenChannel = { channelId, channelName ->
+                        if (channelId.isNotBlank()) {
+                            navController.navigate(Screen.WatchChannel.createRoute(channelId, channelName))
+                        }
                     },
                 )
             }
@@ -616,13 +859,7 @@ fun NeonSongNavHost(
 
 @Composable
 private fun LaunchGate() {
-    NeonLivingCanvas(
-        currentTrack = null,
-        isPlaying = true,
-        isScrolling = false,
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            ExpressiveLoadingIndicator(message = "Preparing your music")
-        }
+    NeonLivingCanvas(isPlaying = false) {
+        ExpressiveLoadingIndicator(modifier = Modifier.align(Alignment.Center))
     }
 }

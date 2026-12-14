@@ -18,7 +18,7 @@ class YouTubeProbeSelectionTest {
                 "Referer" to "https://www.youtube.com/watch?v=abc",
             ),
         )
-        assertNull(request.header("Range"))
+        assertEquals("bytes=0-65535", request.header("Range"))
         assertEquals("*/*", request.header("Accept"))
         assertEquals("identity", request.header("Accept-Encoding"))
         assertEquals("Neon Song", request.header("User-Agent"))

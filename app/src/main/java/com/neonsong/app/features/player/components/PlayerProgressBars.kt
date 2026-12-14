@@ -1,5 +1,10 @@
 package com.neonsong.app.features.player.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -133,6 +138,7 @@ fun SeekBar(
     wavyEnabled: Boolean = true,
     onSeek: (Long) -> Unit,
     isTranslucent: Boolean = false,
+    isBuffering: Boolean = false,
     fallbackDurationMs: Long = 0L,
     primaryColor: Color = MaterialTheme.colorScheme.primary,
     secondaryColor: Color = MaterialTheme.colorScheme.secondary,
@@ -147,6 +153,7 @@ fun SeekBar(
             positionMs = progress.positionMs,
             durationMs = effectiveDurationMs,
             isPlaying = isPlaying,
+            isBuffering = isBuffering,
             onSeek = onSeek,
             isTranslucent = isTranslucent,
             trackKey = trackKey,
@@ -219,19 +226,30 @@ fun SeekBar(
     }
     val textColor = if (isTranslucent) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.92f)
 
-    val trackHeightDp by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (isInteracting) 8.dp else 3.8.dp,
+    val trackHeightDpState = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isInteracting) 8f else 3.8f,
         animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.78f,
-            stiffness = 650f,
+            dampingRatio = 0.88f,
+            stiffness = 580f,
         ),
         label = "appleSeekTrackHeight",
     )
-    val activeTrackAlpha by androidx.compose.animation.core.animateFloatAsState(
+    val activeTrackAlphaState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (isInteracting) 1.0f else 0.82f,
-        animationSpec = androidx.compose.animation.core.tween(150),
+        animationSpec = androidx.compose.animation.core.tween(160),
         label = "appleSeekTrackAlpha",
     )
+    val bufferingSweep = remember(trackKey) { Animatable(0f) }
+    LaunchedEffect(isBuffering) {
+        if (!isBuffering) {
+            bufferingSweep.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            bufferingSweep.snapTo(-0.35f)
+            bufferingSweep.animateTo(1.35f, tween(1100, easing = LinearEasing))
+        }
+    }
 
     // Same RTL pin as above: custom Canvas draws LTR, invisible Slider must match it.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -245,10 +263,14 @@ fun SeekBar(
                 Canvas(modifier = Modifier.fillMaxWidth().height(44.dp)) {
                     val width = size.width
                     val centerY = size.height / 2f
-                    val trackHeightPx = trackHeightDp.toPx()
+                    val trackHeightPx = trackHeightDpState.value.dp.toPx()
                     val cornerRadius = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
 
-                    val activeFillColor = if (isTranslucent) Color.White.copy(alpha = activeTrackAlpha) else effectivePrimary.copy(alpha = activeTrackAlpha)
+                    val activeFillColor = if (isTranslucent) {
+                        Color.White.copy(alpha = activeTrackAlphaState.value)
+                    } else {
+                        effectivePrimary.copy(alpha = activeTrackAlphaState.value)
+                    }
                     val trackBaseColor = if (isTranslucent) Color.White.copy(alpha = if (isInteracting) 0.28f else 0.18f) else inactiveColor
 
                     // 1. Frosted Inactive Track Capsule
@@ -258,6 +280,20 @@ fun SeekBar(
                         size = Size(width, trackHeightPx),
                         cornerRadius = cornerRadius,
                     )
+
+                    if (isBuffering && width > 1f) {
+                        val pulseLeft = ((bufferingSweep.value - 0.18f) * width).coerceIn(0f, width)
+                        val pulseRight = ((bufferingSweep.value + 0.18f) * width).coerceIn(0f, width)
+                        val pulseW = (pulseRight - pulseLeft).coerceAtLeast(0f)
+                        if (pulseW > 0.5f) {
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = if (isTranslucent) 0.48f else 0.40f),
+                                topLeft = Offset(pulseLeft, centerY - trackHeightPx / 2f),
+                                size = Size(pulseW, trackHeightPx),
+                                cornerRadius = cornerRadius,
+                            )
+                        }
+                    }
 
                     // 2. Luminous Apple Active Fill Capsule (Expands on touch, no cluttered permanent knob)
                     val activeEndX = (fraction * width).coerceIn(0f, width)

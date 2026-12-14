@@ -1,13 +1,22 @@
 package com.neonsong.app.data.video
 
+import android.content.Context
 import android.util.Log
+import com.neonsong.app.data.canvas.CanvasArtwork
+import com.neonsong.app.data.canvas.CanvasSource
+import com.neonsong.app.data.canvas.standardHdCanvasStream
+import com.neonsong.app.data.music.CounterpartVideoInfo
 import com.neonsong.app.data.music.InnerTubeMusicApi
 import com.neonsong.app.data.music.SyncedVideoStreamBundle
+import com.neonsong.app.data.music.YOUTUBE_WEB_USER_AGENT
 import com.neonsong.app.data.music.YouTubeMusicTrack
 import com.neonsong.app.data.music.YouTubeStreamExtractor
+import com.neonsong.app.data.music.resolveYouTubeStreamHeaders
+import com.neonsong.app.util.cancellableRunCatching
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
+import com.neonsong.app.di.SingleFlight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -16,7 +25,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -25,23 +42,58 @@ private const val TAG = "SyncedVideoRepo"
 private const val CACHE_EXPIRY_MS = 3 * 60 * 60 * 1000L // 3 hours
 private const val FAILED_ID_TTL_MS = 90_000L // 90 seconds negative cache
 private const val MAX_CACHE_ENTRIES = 120
+private const val PREFS_MATCH_CACHE = "neon_video_match_cache"
+private const val PREFS_MAX_ENTRIES = 300
 
 /**
- * Ultra-fast, high-accuracy music video resolver with:
+ * Ultra-fast, high-accuracy music video & Shorts Canvas resolver with:
  * - In-flight request deduplication (prefetch + UI share the exact same coroutine)
- * - Parallel direct-ID extraction + Official Music Video search
- * - Automatic 1:1 square Art-Track detection so real Official Music Videos always win
- * - Variant-aware scoring (rejects unwanted covers, remixes, lyrics, slowed/reverb, teasers, shorts)
+ * - Smart script/bracket/whole-token decomposition ([VideoTitleMatcher]) solving `{Ado} 0` / `【Ado】0`
+ * - YouTube Music `counterpart` (`MUSIC_VIDEO_TYPE_OMV`) + SponsorBlock/Chapter intro sync detection
+ * - Automatic 1:1 square Art-Track detection and Shorts static-photo vs real-motion filtering ([ShortMotionAnalyzer])
+ * - Persistent learned `trackKey -> videoId` cache across restarts
  */
 @Singleton
 class SyncedVideoRepository @Inject constructor(
     private val innerTube: InnerTubeMusicApi,
     private val streamExtractor: YouTubeStreamExtractor,
+    private val okHttpClient: OkHttpClient,
+    @ApplicationContext private val context: Context?,
+    private val trafficGuard: com.neonsong.app.data.music.InnerTubeTrafficGuard,
 ) {
+    constructor(
+        innerTube: InnerTubeMusicApi,
+        streamExtractor: YouTubeStreamExtractor,
+        okHttpClient: OkHttpClient,
+        context: Context?,
+    ) : this(
+        innerTube = innerTube,
+        streamExtractor = streamExtractor,
+        okHttpClient = okHttpClient,
+        context = context,
+        trafficGuard = com.neonsong.app.data.music.InnerTubeTrafficGuard.createForTest(),
+    )
+
+    // 2-arg test constructor preserving existing unit-test call sites
+    constructor(
+        innerTube: InnerTubeMusicApi,
+        streamExtractor: YouTubeStreamExtractor,
+    ) : this(
+        innerTube = innerTube,
+        streamExtractor = streamExtractor,
+        okHttpClient = OkHttpClient(),
+        context = null,
+        trafficGuard = com.neonsong.app.data.music.InnerTubeTrafficGuard.createForTest(),
+    )
+
     private val cache = ConcurrentHashMap<String, CachedVideoBundle>()
     private val failedVideoIds = ConcurrentHashMap<String, Long>()
-    private val inFlightRequests = ConcurrentHashMap<String, Deferred<Result<SyncedVideoStreamBundle>>>()
+    private val artistChannelCache = ConcurrentHashMap<String, String>()
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightRequests = SingleFlight<String, Result<SyncedVideoStreamBundle>>(prefetchScope)
+    private val matchPrefs by lazy {
+        context?.getSharedPreferences(PREFS_MATCH_CACHE, Context.MODE_PRIVATE)
+    }
 
     private data class CachedVideoBundle(
         val bundle: SyncedVideoStreamBundle,
@@ -54,11 +106,12 @@ class SyncedVideoRepository @Inject constructor(
         val score: Double,
         val originalIndex: Int,
         val isExplicitOfficialMv: Boolean,
+        val exactCoreTitleMatch: Boolean,
     )
 
     private fun trackCacheKey(title: String, artist: String, videoId: String? = null): String {
-        val clean = normalize(cleanTrackTitle(title))
-        val normArtist = normalize(artist)
+        val clean = VideoTitleMatcher.normalize(cleanTrackTitle(title, artist))
+        val normArtist = VideoTitleMatcher.normalize(artist)
         return if (clean.isNotBlank() || normArtist.isNotBlank()) {
             "track:$clean|$normArtist"
         } else {
@@ -68,127 +121,25 @@ class SyncedVideoRepository @Inject constructor(
 
     private fun videoCacheKey(videoId: String): String = "video:$videoId"
 
-    private fun normalize(value: String): String =
-        value.lowercase()
-            .replace("’", "'")
-            .replace(Regex("[^\\p{L}\\p{N}\\s'/&-]+"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    private fun normalize(value: String): String = VideoTitleMatcher.normalize(value)
 
-    /**
-     * Strips streaming metadata suffixes like "(Official Audio)", "(From 'Movie')", "[Remastered]"
-     * to produce a clean core song title for ultra-accurate search and token matching.
-     */
-    private fun cleanTrackTitle(title: String): String {
-        var cleaned = title
-            .replace(Regex("【[^】]*】"), " ")
-            .replace(Regex("\\((?i)(official|audio|lyric|lyrics|video|hd|4k|hq|full\\s*song|from\\s+[^)]+|feat\\.?[^)]+|ft\\.?[^)]+|featuring[^)]+|remastered[^)]*|single\\s*version|album\\s*version|radio\\s*edit)\\)"), " ")
-            .replace(Regex("\\[(?i)(official|audio|lyric|lyrics|video|hd|4k|hq|full\\s*song|from\\s+[^\\]]+|feat\\.?[^\\]]+|ft\\.?[^\\]]+|remastered[^\\]]*|single\\s*version|album\\s*version)]"), " ")
-            .replace(Regex("(?i)\\b(feat\\.?|ft\\.?|featuring)\\b.*$"), " ")
-            .replace(Regex("\\s*[|•—–]\\s*.*$"), " ")
-            .replace(Regex("\\s+-\\s+(?i)(single|from\\s+.*|remaster.*|stereo|mono|explicit)$"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (cleaned.length < 2) cleaned = title.trim()
-        return cleaned
-    }
+    private fun cleanTrackTitle(title: String, artist: String = ""): String =
+        VideoTitleMatcher.decomposeTitle(title, artist).coreTitle
 
     private fun primaryArtists(artist: String): List<String> =
-        artist.split(Regex("\\s*(?:,|&|\\bx\\b|(?i)\\bfeat\\.?\\b|(?i)\\bft\\.?\\b|(?i)\\band\\b|(?i)\\bwith\\b)\\s*"))
-            .map { it.trim() }
-            .filter { it.length >= 2 }
-            .distinct()
+        VideoTitleMatcher.splitArtistsPreserveCase(artist)
 
-    private fun contentWords(value: String): Set<String> =
-        Regex("[\\p{L}\\p{N}]+")
-            .findAll(normalize(value))
-            .map { it.value }
-            .filter { it.length > 1 || it.all(Char::isDigit) }
-            .filterNot { it in VIDEO_MARKER_WORDS }
-            .toSet()
+    private fun readPersistedVideoId(trackKey: String): String? = runCatching {
+        matchPrefs?.getString(trackKey, null)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 
-    private fun matchRatio(target: Set<String>, candidate: Set<String>): Double {
-        if (target.isEmpty() || candidate.isEmpty()) return 0.0
-        val overlap = target.intersect(candidate).size.toDouble()
-        return overlap / target.size
-    }
-
-    private fun jaccardSimilarity(a: Set<String>, b: Set<String>): Double {
-        if (a.isEmpty() || b.isEmpty()) return 0.0
-        val inter = a.intersect(b).size.toDouble()
-        val union = a.union(b).size.toDouble()
-        return if (union > 0.0) inter / union else 0.0
-    }
-
-    private fun detectVariantTags(text: String): Set<String> {
-        val lower = normalize(text)
-        return VARIANT_KEYWORDS.filter { keyword ->
-            Regex("(^|\\s)${Regex.escape(keyword)}($|\\s)").containsMatchIn(lower)
-        }.toSet()
-    }
-
-    private fun isStaticOrBlockedCandidate(
-        candidate: YouTubeMusicTrack,
-        allowedVariants: Set<String>,
-    ): Boolean {
-        val title = normalize(candidate.title)
-        val artist = normalize(candidate.artist)
-        if (STATIC_VIDEO_MARKERS.any { title.contains(it) }) return true
-        if (title.endsWith(" - topic") || artist.endsWith(" - topic") || artist == "topic" || artist.contains("art track")) {
-            return true
-        }
-        // Reject unexpected derivative versions (e.g., remix/cover/live/slowed) unless requested by the original track
-        val candVariants = detectVariantTags(candidate.title)
-        val unwantedVariants = candVariants - allowedVariants
-        if (unwantedVariants.any { it in HARD_REJECT_UNREQUESTED_VARIANTS }) return true
-
-        // Reject ultra-short teasers/shorts (<45s) unless duration is unknown
-        val durSec = candidate.durationSeconds?.toLong()
-        if (durSec != null && durSec in 1L..45L) return true
-
-        return false
-    }
-
-    private fun officialVideoScore(title: String, artist: String): Pair<Double, Boolean> {
-        val lowerTitle = normalize(title)
-        val lowerArtist = normalize(artist)
-        val labelBonus = if (
-            lowerArtist.contains("vevo") ||
-            lowerArtist.contains("t-series") ||
-            lowerArtist.contains("sony music") ||
-            lowerArtist.contains("zee music") ||
-            lowerArtist.contains("yrf") ||
-            lowerArtist.contains("tips official") ||
-            lowerArtist.contains("saregama") ||
-            lowerArtist.contains("speed records") ||
-            lowerArtist.contains("official")
-        ) 3.5 else 0.0
-
-        return when {
-            lowerTitle.contains("official music video") -> (14.0 + labelBonus) to true
-            lowerTitle.contains("official video") || lowerTitle.contains("full video song") || lowerTitle.contains("official full video") ->
-                (12.5 + labelBonus) to true
-            lowerTitle.contains("music video") || lowerTitle.contains("m/v") || lowerTitle.contains("official mv") ->
-                (10.5 + labelBonus) to true
-            lowerTitle.contains("video song") -> (9.0 + labelBonus) to true
-            lowerTitle.contains("official") && lowerTitle.contains("video") -> (8.5 + labelBonus) to true
-            lowerTitle.contains("video") -> (3.5 + labelBonus) to false
-            else -> labelBonus to false
-        }
-    }
-
-    private fun durationAlignmentScore(targetDurationMs: Long?, candidateDurationSec: Long?): Double {
-        val targetMs = targetDurationMs?.takeIf { it > 0L } ?: return 0.0
-        val candMs = candidateDurationSec?.takeIf { it > 0L }?.times(1_000L) ?: return 0.0
-        val signedDiffMs = candMs - targetMs // positive = video slightly longer (normal for MV intro/outro)
-        val absDiffMs = abs(signedDiffMs)
-        return when {
-            absDiffMs <= 2_500L -> 12.0                         // Exact timestamp lock (+/- 2.5s)
-            signedDiffMs in 2_501L..12_000L -> 8.5              // Standard MV with short intro/outro
-            signedDiffMs in -6_000L..-2_501L -> 5.0             // Slightly trimmed video
-            absDiffMs <= 22_000L -> 0.0                         // Extended intro/credits
-            absDiffMs <= 45_000L -> -8.0                        // Noticeably different edit
-            else -> -20.0                                       // Wrong version / compilation / jukebox
+    private fun persistResolvedVideoId(trackKey: String, videoId: String) {
+        val prefs = matchPrefs ?: return
+        runCatching {
+            if (prefs.all.size >= PREFS_MAX_ENTRIES) {
+                prefs.edit().clear().apply()
+            }
+            prefs.edit().putString(trackKey, videoId).apply()
         }
     }
 
@@ -199,110 +150,41 @@ class SyncedVideoRepository @Inject constructor(
         preferredVideoId: String?,
         targetDurationMs: Long? = null,
         trackAlbum: String? = null,
+        expectedArtistChannelId: String? = null,
     ): List<ScoredCandidate> {
-        val cleanTitle = cleanTrackTitle(trackTitle)
-        val normCleanTitle = normalize(cleanTitle)
-        val titleWords = contentWords(cleanTitle)
-        val rawTitleWords = contentWords(trackTitle)
-        val artistList = primaryArtists(trackArtist)
-        val artistWords = contentWords(trackArtist)
-        val albumWords = contentWords(trackAlbum.orEmpty())
-        val allowedVariants = detectVariantTags(trackTitle)
-
         return candidates.withIndex()
-            .filterNot { isStaticOrBlockedCandidate(it.value, allowedVariants) }
             .mapNotNull { (index, candidate) ->
-                val candCleanTitle = cleanTrackTitle(candidate.title)
-                val normCandTitle = normalize(candCleanTitle)
-                val candTitleWords = contentWords(candCleanTitle)
-                val candArtistNorm = normalize(candidate.artist)
-                val candTitleNorm = normalize(candidate.title)
-                val candCombinedWords = contentWords("${candidate.title} ${candidate.artist}")
-
-                // 1. Hard Duration Guard: reject edits that can never stay in sync
-                val targetMs = targetDurationMs?.takeIf { it > 10_000L }
-                val candDurMs = candidate.durationSeconds?.takeIf { it > 0 }?.toLong()?.times(1_000L)
-                if (targetMs != null && candDurMs != null) {
-                    val diffMs = candDurMs - targetMs
-                    // Allow up to +35s (MV intro/outro) or -20s; reject 1-hour loops, teasers, extended skits
-                    if (diffMs > 35_000L || diffMs < -20_000L) return@mapNotNull null
-                }
-
-                // 2. Title Coverage + Strict Extra-Word Check (stops "Stay" matching "Stay With Me")
-                val titleCoverage = maxOf(
-                    matchRatio(titleWords, candTitleWords),
-                    matchRatio(rawTitleWords, candTitleWords),
-                )
-                val titleJaccard = jaccardSimilarity(titleWords, candTitleWords)
-                if (titleCoverage < 0.60) return@mapNotNull null
-                if (titleWords.size <= 2 && titleJaccard < 0.35 && normCandTitle != normCleanTitle) {
-                    return@mapNotNull null
-                }
-
-                // 3. Hard Artist Verification Gate (stops wrong artist with same song title!)
-                val artistMatchInChannel = matchRatio(artistWords, contentWords(candidate.artist))
-                val artistMatchCombined = matchRatio(artistWords, candCombinedWords)
-                val primaryArtistHit = artistList.any { a ->
-                    val na = normalize(a)
-                    na.length >= 2 && (candArtistNorm.contains(na) || candTitleNorm.contains(na))
-                }
-                val isOfficialLabel = OFFICIAL_LABEL_HINTS.any { candArtistNorm.contains(it) }
-                // Movie/soundtrack fallback: official label channel + album/movie name in video title
-                val albumMatchHit = isOfficialLabel && albumWords.isNotEmpty() &&
-                    matchRatio(albumWords, candTitleWords) >= 0.50
-
-                if (artistWords.isNotEmpty() && !primaryArtistHit && artistMatchCombined < 0.45 && !albumMatchHit) {
-                    return@mapNotNull null
-                }
-
-                val artistScore = maxOf(artistMatchInChannel, artistMatchCombined) * 9.0 +
-                    (if (primaryArtistHit) 5.0 else 0.0) +
-                    (if (albumMatchHit) 4.0 else 0.0)
-
-                val (officialScore, isExplicitOfficialMv) = officialVideoScore(candidate.title, candidate.artist)
-
-                // Exact phrase match bonus + penalty for leftover unrelated title words
-                val extraTitleWords = (candTitleWords - titleWords - artistWords - albumWords).size
-                val extraWordPenalty = if (extraTitleWords > 3) (extraTitleWords - 3) * 1.6 else 0.0
-                val exactTitleBonus = when {
-                    normCandTitle == normCleanTitle -> 9.0
-                    normCandTitle.contains(normCleanTitle) && normCleanTitle.length >= 4 -> 4.5
-                    else -> 0.0
-                }
-
-                // Variant alignment bonus (e.g. if track IS Acoustic/Remix, reward matching clip)
-                val candVariants = detectVariantTags(candidate.title)
-                val variantAdjustment = when {
-                    allowedVariants.isNotEmpty() && allowedVariants.any { it in candVariants } -> 8.0
-                    allowedVariants.isNotEmpty() && candVariants.isEmpty() -> -5.0
-                    else -> 0.0
-                }
-
-                val preferredIdBonus = if (candidate.videoId == preferredVideoId) 2.5 else 0.0
-                val durationScore = durationAlignmentScore(targetDurationMs, candidate.durationSeconds?.toLong())
-
-                val totalScore = (titleCoverage * 14.0) +
-                    (titleJaccard * 7.0) +
-                    exactTitleBonus +
-                    artistScore +
-                    officialScore +
-                    preferredIdBonus +
-                    durationScore +
-                    variantAdjustment -
-                    extraWordPenalty
-
-                // Confidence floor: never play a weak/random video
-                if (totalScore < 20.0) return@mapNotNull null
+                val scored = VideoTitleMatcher.scoreMusicVideoCandidate(
+                    trackTitle = trackTitle,
+                    trackArtist = trackArtist,
+                    candidate = VideoMatchCandidate(
+                        videoId = candidate.videoId,
+                        title = candidate.title,
+                        artist = candidate.artist,
+                        durationSeconds = candidate.durationSeconds,
+                        channelId = candidate.channelId,
+                        isVerifiedArtistChannel = candidate.isVerifiedArtistChannel,
+                        isOfficialMusicVideo = candidate.isOfficialMusicVideo,
+                        isAudioArtTrack = candidate.isAudioArtTrack,
+                        isShortForm = candidate.isShortForm,
+                    ),
+                    preferredVideoId = preferredVideoId,
+                    targetDurationMs = targetDurationMs,
+                    trackAlbum = trackAlbum,
+                    expectedArtistChannelId = expectedArtistChannelId,
+                ) ?: return@mapNotNull null
 
                 ScoredCandidate(
                     track = candidate,
-                    score = totalScore,
+                    score = scored.score,
                     originalIndex = index,
-                    isExplicitOfficialMv = isExplicitOfficialMv,
+                    isExplicitOfficialMv = scored.isExplicitOfficialMv,
+                    exactCoreTitleMatch = scored.exactCoreTitleMatch,
                 )
             }
             .sortedWith(
                 compareByDescending<ScoredCandidate> { it.score }
+                    .thenByDescending { it.exactCoreTitleMatch }
                     .thenBy { it.originalIndex },
             )
     }
@@ -322,6 +204,7 @@ class SyncedVideoRepository @Inject constructor(
         bundle: SyncedVideoStreamBundle,
         now: Long,
         verifiedWithDuration: Boolean = false,
+        persistMatch: Boolean = true,
     ) {
         val minTtlMs = 60_000L
         val streamExpiry = bundle.defaultStream.expiresAtEpochMs
@@ -335,12 +218,65 @@ class SyncedVideoRepository @Inject constructor(
         pruneCacheIfNeeded()
         cache[videoCacheKey(videoId)] = cached
         cache[trackKey] = cached
+        if (persistMatch && (!bundle.defaultStream.isSquareArtTrack || bundle.availableStreams.any { it.isWidescreen })) {
+            persistResolvedVideoId(trackKey, videoId)
+        }
     }
 
     private fun isDurationReasonable(targetDurationMs: Long?, streamDurationMs: Long?): Boolean {
         val target = targetDurationMs?.takeIf { it > 10_000L } ?: return true
         val actual = streamDurationMs?.takeIf { it > 10_000L } ?: return true
-        return abs(target - actual) <= 22_000L
+        return abs(target - actual) <= 30_000L
+    }
+
+    private suspend fun fetchSponsorBlockIntroOffsetMs(videoId: String): Long? = withContext(Dispatchers.IO) {
+        if (context == null && okHttpClient.interceptors.isEmpty() && okHttpClient.networkInterceptors.isEmpty()) {
+            return@withContext null
+        }
+        cancellableRunCatching {
+            val sbClient = okHttpClient.newBuilder()
+                .callTimeout(1_300L, TimeUnit.MILLISECONDS)
+                .connectTimeout(900L, TimeUnit.MILLISECONDS)
+                .readTimeout(900L, TimeUnit.MILLISECONDS)
+                .build()
+            val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22music_offtopic%22%2C%22intro%22%5D"
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "NeonSong-App")
+                .build()
+            sbClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank() || !body.trimStart().startsWith("[")) return@use null
+                val arr = Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(body).jsonArray
+                for (item in arr) {
+                    val seg = item.jsonObject["segment"]?.jsonArray ?: continue
+                    if (seg.size < 2) continue
+                    val startSec = seg[0].jsonPrimitive.doubleOrNull ?: -1.0
+                    val endSec = seg[1].jsonPrimitive.doubleOrNull ?: -1.0
+                    if (startSec in 0.0..3.0 && endSec in 1.5..90.0 && endSec > startSec) {
+                        return@use (endSec * 1_000.0).toLong()
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun enrichBundleWithIntroSync(bundle: SyncedVideoStreamBundle): SyncedVideoStreamBundle {
+        // Chapters from YouTube already populated `bundle.detectedIntroOffsetMs`; check SponsorBlock if missing
+        if (bundle.detectedIntroOffsetMs != null && bundle.detectedIntroOffsetMs > 0L) {
+            return bundle
+        }
+        val sbOffset = withTimeoutOrNull(1_400L) {
+            fetchSponsorBlockIntroOffsetMs(bundle.videoId)
+        }
+        return if (sbOffset != null && sbOffset > 0L) {
+            bundle.copy(detectedIntroOffsetMs = sbOffset)
+        } else {
+            bundle
+        }
     }
 
     private suspend fun searchAndRank(
@@ -349,17 +285,20 @@ class SyncedVideoRepository @Inject constructor(
         preferredId: String?,
         targetDurationMs: Long?,
         trackAlbum: String? = null,
+        expectedArtistChannelId: String? = null,
     ): List<ScoredCandidate> {
-        val cleanTitle = cleanTrackTitle(trackTitle)
+        val cleanTitle = VideoTitleMatcher.buildCleanSearchTitle(trackTitle, trackArtist)
+            .ifBlank { cleanTrackTitle(trackTitle, trackArtist) }
         val artistQuery = primaryArtists(trackArtist).take(2).joinToString(" ").ifBlank { trackArtist }
-        val hasSpecialVariant = detectVariantTags(trackTitle).isNotEmpty()
+        val hasSpecialVariant = VideoTitleMatcher.decomposeTitle(trackTitle, trackArtist).detectedVariants.isNotEmpty()
+        val isUltraShortTitle = cleanTitle.length <= 2
 
-        val primaryQuery = if (hasSpecialVariant) {
-            "$cleanTitle $artistQuery official video"
-        } else {
-            "$cleanTitle $artistQuery official music video"
+        val primaryQuery = when {
+            isUltraShortTitle -> "$artistQuery \"$cleanTitle\" official music video"
+            hasSpecialVariant -> "$cleanTitle $artistQuery official video"
+            else -> "$cleanTitle $artistQuery official music video"
         }
-        val primaryResults = runCatching {
+        val primaryResults = cancellableRunCatching {
             innerTube.searchVideos(primaryQuery, limit = 15)
         }.getOrDefault(emptyList())
 
@@ -370,22 +309,23 @@ class SyncedVideoRepository @Inject constructor(
             preferredVideoId = preferredId,
             targetDurationMs = targetDurationMs,
             trackAlbum = trackAlbum,
+            expectedArtistChannelId = expectedArtistChannelId,
         )
 
-        // If first query didn't produce a strong explicit Official MV match, query movie/video-song or clean title+artist and merge
         val needsFallback = ranked.isEmpty() ||
             ranked.first().score < 28.0 ||
-            !ranked.first().isExplicitOfficialMv
+            !ranked.first().isExplicitOfficialMv ||
+            isUltraShortTitle
         if (needsFallback) {
-            val cleanAlbum = trackAlbum?.let(::cleanTrackTitle)?.takeIf {
+            val cleanAlbum = trackAlbum?.let { cleanTrackTitle(it, trackArtist) }?.takeIf {
                 it.length >= 3 && !it.equals(cleanTitle, ignoreCase = true)
             }
-            val fallbackQuery = if (cleanAlbum != null) {
-                "$cleanTitle $artistQuery $cleanAlbum video song"
-            } else {
-                "$cleanTitle $artistQuery"
+            val fallbackQuery = when {
+                isUltraShortTitle -> "【$artistQuery】$cleanTitle"
+                cleanAlbum != null -> "$cleanTitle $artistQuery $cleanAlbum video song"
+                else -> "$cleanTitle $artistQuery"
             }
-            val fallbackResults = runCatching {
+            val fallbackResults = cancellableRunCatching {
                 innerTube.searchVideos(fallbackQuery, limit = 15)
             }.getOrDefault(emptyList())
             val merged = (primaryResults + fallbackResults).distinctBy { it.videoId }
@@ -396,6 +336,7 @@ class SyncedVideoRepository @Inject constructor(
                 preferredVideoId = preferredId,
                 targetDurationMs = targetDurationMs,
                 trackAlbum = trackAlbum,
+                expectedArtistChannelId = expectedArtistChannelId,
             )
         }
         return ranked
@@ -403,6 +344,7 @@ class SyncedVideoRepository @Inject constructor(
 
     fun invalidateTrack(trackTitle: String, trackArtist: String, videoId: String?) {
         val trackKey = trackCacheKey(trackTitle, trackArtist, videoId)
+        runCatching { matchPrefs?.edit()?.remove(trackKey)?.apply() }
         cache.remove(trackKey)?.let { removed ->
             cache.remove(videoCacheKey(removed.bundle.videoId))
             failedVideoIds[removed.bundle.videoId] = System.currentTimeMillis()
@@ -416,8 +358,10 @@ class SyncedVideoRepository @Inject constructor(
     private fun isDirectBundleAuthenticMv(
         bundle: SyncedVideoStreamBundle,
         trackTitle: String,
+        trackArtist: String,
         targetDurationMs: Long?,
     ): Boolean {
+        if (bundle.isShortForm) return false
         if (bundle.defaultStream.isSquareArtTrack && bundle.availableStreams.none { it.isWidescreen }) {
             return false
         }
@@ -427,19 +371,194 @@ class SyncedVideoRepository @Inject constructor(
         if (!isDurationReasonable(targetDurationMs, bundle.defaultStream.durationMs)) {
             return false
         }
-        // Reject 16:9 widescreen static audio, lyric videos, and auto-generated Topic uploads
-        val allowedVariants = detectVariantTags(trackTitle)
-        val titleLower = normalize(bundle.videoTitle.orEmpty())
         val uploaderLower = normalize(bundle.uploaderName.orEmpty())
         if (uploaderLower.endsWith(" - topic") || uploaderLower == "topic" || uploaderLower.contains("art track")) {
             return false
         }
-        if (titleLower.isNotBlank()) {
+        val titleStr = bundle.videoTitle.orEmpty()
+        if (titleStr.isNotBlank()) {
+            val allowedVariants = VideoTitleMatcher.decomposeTitle(trackTitle, trackArtist).detectedVariants
+            val bundleDecomp = VideoTitleMatcher.decomposeTitle(titleStr, bundle.uploaderName.orEmpty())
+            val titleLower = normalize(titleStr)
             if (DIRECT_AUDIO_ONLY_MARKERS.any { titleLower.contains(it) }) return false
-            val bundleVariants = detectVariantTags(titleLower)
-            if ((bundleVariants - allowedVariants).any { it in HARD_REJECT_UNREQUESTED_VARIANTS }) return false
+            if ((bundleDecomp.detectedVariants - allowedVariants).isNotEmpty()) return false
         }
         return true
+    }
+
+    private suspend fun resolveOfficialArtistChannelId(
+        primaryArtist: String,
+        trackId: String?,
+    ): String? {
+        val normArtist = normalize(primaryArtist)
+        if (normArtist.isBlank()) return null
+        artistChannelCache[normArtist]?.let { return it }
+
+        val fromCounterpart = if (!trackId.isNullOrBlank()) {
+            withTimeoutOrNull(1_200L) {
+                cancellableRunCatching { innerTube.fetchCounterpartMusicVideo(trackId)?.artistChannelId }.getOrNull()
+            }
+        } else null
+        if (!fromCounterpart.isNullOrBlank()) {
+            artistChannelCache[normArtist] = fromCounterpart
+            return fromCounterpart
+        }
+
+        val artists = withTimeoutOrNull(1_400L) {
+            cancellableRunCatching { innerTube.searchArtists(primaryArtist, limit = 3) }.getOrNull()
+        }.orEmpty()
+        val matched = artists.firstOrNull { entity ->
+            VideoTitleMatcher.normalize(entity.name) == normArtist ||
+                VideoTitleMatcher.transliterateKanaToRomaji(entity.name) == VideoTitleMatcher.transliterateKanaToRomaji(primaryArtist)
+        }?.browseId
+        if (!matched.isNullOrBlank()) {
+            artistChannelCache[normArtist] = matched
+        }
+        return matched
+    }
+
+    /**
+     * Resolves an authentic, **real-motion** vertical YouTube Short strictly from an
+     * **official Artist or Verified Label account** for Spotify-style Canvas,
+     * rejecting fan channels, unverified uploaders, and static cover-photo / static-lyrics Shorts.
+     */
+    suspend fun resolveShortCanvas(
+        trackTitle: String,
+        trackArtist: String,
+        trackAlbum: String? = null,
+        trackId: String? = null,
+        cellular: Boolean = false,
+    ): CanvasArtwork? = coroutineScope {
+        if (!trafficGuard.shouldAllowLowPriorityWork()) return@coroutineScope null
+        val cleanTitle = cleanTrackTitle(trackTitle, trackArtist)
+        val primaryArtist = primaryArtists(trackArtist).firstOrNull()?.ifBlank { trackArtist } ?: trackArtist
+        if (cleanTitle.isBlank() || primaryArtist.isBlank()) return@coroutineScope null
+
+        val artistChannelDeferred = async(Dispatchers.IO) {
+            resolveOfficialArtistChannelId(primaryArtist, trackId)
+        }
+
+        val query1 = if (cleanTitle.length <= 2) {
+            "$primaryArtist \"$cleanTitle\" official #shorts"
+        } else {
+            "$cleanTitle $primaryArtist official #shorts"
+        }
+        val query2 = if (cleanTitle.length <= 2) {
+            "$primaryArtist \"$cleanTitle\" #shorts"
+        } else {
+            "$cleanTitle $primaryArtist #shorts"
+        }
+
+        val pass1Deferred = async(Dispatchers.IO) {
+            cancellableRunCatching { innerTube.searchShorts(query1, limit = 15) }.getOrDefault(emptyList())
+        }
+        val pass2Deferred = async(Dispatchers.IO) {
+            cancellableRunCatching { innerTube.searchShorts(query2, limit = 15) }.getOrDefault(emptyList())
+        }
+
+        val expectedArtistChannelId = artistChannelDeferred.await()
+        val candidates = (pass1Deferred.await() + pass2Deferred.await()).distinctBy { it.videoId }
+        if (candidates.isEmpty()) return@coroutineScope null
+
+        val scored = candidates.mapNotNull { item ->
+            val match = VideoTitleMatcher.scoreShortCanvasCandidate(
+                trackTitle = trackTitle,
+                trackArtist = trackArtist,
+                candidate = VideoMatchCandidate(
+                    videoId = item.videoId,
+                    title = item.title,
+                    artist = item.artist,
+                    durationSeconds = item.durationSeconds,
+                    channelId = item.channelId,
+                    isVerifiedArtistChannel = item.isVerifiedArtistChannel,
+                    isOfficialMusicVideo = item.isOfficialMusicVideo,
+                    isAudioArtTrack = item.isAudioArtTrack,
+                    isShortForm = item.isShortForm || (item.durationSeconds != null && item.durationSeconds <= 65),
+                ),
+                expectedArtistChannelId = expectedArtistChannelId,
+            ) ?: return@mapNotNull null
+            item to match
+        }.sortedWith(
+            compareByDescending<Pair<YouTubeMusicTrack, ScoredVideoMatch>> {
+                it.first.isVerifiedArtistChannel ||
+                    (!expectedArtistChannelId.isNullOrBlank() && it.first.channelId == expectedArtistChannelId)
+            }.thenByDescending { it.second.score },
+        ).take(2)
+
+        for ((candidate, _) in scored) {
+            val id = candidate.videoId.trim().takeIf { it.isNotBlank() } ?: continue
+            val bundle = cancellableRunCatching { streamExtractor.resolveVideoStreamBundle(id) }.getOrNull()
+                ?: continue
+
+            // Strict post-extraction official account gate: even if `shortsLockupViewModel` had no
+            // uploader name in search results, `StreamInfo` gives real uploaderName, channelId, & badge!
+            val isOfficialAccount = VideoTitleMatcher.isOfficialAccountForArtist(
+                channelName = bundle.uploaderName ?: candidate.artist,
+                channelId = bundle.uploaderChannelId ?: candidate.channelId,
+                isVerifiedChannel = bundle.isUploaderVerified || candidate.isVerifiedArtistChannel,
+                expectedArtist = trackArtist,
+                expectedArtistChannelId = expectedArtistChannelId,
+            )
+            if (!isOfficialAccount) {
+                Log.d(TAG, "Skipping non-official Short $id (uploader=${bundle.uploaderName}, verified=${bundle.isUploaderVerified})")
+                continue
+            }
+
+            val portraitStreams = bundle.availableStreams.filter { it.isPortraitVertical }
+            val nonSquareStreams = bundle.availableStreams.filter { !it.isSquareArtTrack }
+            val pool = portraitStreams.ifEmpty { nonSquareStreams }.ifEmpty { listOf(bundle.fastStartStream) }
+            val hwPool = pool.filter { it.isHardwareFriendlyCodec }.ifEmpty { pool }
+
+            val maxShortSide = if (cellular) 720 else 1080
+            val chosen = hwPool.standardHdCanvasStream() ?: hwPool
+                .filter { s -> minOf(s.width ?: maxShortSide, s.height ?: maxShortSide) in 360..maxShortSide }
+                .maxByOrNull { s -> minOf(s.width ?: 0, s.height ?: 0) }
+                ?: hwPool.maxByOrNull { s -> s.height ?: 0 }
+                ?: bundle.fastStartStream
+
+            if (chosen.url.isBlank()) continue
+
+            val motion = ShortMotionAnalyzer.assessBundleMotion(bundle, chosen, okHttpClient)
+            if (motion.verdict == ShortMotionVerdict.STATIC_IMAGE) {
+                Log.d(TAG, "Skipping static photo Short $id (${motion.reason})")
+                continue
+            }
+            if (chosen.isSquareArtTrack && motion.verdict != ShortMotionVerdict.REAL_MOTION) {
+                continue
+            }
+            if (!chosen.isPortraitVertical && motion.verdict == ShortMotionVerdict.INCONCLUSIVE) {
+                continue
+            }
+
+            val durMs = chosen.durationMs ?: bundle.defaultStream.durationMs ?: 0L
+            val (clipStart, clipEnd) = when {
+                durMs in 3_000L..18_500L -> 0L to durMs
+                durMs > 18_500L -> 2_000L to minOf(durMs - 500L, 18_000L)
+                else -> null to null
+            }
+            val headers = resolveYouTubeStreamHeaders(
+                url = chosen.url,
+                existingHeaders = chosen.requestHeaders,
+                refererVideoId = bundle.videoId,
+            )
+            val fallbackStreamUrl = hwPool
+                .firstOrNull { it.url.isNotBlank() && it.url != chosen.url }
+                ?.url
+                ?: nonSquareStreams.firstOrNull { it.url.isNotBlank() && it.url != chosen.url }?.url
+            return@coroutineScope CanvasArtwork(
+                url = chosen.url,
+                fallbackUrl = fallbackStreamUrl,
+                tallUrl = chosen.url,
+                title = cleanTitle,
+                artist = bundle.uploaderName ?: candidate.artist.ifBlank { trackArtist },
+                album = trackAlbum,
+                source = CanvasSource.YOUTUBE_SHORTS,
+                requestHeaders = headers,
+                clipStartMs = clipStart,
+                clipEndMs = clipEnd,
+            )
+        }
+        null
     }
 
     /**
@@ -453,14 +572,21 @@ class SyncedVideoRepository @Inject constructor(
         targetDurationMs: Long? = null,
         trackAlbum: String? = null,
     ) {
+        if (!trafficGuard.shouldAllowLowPriorityWork()) return
         val trackKey = trackCacheKey(trackTitle, trackArtist, videoId)
         val now = System.currentTimeMillis()
         if (cache[trackKey]?.let { it.expiresAtMs > now } == true) return
-        if (inFlightRequests.containsKey(trackKey)) return
 
         prefetchScope.launch {
             runCatching {
-                resolveVideo(trackTitle, trackArtist, videoId, targetDurationMs, trackAlbum)
+                resolveVideoWithMode(
+                    trackTitle = trackTitle,
+                    trackArtist = trackArtist,
+                    videoId = videoId,
+                    targetDurationMs = targetDurationMs,
+                    trackAlbum = trackAlbum,
+                    isPrefetch = true,
+                )
             }
         }
     }
@@ -471,51 +597,48 @@ class SyncedVideoRepository @Inject constructor(
         videoId: String?,
         targetDurationMs: Long? = null,
         trackAlbum: String? = null,
+    ): Result<SyncedVideoStreamBundle> = resolveVideoWithMode(
+        trackTitle = trackTitle,
+        trackArtist = trackArtist,
+        videoId = videoId,
+        targetDurationMs = targetDurationMs,
+        trackAlbum = trackAlbum,
+        isPrefetch = false,
+    )
+
+    private suspend fun resolveVideoWithMode(
+        trackTitle: String,
+        trackArtist: String,
+        videoId: String?,
+        targetDurationMs: Long? = null,
+        trackAlbum: String? = null,
+        isPrefetch: Boolean = false,
     ): Result<SyncedVideoStreamBundle> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
         val trackKey = trackCacheKey(trackTitle, trackArtist, videoId)
-
-        // 1. Instant memory cache hit
         val hasKnownDuration = targetDurationMs != null && targetDurationMs > 10_000L
-        cache[trackKey]?.let { cached ->
-            val durationValid = cached.verifiedWithDuration || !hasKnownDuration
-            if (cached.expiresAtMs > now && durationValid) {
-                return@withContext Result.success(cached.bundle)
-            }
-            if (cached.expiresAtMs <= now) cache.remove(trackKey, cached)
-        }
-
-        // 2. Join existing in-flight prefetch/load for zero duplicate latency
-        inFlightRequests[trackKey]?.let { existing ->
-            if (existing.isActive) {
-                return@withContext runCatching { existing.await() }
-                    .getOrElse { Result.failure(it) }
-            }
-        }
-
-        val deferred = prefetchScope.async {
-            try {
-                resolveVideoInternal(
-                    trackKey = trackKey,
-                    trackTitle = trackTitle,
-                    trackArtist = trackArtist,
-                    videoId = videoId,
-                    targetDurationMs = targetDurationMs,
-                    trackAlbum = trackAlbum,
-                )
-            } finally {
-                inFlightRequests.remove(trackKey)
-            }
-        }
-        inFlightRequests[trackKey] = deferred
-        try {
-            deferred.await()
-        } finally {
-            if (deferred.isCompleted) {
-                inFlightRequests.remove(trackKey, deferred)
-            }
+        inFlightRequests.run(trackKey, lookup = {
+            cache[trackKey]?.takeIf {
+                it.expiresAtMs > System.currentTimeMillis() && (it.verifiedWithDuration || !hasKnownDuration)
+            }?.let { Result.success(it.bundle) }
+        }) {
+            resolveVideoInternal(
+                trackKey = trackKey,
+                trackTitle = trackTitle,
+                trackArtist = trackArtist,
+                videoId = videoId,
+                targetDurationMs = targetDurationMs,
+                trackAlbum = trackAlbum,
+                isPrefetch = isPrefetch,
+            )
         }
     }
+
+    private suspend fun extractVideoBundle(id: String, isPrefetch: Boolean): SyncedVideoStreamBundle =
+        if (isPrefetch) {
+            streamExtractor.resolveVideoStreamBundle(id, skipProbe = true)
+        } else {
+            streamExtractor.resolveVideoStreamBundle(id)
+        }
 
     private suspend fun resolveVideoInternal(
         trackKey: String,
@@ -524,12 +647,13 @@ class SyncedVideoRepository @Inject constructor(
         videoId: String?,
         targetDurationMs: Long?,
         trackAlbum: String? = null,
+        isPrefetch: Boolean = false,
     ): Result<SyncedVideoStreamBundle> = coroutineScope {
         try {
             val now = System.currentTimeMillis()
             val preferredId = videoId?.trim()?.takeIf { it.isNotBlank() }
+                ?: readPersistedVideoId(trackKey)
 
-            // Check cached direct videoId first (only if it's a real widescreen video)
             if (preferredId != null) {
                 cache[videoCacheKey(preferredId)]?.let { cached ->
                     if (cached.expiresAtMs > now && !cached.bundle.defaultStream.isSquareArtTrack) {
@@ -540,120 +664,112 @@ class SyncedVideoRepository @Inject constructor(
                 }
             }
 
-            // Launch direct extraction AND Official MV search IN PARALLEL for fast load + high accuracy!
+            // Launch direct extraction and YTM counterpart lookup first; only run fallback MV search
+            // if counterpart/direct resolution fails to produce an authentic non-square MV.
             val directDeferred = if (preferredId != null && !isRecentlyFailed(preferredId, now)) {
                 async {
-                    runCatching { streamExtractor.resolveVideoStreamBundle(preferredId) }.getOrNull()
+                    cancellableRunCatching { extractVideoBundle(preferredId, isPrefetch) }.getOrNull()
                 }
             } else {
                 null
             }
 
-            val searchDeferred = async {
-                searchAndRank(trackTitle, trackArtist, preferredId, targetDurationMs, trackAlbum)
+            val counterpartDeferred = if (preferredId != null) {
+                async {
+                    withTimeoutOrNull(1_600L) {
+                        cancellableRunCatching { innerTube.fetchCounterpartMusicVideo(preferredId) }.getOrNull()
+                    }
+                }
+            } else {
+                null
+            }
+
+            val counterpartInfo: CounterpartVideoInfo? = counterpartDeferred?.await()
+            val counterpartId = counterpartInfo?.videoId?.takeIf {
+                it.isNotBlank() && it != preferredId && !isRecentlyFailed(it, now)
+            }
+
+            // If YouTube Music explicitly links an Official Music Video counterpart (OMV) for this ATV track:
+            if (counterpartId != null && counterpartInfo.isOfficialMusicVideo) {
+                val cpBundleRaw = cancellableRunCatching { extractVideoBundle(counterpartId, isPrefetch) }.getOrNull()
+                if (cpBundleRaw != null && !cpBundleRaw.defaultStream.isSquareArtTrack) {
+                    directDeferred?.cancel()
+                    val enriched = enrichBundleWithIntroSync(cpBundleRaw.copy(isOfficialMusicVideo = true))
+                    cacheBundle(
+                        trackKey = trackKey,
+                        videoId = counterpartId,
+                        bundle = enriched,
+                        now = now,
+                        verifiedWithDuration = true,
+                    )
+                    return@coroutineScope Result.success(enriched)
+                }
             }
 
             val directBundle = directDeferred?.await()
             val directLooksLikeRealMv = directBundle != null &&
-                isDirectBundleAuthenticMv(directBundle, trackTitle, targetDurationMs)
+                isDirectBundleAuthenticMv(directBundle, trackTitle, trackArtist, targetDurationMs)
             val isDurationVerified = targetDurationMs != null && targetDurationMs > 10_000L
 
-            // Fast-path: if the playing track's own videoId is ALREADY an authentic widescreen MV
-            // with matching duration (±3.5s), it IS the exact audio source -> 100% sync & 0ms wait!
-            if (directLooksLikeRealMv && directBundle != null && preferredId != null) {
-                val streamDur = directBundle.defaultStream.durationMs?.takeIf { it > 10_000L }
-                val targetDur = targetDurationMs?.takeIf { it > 10_000L }
-                val exactSameCut = targetDur == null || streamDur == null || abs(targetDur - streamDur) <= 3_500L
-
-                if (exactSameCut) {
-                    searchDeferred.cancel()
-                    cacheBundle(
-                        trackKey = trackKey,
-                        videoId = preferredId,
-                        bundle = directBundle,
-                        now = now,
-                        verifiedWithDuration = targetDur != null,
-                    )
-                    return@coroutineScope Result.success(directBundle)
-                }
+            if (directLooksLikeRealMv && preferredId != null) {
+                val enriched = enrichBundleWithIntroSync(directBundle)
+                cacheBundle(
+                    trackKey = trackKey,
+                    videoId = preferredId,
+                    bundle = enriched,
+                    now = now,
+                    verifiedWithDuration = isDurationVerified,
+                )
+                return@coroutineScope Result.success(enriched)
             }
 
-            // Otherwise (square Art Track, Topic upload, or Lossless studio audio with different duration):
-            // use parallel Official MV search to find the best matching widescreen clip.
-            val rankedCandidates = if (directLooksLikeRealMv) {
-                withTimeoutOrNull(650L) { searchDeferred.await() }
-            } else {
-                searchDeferred.await()
-            }.orEmpty()
+            val expectedChannelId = resolveOfficialArtistChannelId(
+                primaryArtist = primaryArtists(trackArtist).firstOrNull()?.ifBlank { trackArtist } ?: trackArtist,
+                trackId = preferredId,
+            )
+            val rankedCandidates = searchAndRank(
+                trackTitle = trackTitle,
+                trackArtist = trackArtist,
+                preferredId = preferredId,
+                targetDurationMs = targetDurationMs,
+                trackAlbum = trackAlbum,
+                expectedArtistChannelId = expectedChannelId,
+            )
 
-            if (directLooksLikeRealMv && directBundle != null && preferredId != null) {
-                val topCandidate = rankedCandidates.firstOrNull()
-                val betterDurationMatch = topCandidate != null &&
-                    topCandidate.track.videoId != preferredId &&
-                    topCandidate.isExplicitOfficialMv &&
-                    topCandidate.score >= 28.0
-
-                if (!betterDurationMatch) {
-                    searchDeferred.cancel()
-                    cacheBundle(
-                        trackKey = trackKey,
-                        videoId = preferredId,
-                        bundle = directBundle,
-                        now = now,
-                        verifiedWithDuration = isDurationVerified,
-                    )
-                    return@coroutineScope Result.success(directBundle)
-                }
-            }
-
-            // Extract top 2 candidates IN PARALLEL for fastest fallback if #1 is blocked or square art
+            // Sequential fallback capped at 3 eligible candidates (skipping already-checked square directId)
             var lastFailure: Exception? = null
             var squareFallback: SyncedVideoStreamBundle? = directBundle
             val eligibleCandidates = rankedCandidates
-                .take(MAX_STREAM_CANDIDATES)
-                .filter { it.track.videoId.isNotBlank() && !isRecentlyFailed(it.track.videoId.trim(), now) }
-
-            val topBatch = eligibleCandidates.take(2)
-            val batchResults = topBatch.map { scored ->
-                val targetId = scored.track.videoId.trim()
-                async {
-                    if (targetId == preferredId && directBundle != null) {
-                        return@async targetId to Result.success(directBundle)
-                    }
-                    cache[videoCacheKey(targetId)]?.takeIf {
-                        it.expiresAtMs > now && !it.bundle.defaultStream.isSquareArtTrack
-                    }?.let { return@async targetId to Result.success(it.bundle) }
-
-                    targetId to runCatching { streamExtractor.resolveVideoStreamBundle(targetId) }
+                .filter {
+                    val id = it.track.videoId.trim()
+                    id.isNotBlank() &&
+                        !(id == preferredId && directBundle != null) &&
+                        !isRecentlyFailed(id, now)
                 }
-            }.awaitAll()
+                .take(3)
 
-            for ((targetId, res) in batchResults) {
-                res.onSuccess { bundle ->
-                    if (!bundle.defaultStream.isSquareArtTrack || bundle.availableStreams.any { it.isWidescreen }) {
-                        cacheBundle(trackKey, targetId, bundle, now, verifiedWithDuration = isDurationVerified)
-                        return@coroutineScope Result.success(bundle)
-                    } else if (squareFallback == null) {
-                        squareFallback = bundle
-                    }
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    failedVideoIds[targetId] = System.currentTimeMillis()
-                    lastFailure = err as? Exception
-                }
-            }
-
-            // Remaining candidates (3..5) only if both top-2 failed
-            for (scored in eligibleCandidates.drop(2)) {
+            for (scored in eligibleCandidates) {
                 val targetVideoId = scored.track.videoId.trim()
+                val cachedBundle = cache[videoCacheKey(targetVideoId)]?.takeIf {
+                    it.expiresAtMs > now && !it.bundle.defaultStream.isSquareArtTrack
+                }?.bundle
                 try {
-                    val bundle = streamExtractor.resolveVideoStreamBundle(targetVideoId)
+                    val bundle = cachedBundle ?: extractVideoBundle(targetVideoId, isPrefetch)
                     if (bundle.defaultStream.isSquareArtTrack && bundle.availableStreams.none { it.isWidescreen }) {
                         if (squareFallback == null) squareFallback = bundle
                         continue
                     }
-                    cacheBundle(trackKey, targetVideoId, bundle, now, verifiedWithDuration = isDurationVerified)
-                    return@coroutineScope Result.success(bundle)
+                    val verifiedOfficial = bundle.isUploaderVerified ||
+                        scored.track.isVerifiedArtistChannel ||
+                        (!expectedChannelId.isNullOrBlank() && bundle.uploaderChannelId == expectedChannelId)
+                    val normalizedBundle = if (verifiedOfficial && !bundle.isUploaderVerified) {
+                        bundle.copy(isUploaderVerified = true)
+                    } else {
+                        bundle
+                    }
+                    val enriched = enrichBundleWithIntroSync(normalizedBundle)
+                    cacheBundle(trackKey, targetVideoId, enriched, now, verifiedWithDuration = isDurationVerified)
+                    return@coroutineScope Result.success(enriched)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Exception) {
@@ -662,9 +778,8 @@ class SyncedVideoRepository @Inject constructor(
                 }
             }
 
-            // Ultimate fallback: if we at least resolved a playable direct stream, return it rather than failing blank
             if (squareFallback != null) {
-                cacheBundle(trackKey, squareFallback.videoId, squareFallback, now, verifiedWithDuration = isDurationVerified)
+                cacheBundle(trackKey, squareFallback.videoId, squareFallback, now, verifiedWithDuration = isDurationVerified, persistMatch = false)
                 return@coroutineScope Result.success(squareFallback)
             }
 
@@ -688,38 +803,10 @@ class SyncedVideoRepository @Inject constructor(
     }
 
     private companion object {
-        val VIDEO_MARKER_WORDS = setOf(
-            "official", "music", "video", "mv", "lyrics", "lyric", "audio",
-            "hd", "4k", "hq", "full", "song", "feat", "ft", "featuring", "by", "the",
-        )
-        val STATIC_VIDEO_MARKERS = listOf(
-            "lyric", "lyrics", "lyrical", "official audio", "audio only", "(audio)", "[audio]",
-            "audio version", "full audio", "visualizer", "art track", "provided to youtube by", "full album",
-            "jukebox", "mashup", "whatsapp status", "status video", "ringtone", "1 hour", "loop",
-            "8d audio", "3d audio", "bass boosted", "reaction", "fan made", "fanmade",
-            "static image", "still image", "poster", "teaser", "trailer", "promo",
-            "behind the scenes", "making of", "interview", "dance cover", "choreography",
-            "tutorial", "guitar lesson", "piano tutorial", "shorts", "#shorts",
-            "生歌", "歌ってみた", "弾いてみた", "カラオケ", "ニコカラ", "utattemita",
-        )
-        // Direct-played track ke liye sirf static audio/cover uploads skip karo; real Fan MVs allow raho
         val DIRECT_AUDIO_ONLY_MARKERS = listOf(
             "official audio", "audio only", "(audio)", "[audio]",
             "audio version", "art track", "provided to youtube by",
             "static image", "still image", "poster",
-        )
-        val VARIANT_KEYWORDS = setOf(
-            "live", "remix", "acoustic", "unplugged", "instrumental",
-            "karaoke", "slowed", "reverb", "nightcore", "sped up", "lofi", "lo-fi", "cover",
-        )
-        val HARD_REJECT_UNREQUESTED_VARIANTS = setOf(
-            "live", "remix", "acoustic", "unplugged", "karaoke", "instrumental",
-            "slowed", "reverb", "nightcore", "sped up", "lofi", "lo-fi", "cover",
-        )
-        val OFFICIAL_LABEL_HINTS = listOf(
-            "vevo", "t-series", "sony music", "zee music", "yrf", "tips official",
-            "saregama", "speed records", "universal music", "warner music", "atlantic",
-            "hybe labels", "smtown", "jyp entertainment", "yg entertainment", "official",
         )
         const val MAX_STREAM_CANDIDATES = 5
     }

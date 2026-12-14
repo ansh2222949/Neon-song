@@ -19,6 +19,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -68,13 +70,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -103,16 +104,14 @@ import com.neonsong.app.util.LocalHapticManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import com.neonsong.app.ui.theme.neonGlassSurface
+import com.neonsong.app.ui.theme.neonSpecularRim
 import com.neonsong.app.ui.theme.neonTactileClick
 import kotlin.math.abs
 
 private val MiniPlayerShape = SquircleShape(24.dp)
-private val MiniArtShape = SquircleShape(12.dp)
+private val MiniArtShape = SquircleShape(13.dp)
 private val MiniDragSettleSpec = spring<Float>(
     dampingRatio = 0.88f,
     stiffness = 440f,
@@ -138,7 +137,7 @@ fun AnimatedPlayPauseIcon(
     ) { playing ->
         Icon(
             if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            contentDescription = "Play or pause",
+            contentDescription = if (playing) "Pause" else "Play",
             modifier = Modifier.fillMaxSize(),
             tint = tint,
         )
@@ -257,71 +256,46 @@ private fun WaveBarsCanvas(
     }
 }
 
-@Composable
-fun MiniPlayerGlassProgress(
-    progressProvider: () -> Float, // Recomposition nahi hoga!
-    accentColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Spacer(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(2.5.dp)
-            .drawBehind {
-                val p = progressProvider().coerceIn(0f, 1f)
-                // Track base
-                drawRect(color = Color.White.copy(alpha = 0.12f))
-                // Active glass progress bar
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(accentColor.copy(alpha = 0.7f), accentColor)
-                    ),
-                    size = size.copy(width = size.width * p)
-                )
-            }
-    )
+internal fun PlaybackProgressState.miniPlayerFraction(fallbackDurationMs: Long): Float {
+    val duration = durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    if (duration <= 0L) return 0f
+    return positionMs.coerceIn(0L, duration).toFloat() / duration
 }
 
 @Composable
-fun MiniPlayerProgress(progressState: StateFlow<PlaybackProgressState>) {
-    // Quantize to ~240 visual steps (~1px on most phones / ~1s on a 4m song) so LTPO can sleep!
-    val quantizedFraction = remember(progressState) {
-        progressState
-            .map { s ->
-                if (s.durationMs > 0L) ((s.positionMs.toFloat() / s.durationMs) * 240f).toInt().coerceIn(0, 240)
-                else 0
-            }
-            .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = 0)
-
-    val fallbackPrimary = MaterialTheme.colorScheme.primary
-    val fallbackSecondary = MaterialTheme.colorScheme.tertiary
-
-    Box(
+private fun MiniPlayerProgress(
+    progressState: StateFlow<PlaybackProgressState>,
+    fallbackDurationMs: Long,
+) {
+    // A raw StateFlow.value read in drawBehind does not invalidate the drawing layer.
+    // Collect once, then read the snapshot only during drawing.
+    val progress = progressState.collectAsStateWithLifecycle()
+    val primary = MaterialTheme.colorScheme.primary
+    val rail = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    Spacer(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .padding(bottom = 3.dp)
-            .height(2.5.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
-    ) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = quantizedFraction.value / 240f
-                    transformOrigin = TransformOrigin(0f, 0.5f)
+            .height(6.dp)
+            .drawWithCache {
+                val accent = com.neonsong.app.ui.common.ArtworkPaletteCache.activeSongPalette.value?.primary ?: primary
+                val fill = Brush.horizontalGradient(listOf(lerp(primary, accent, 0.38f), primary))
+                val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                val weight = 2.5.dp.toPx()
+                val start = androidx.compose.ui.geometry.Offset(0f, size.height * 0.5f)
+                val end = androidx.compose.ui.geometry.Offset(size.width, size.height * 0.5f)
+                onDrawBehind {
+                    drawLine(rail, start, end, weight, cap)
+                    val fraction = progress.value.miniPlayerFraction(fallbackDurationMs)
+                    if (fraction > 0f) {
+                        val head = end.copy(x = size.width * fraction)
+                        drawLine(fill, start, head, weight, cap)
+                        drawCircle(primary, 2.5.dp.toPx(), head)
+                    }
                 }
-                .drawWithCache {
-                    val palette = com.neonsong.app.ui.common.ArtworkPaletteCache.activeSongPalette.value
-                    val brush = Brush.horizontalGradient(
-                        listOf(palette?.primary ?: fallbackPrimary, palette?.secondary ?: fallbackSecondary),
-                    )
-                    onDrawBehind { drawRect(brush) }
-                },
-        )
-    }
+            },
+    )
 }
 
 @Composable
@@ -345,6 +319,7 @@ fun MiniPlayer(
     onVerticalDragEnd: ((Float) -> Unit)? = null,
     hideArtworkForMorph: Boolean = false,
     onArtworkBoundsChanged: (Rect) -> Unit = {},
+    deferArtworkResolve: Boolean = false,
 ) {
     val hapticManager = LocalHapticManager.current
     val haptics = LocalHapticFeedback.current
@@ -356,14 +331,18 @@ fun MiniPlayer(
 
     val barInteraction = remember { MutableInteractionSource() }
     val isBarPressed by barInteraction.collectIsPressedAsState()
+    val playInteraction = remember { MutableInteractionSource() }
+    val playPressed by playInteraction.collectIsPressedAsState()
+    val playScale = animateFloatAsState(
+        if (playPressed) 0.9f else 1f,
+        if (playPressed) ExpressiveMotion.FloatPressSpring else ExpressiveMotion.FloatReleaseSpring,
+        label = "Mini player play press",
+    )
+    val playing = animateFloatAsState(if (state.isPlaying) 1f else 0f,
+        tween(220, easing = FastOutSlowInEasing), label = "Mini player playback")
 
     var dragX by remember(track.videoId, track.title) { mutableFloatStateOf(0f) }
     var dragY by remember(track.videoId, track.title) { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(Unit) {
-        dragX = 0f
-        dragY = 0f
-    }
 
     val shownXState = animateFloatAsState(dragX, MiniDragSettleSpec, label = "miniPlayerX")
     val shownYState = animateFloatAsState(dragY, MiniDragSettleSpec, label = "miniPlayerY")
@@ -383,7 +362,7 @@ fun MiniPlayer(
         .windowInsetsPadding(
             WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
         )
-        .padding(horizontal = 20.dp)
+        .padding(horizontal = 16.dp)
         .padding(bottom = bottomPadding)
         .widthIn(max = 440.dp)
         .fillMaxWidth()
@@ -408,7 +387,8 @@ fun MiniPlayer(
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.changedToUp()) {
+                            // A child click can consume the up event. Its pointer is still finished.
+                            if (!change.pressed) {
                                 if (lockedX != null) {
                                     change.consume()
                                 }
@@ -485,10 +465,13 @@ fun MiniPlayer(
                             dragX = 0f
                             dragY = 0f
                         }
-                    } catch (_: CancellationException) {
+                    } catch (cancelled: CancellationException) {
                         dragX = 0f
                         dragY = 0f
-                        onVerticalDragEnd?.invoke(0f)
+                        // The mini bar leaves composition while a tap is expanding the player.
+                        // Settling here without a vertical drag would reverse that animation.
+                        if (lockedX == false) onVerticalDragEnd?.invoke(0f)
+                        throw cancelled
                     }
                 }
             }
@@ -522,12 +505,9 @@ fun MiniPlayer(
         } else Modifier
 
         val fallbackPrimary = MaterialTheme.colorScheme.primary
-        val shadowPx = with(density) { 16.dp.toPx() }
-        val spotShadowColor = Color.Black.copy(alpha = 0.45f)
 
-        val fallbackBg = remember(isDark) {
-            (if (isDark) Color(0xFF14161D) else Color(0xFFFDFEFF)).copy(alpha = 0.92f)
-        }
+        val fullDark = com.neonsong.app.ui.theme.LocalFullDarkAmoled.current
+        val fallbackBg = if (fullDark) Color.Black else MaterialTheme.colorScheme.surfaceContainerHigh
         val fallbackBorder = remember(isDark) {
             BorderStroke(
                 0.9.dp,
@@ -545,76 +525,70 @@ fun MiniPlayer(
             color = if (isGlass) Color.Transparent else fallbackBg,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            border = if (isGlass) null else fallbackBorder,
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    shadowElevation = shadowPx
-                    shape = MiniPlayerShape
-                    clip = false
-                    val accent = com.neonsong.app.ui.common.ArtworkPaletteCache.activeSongPalette.value?.primary
-                        ?: fallbackPrimary
-                    ambientShadowColor = accent.copy(alpha = 0.24f)
-                    this.spotShadowColor = spotShadowColor
-                }
-                .then(
-                    if (isGlass) {
-                        // Use BottomNavigation (non-interactive glass) so MiniPlayer's own press scale & swipe gestures never conflict
-                        Modifier.liquidGlassChrome(
-                            shape = MiniPlayerShape,
-                            enabled = true,
-                            preset = LiquidGlassPreset.BottomNavigation,
-                            backdrop = backdrop,
-                            contentBrightness = luminance,
-                        )
-                    } else Modifier.neonGlassSurface(MiniPlayerShape),
-                )
-                .clickable(
-                    interactionSource = barInteraction,
-                    indication = null,
-                    onClick = {
-                        hapticManager.click()
-                        onExpand()
-                    },
-                ),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 28.dp, height = 3.dp)
-                            .clip(CircleShape)
-                            .background(
-                                (if (isGlass && !isDark) Color.Black else Color.White).copy(alpha = 0.22f),
-                            ),
+            border = if (isGlass || fullDark) null else fallbackBorder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        shadowElevation = if (fullDark) 0f else with(density) { 10.dp.toPx() }
+                        shape = MiniPlayerShape
+                        clip = false
+                        val accent = com.neonsong.app.ui.common.ArtworkPaletteCache.activeSongPalette.value?.primary
+                            ?: fallbackPrimary
+                        ambientShadowColor = accent.copy(alpha = 0.16f)
+                        this.spotShadowColor = Color.Black.copy(alpha = 0.30f)
+                    }
+                    .then(
+                        if (isGlass) {
+                            Modifier.liquidGlassChrome(
+                                shape = MiniPlayerShape,
+                                enabled = true,
+                                preset = LiquidGlassPreset.MiniPlayer,
+                                backdrop = backdrop,
+                                contentBrightness = luminance,
+                            )
+                        } else Modifier.neonGlassSurface(MiniPlayerShape),
                     )
-                }
-
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 11.dp, end = 10.dp, top = 4.dp, bottom = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                    .clickable(
+                        interactionSource = barInteraction,
+                        indication = null,
+                        onClick = {
+                            hapticManager.click()
+                            onExpand()
+                        },
+                    ),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().drawWithCache {
+                    val artColor = com.neonsong.app.ui.common.ArtworkPaletteCache.activeSongPalette.value?.primary
+                        ?: fallbackPrimary
+                    val tint = Brush.horizontalGradient(
+                        0f to artColor.copy(alpha = if (isDark) 0.32f else 0.18f),
+                        0.7f to artColor.copy(alpha = 0.02f),
+                        1f to fallbackPrimary.copy(alpha = 0.07f),
+                    )
+                    onDrawBehind {
+                        if (!fullDark) drawRect(tint, alpha = 0.62f + 0.38f * playing.value)
+                    }
+                }) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                     // Inner track content slides horizontally during Next/Previous swipe
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .graphicsLayer {
                                 val sx = shownXState.value
-                                translationX = sx
+                                translationX = sx.coerceIn(-horizontalThreshold, horizontalThreshold)
                                 alpha = (1f - (abs(sx) / (horizontalThreshold * 2.2f))).coerceIn(0.35f, 1f)
                             },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(48.dp)
                                 .then(sharedArtworkModifier)
                                 .onGloballyPositioned { coords ->
                                     val pos = coords.positionInRoot()
@@ -638,90 +612,83 @@ fun MiniPlayer(
                             Surface(
                                 shape = MiniArtShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                tonalElevation = 2.dp,
-                                shadowElevation = 6.dp,
-                                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
-                                modifier = Modifier.fillMaxSize(),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    scaleX = 0.94f + 0.06f * playing.value
+                                    scaleY = scaleX
+                                },
                             ) {
-                                PlayerArtwork(track, Modifier.fillMaxSize(), 12.dp)
+                                AnimatedContent(
+                                    targetState = track,
+                                    contentKey = { it.stableId },
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.92f)) togetherWith
+                                            fadeOut(tween(115))
+                                    },
+                                    label = "Mini cover",
+                                ) { item ->
+                                    PlayerArtwork(
+                                        track = item, modifier = Modifier.fillMaxSize(), corner = 13.dp,
+                                        decodeSizePx = with(density) { 52.dp.roundToPx() },
+                                        deferArtworkResolve = deferArtworkResolve,
+                                    )
+                                }
                             }
                         }
 
                         val miniTitleColor = MaterialTheme.colorScheme.onSurface
-                        val miniArtistColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f)
+                        val miniArtistColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
 
                         AnimatedContent(
                             targetState = track,
                             transitionSpec = {
-                                (fadeIn(tween(200)) + scaleIn(
-                                    initialScale = 0.96f,
-                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                )) togetherWith fadeOut(tween(140))
+                                (fadeIn(tween(170)) + slideInVertically(tween(210)) { it / 5 }) togetherWith
+                                    (fadeOut(tween(105)) + slideOutVertically(tween(140)) { -it / 6 })
                             },
                             contentKey = { "${it.videoId}_${it.title}_${it.artist}" },
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = 11.dp),
                             label = "miniPlayerTrackText",
                         ) { currentTrack ->
                             Column(verticalArrangement = Arrangement.Center) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        currentTrack.title,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontSize = 15.sp,
-                                            letterSpacing = (-0.2).sp,
-                                        ),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = miniTitleColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (state.isPlaying) {
-                                        PlayingWaveBars(
-                                            waveColor = MaterialTheme.colorScheme.primary,
-                                            containerColor = Color.Transparent,
-                                            isPlaying = true,
-                                            animated = false,
-                                            modifier = Modifier.size(16.dp, 12.dp),
-                                        )
-                                    }
+                                Text(
+                                    currentTrack.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 14.5.sp,
+                                        letterSpacing = (-0.2).sp,
+                                    ),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = miniTitleColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(1.dp))
+                                val qualityTag = if (isLossless) {
+                                    if (audioCodec?.uppercase() == "FLAC") "FLAC" else "Lossless"
+                                } else null
+                                val minimalSub = if (qualityTag != null) {
+                                    "${currentTrack.artist} • $qualityTag"
+                                } else {
+                                    currentTrack.artist
                                 }
-                                Spacer(Modifier.height(2.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
-                                        currentTrack.artist,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                        minimalSub,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                                         fontWeight = FontWeight.Normal,
                                         color = miniArtistColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    if (isLossless) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
-                                        ) {
-                                            Text(
-                                                text = if (audioCodec?.uppercase() == "FLAC") "FLAC" else "LOSSLESS",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 8.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    letterSpacing = 0.5.sp,
-                                                ),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                            )
-                                        }
+                                    if (state.isPlaying) {
+                                        MiniLevelBars(progressState, fallbackPrimary)
                                     }
                                 }
                             }
@@ -730,66 +697,88 @@ fun MiniPlayer(
 
                     val controlColor = MaterialTheme.colorScheme.onSurface
 
+                    val pausedFill = MaterialTheme.colorScheme.primaryContainer
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
-                            .neonTactileClick(pressedScale = 0.88f, onClick = onToggle),
+                            .size(48.dp)
+                            .clickable(
+                                interactionSource = playInteraction,
+                                indication = null,
+                                enabled = !state.isBuffering,
+                                onClick = {
+                                    hapticManager.toggle(!state.isPlaying)
+                                    onToggle()
+                                },
+                            )
+                            .graphicsLayer {
+                                scaleX = playScale.value
+                                scaleY = scaleX
+                            }
+                            .drawWithCache {
+                                onDrawBehind {
+                                    drawCircle(lerp(pausedFill, fallbackPrimary, playing.value), 21.dp.toPx())
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (state.isBuffering) {
                             ExpressiveInlineLoadingIndicator(
-                                size = 22.dp,
-                                color = controlColor,
-                                strokeWidth = 2.4.dp,
+                                size = 20.dp,
+                                color = if (state.isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                                strokeWidth = 2.2.dp,
                             )
                         } else {
                             AnimatedPlayPauseIcon(
                                 isPlaying = state.isPlaying,
-                                modifier = Modifier.size(26.dp),
-                                tint = controlColor,
+                                modifier = Modifier.size(23.dp),
+                                tint = if (state.isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         }
                     }
 
                     Box(
                         modifier = Modifier
-                            .padding(start = 2.dp)
-                            .size(42.dp)
-                            .then(
-                                if (state.queueSize > 1) {
-                                    Modifier.neonTactileClick(pressedScale = 0.88f, onClick = onNext)
-                                } else Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = state.queueSize > 1,
+                                onClick = {
+                                    hapticManager.click()
+                                    onNext()
+                                },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.SkipNext,
                             contentDescription = "Next",
-                            modifier = Modifier.size(26.dp),
-                            tint = if (state.queueSize > 1) {
-                                controlColor
-                            } else controlColor.copy(alpha = 0.30f),
+                            tint = if (state.queueSize > 1) controlColor.copy(alpha = 0.88f) else controlColor.copy(alpha = 0.28f),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
-                val progressProvider = remember(progressState) {
-                    {
-                        val s = progressState.value
-                        if (s.durationMs > 0L) (s.positionMs.toFloat() / s.durationMs).coerceIn(0f, 1f) else 0f
-                    }
-                }
-                val palette = com.neonsong.app.ui.common.ArtworkPaletteCache.activeSongPalette.value
-                val accentColor = palette?.primary ?: fallbackPrimary
-
-                MiniPlayerGlassProgress(
-                    progressProvider = progressProvider,
-                    accentColor = accentColor,
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 3.dp)
-                        .clip(CircleShape),
-                )
+                MiniPlayerProgress(progressState, track.durationMs ?: 0L)
             }
         }
     }
+}
+
+@Composable
+private fun MiniLevelBars(progressState: StateFlow<PlaybackProgressState>, color: Color) {
+    val progress = progressState.collectAsStateWithLifecycle()
+    val motion = android.animation.ValueAnimator.areAnimatorsEnabled()
+    Spacer(Modifier.size(15.dp, 12.dp).drawWithCache {
+        val width = 2.dp.toPx()
+        onDrawBehind {
+            // Driven by player samples, so a paused or stalled track can't run an animation loop.
+            val phase = if (motion) (progress.value.positionMs % 1_200L) * 0.005236f else 0f
+            repeat(4) { index ->
+                val x = size.width * (index + 0.5f) / 4f
+                val half = size.height * (0.28f + 0.13f * kotlin.math.sin(phase + index * 1.75f))
+                drawLine(color, androidx.compose.ui.geometry.Offset(x, center.y - half),
+                    androidx.compose.ui.geometry.Offset(x, center.y + half), width,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+        }
+    })
 }

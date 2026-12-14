@@ -59,7 +59,7 @@ class NativeProcessingAudioSink(
     @Volatile private var exclusiveWanted = false
     @Volatile private var usbExclusive = false
     @Volatile private var autoMixEnabled = false
-    @Volatile private var autoMixRequested = false
+    @Volatile internal var mixWaveform: MixWaveform? = null
     @Volatile private var autoMixActive = !standbyAutoMixRole
     @Volatile private var lastAutoMixSampleRateHz = 0
     @Volatile private var exclusiveStartFailed = false
@@ -97,6 +97,7 @@ class NativeProcessingAudioSink(
     private var lastGainBuffer: ByteBuffer? = null
     private var pendingPresentationTimeUs = 0L
     private var pendingAccessUnitCount = 0
+    private var standbyReadPosition = 0
     private var pendingOutputFrameCount = 0
     private var nextOutputPresentationTimeUs = 0L
 
@@ -113,11 +114,10 @@ class NativeProcessingAudioSink(
 
     /** Avoids a JNI availability query on every renderer callback. */
     fun setAutoMixEnabled(enabled: Boolean) {
-        autoMixRequested = enabled
         val activeEngine = autoMixEngine?.takeIf { it.isAvailable }
         autoMixEnabled = enabled && activeEngine != null
         val mixRateHz = currentMixOutputSampleRateHz() ?: 0
-        if (autoMixEnabled && autoMixActive && mixRateHz > 0 &&
+        if (autoMixEnabled && autoMixActive && outputChannelCount == 2 && mixRateHz in 8_000..48_000 &&
             mixRateHz != lastAutoMixSampleRateHz && activeEngine?.state == AutoMixState.IDLE
         ) {
             runCatching { activeEngine.configure(mixRateHz) }
@@ -129,6 +129,11 @@ class NativeProcessingAudioSink(
     fun currentMixOutputSampleRateHz(): Int? =
         processedFormat?.sampleRate?.takeIf { it > 0 }
             ?: configuredFormat?.sampleRate?.takeIf { it > 0 }
+
+    /** True only when this sink is actively routing stereo Float32 DSP for native AutoMix. */
+    fun isAutoMixPathReady(): Boolean =
+        processingActive && autoMixEnabled && outputChannelCount == 2 &&
+            currentOutputSampleRateHz() in 8_000..48_000 && !usbExclusive && !bitPerfectAtConfigure
 
     override fun setListener(listener: AudioSink.Listener) {
         enhancedDelegate.setListener(listener)
@@ -333,7 +338,7 @@ class NativeProcessingAudioSink(
         outputChannelCount = outputFormat.channelCount
         val mixEngine = autoMixEngine
         if (autoMixEnabled && autoMixActive && mixEngine?.isAvailable == true &&
-            outputFormat.sampleRate > 0 && outputFormat.sampleRate != lastAutoMixSampleRateHz &&
+            outputChannelCount == 2 && outputFormat.sampleRate in 8_000..48_000 && outputFormat.sampleRate != lastAutoMixSampleRateHz &&
             mixEngine.state == AutoMixState.IDLE
         ) {
             runCatching { mixEngine.configure(outputFormat.sampleRate) }
@@ -479,6 +484,9 @@ class NativeProcessingAudioSink(
         encodedAccessUnitCount: Int,
     ): Boolean {
         maybeAdoptExclusiveUsb()
+        if (pendingOutput == null && !bitPerfectRequested) {
+            mixWaveform?.capture(buffer, configuredFormat?.pcmEncoding ?: C.ENCODING_INVALID)
+        }
         if (directEqBuffer !== buffer && isDirectEqRoute()) {
             directEq.process(buffer)
             directEqBuffer = buffer
@@ -686,13 +694,14 @@ class NativeProcessingAudioSink(
             pendingInputLimit = buffer.limit()
             val output = processor.getOutput()
             pendingOutput = output
+            standbyReadPosition = output.position()
             pendingPresentationTimeUs = presentationTimeUs
             pendingAccessUnitCount = encodedAccessUnitCount
             pendingOutputFrameCount = output.remaining() /
                 (Float.SIZE_BYTES * outputChannelCount)
 
             // Deck A (Master): mixes in Deck B if autoMixActive is true
-            if (autoMixEnabled && autoMixActive && outputChannelCount == 2 && output.isDirect) {
+            if (autoMixActive && isAutoMixPathReady() && output.isDirect) {
                 val frames = output.remaining() / (Float.SIZE_BYTES * outputChannelCount)
                 if (frames > 0) {
                     autoMixEngine?.process(output, frames)
@@ -701,37 +710,26 @@ class NativeProcessingAudioSink(
         }
 
         val output = pendingOutput ?: return true
-        if (output.hasRemaining()) {
-            val posBefore = output.position()
-            // Always clock through activeDelegate so Deck B's AudioTrack enforces
-            // 1.0x hardware real-time pacing (Deck B volume is 0f during native AutoMix).
-            val consumedByDelegate = activeDelegate.handleBuffer(
-                output,
-                pendingPresentationTimeUs,
-                pendingAccessUnitCount,
-            )
-            val posAfter = output.position()
-
-            // If Deck B is in standby feeder role, pipe the exact bytes just accepted
-            // by activeDelegate into AutoMixEngine so there is never duplicate or runaway writes.
-            if (suppressStandbyAutoMixOutput() && posAfter > posBefore) {
-                val acceptedSlice = output.duplicate().order(output.order())
-                acceptedSlice.position(posBefore)
-                acceptedSlice.limit(posAfter)
-                val bytesPerFrame = Float.SIZE_BYTES * outputChannelCount
-                val expectedFrames = (posAfter - posBefore) / bytesPerFrame
-                val writtenFrames = routeStandbyDeckBPcm(acceptedSlice)
-                if (writtenFrames < expectedFrames) {
-                    // AutoMix ring buffer backpressured before delegate's AudioTrack:
-                    // rewind output to the exact boundary accepted by AutoMixEngine so
-                    // remaining frames are retried cleanly without frame loss.
-                    output.position(posBefore + writtenFrames * bytesPerFrame)
-                    return false
-                }
+        val consumedByDelegate = !output.hasRemaining() || activeDelegate.handleBuffer(
+            output,
+            pendingPresentationTimeUs,
+            pendingAccessUnitCount,
+        )
+        if (feedsStandbyMixer()) {
+            // AudioTrack and the mixer accept data independently. Keep the AudioTrack
+            // position monotonic and retry only the mixer's unread, clocked frames.
+            if (standbyReadPosition < output.position()) {
+                val accepted = output.duplicate().order(output.order())
+                accepted.position(standbyReadPosition)
+                accepted.limit(output.position())
+                routeStandbyDeckBPcm(accepted)
+                standbyReadPosition = accepted.position()
+                if (consumedByDelegate && accepted.hasRemaining()) return false
             }
-
-            if (!consumedByDelegate || output.hasRemaining()) return false
+        } else {
+            standbyReadPosition = output.position()
         }
+        if (!consumedByDelegate || output.hasRemaining()) return false
 
         val outRate = processor.nativeOutputSampleRate.coerceAtLeast(1)
         nextOutputPresentationTimeUs = pendingPresentationTimeUs +
@@ -816,15 +814,14 @@ class NativeProcessingAudioSink(
         return validFrames
     }
 
-    private fun suppressStandbyAutoMixOutput(): Boolean =
-        !autoMixActive && (
-            (autoMixEnabled && (standbyAutoMixRole || outputChannelCount in 1..2)) ||
-                (autoMixRequested && standbyAutoMixRole)
-            )
+    private fun feedsStandbyMixer(): Boolean =
+        !autoMixActive && autoMixEnabled && outputChannelCount in 1..2 &&
+            currentOutputSampleRateHz() in 8_000..48_000 && autoMixEngine?.isAvailable == true
 
     override fun playToEndOfStream() {
         if (usbExclusive) {
-            if (exclusiveConvertSourceHz > 0) drainExclusiveConverterTail()
+            if (exclusiveEnded) return
+            if (exclusiveConvertSourceHz > 0 && !drainExclusiveConverterTail()) return
             exclusiveEnded = true
             return
         }
@@ -840,18 +837,12 @@ class NativeProcessingAudioSink(
             }
             val tail = endOfStreamOutput
             if (tail?.hasRemaining() == true) {
-                if (!suppressStandbyAutoMixOutput()) {
+                if (!feedsStandbyMixer()) {
                     activeDelegate.handleBuffer(tail, nextOutputPresentationTimeUs, 1)
                     if (tail.hasRemaining()) return
                 } else {
-                    val written = routeStandbyDeckBPcm(tail)
-                    if (tail.hasRemaining()) {
-                        if (written <= 0) {
-                            tail.position(tail.limit())
-                        } else {
-                            return
-                        }
-                    }
+                    routeStandbyDeckBPcm(tail)
+                    if (tail.hasRemaining()) return
                 }
             }
             activeDelegate.playToEndOfStream()
@@ -866,19 +857,20 @@ class NativeProcessingAudioSink(
 
     override fun isEnded(): Boolean =
         if (usbExclusive) {
-            exclusiveEnded
+            exclusiveEnded && exclusiveUsb?.hasQueuedWrites() != true
         } else {
             activeDelegate.isEnded() &&
-                pendingOutput?.hasRemaining() != true &&
+                pendingOutput == null &&
                 endOfStreamOutput?.hasRemaining() != true
         }
 
     override fun hasPendingData(): Boolean =
         if (usbExclusive) {
-            !exclusiveEnded && (exclusiveUsb?.hasPendingData() == true ||
-                pendingUsbFloat?.hasRemaining() == true)
+            if (exclusiveEnded) exclusiveUsb?.hasQueuedWrites() == true
+            else exclusiveUsb?.hasPendingData() == true || pendingUsbFloat?.hasRemaining() == true ||
+                endOfStreamOutput?.hasRemaining() == true
         } else {
-            pendingOutput?.hasRemaining() == true ||
+            pendingOutput != null ||
                 endOfStreamOutput?.hasRemaining() == true ||
                 activeDelegate.hasPendingData()
         }
@@ -1219,6 +1211,7 @@ class NativeProcessingAudioSink(
                 if (!setupExclusiveConverter(source, target)) return false
             }
             processor.queueInput(buffer.duplicate())
+            pendingUsbPtsUs = presentationTimeUs
             exclusiveBufferQueued = true
         }
 
@@ -1247,25 +1240,20 @@ class NativeProcessingAudioSink(
         return session.write(output, presentationTimeUs, isFloatBuffer = true)
     }
 
-    /** Best-effort soxr tail at end-of-stream: dropping it would audibly cut
-     *  reverb tails on every fallback track. Never blocks — leftovers drop
-     *  like the raw path already does today. */
-    private fun drainExclusiveConverterTail() {
-        val session = exclusiveUsb ?: return
-        pendingUsbFloat?.let { pending ->
-            if (pending.hasRemaining()) runCatching { session.write(pending, pendingUsbPtsUs, isFloatBuffer = true) }
-            pendingUsbFloat = null
-        }
-        if (exclusiveConvertSourceHz <= 0) return
-        runCatching {
+    private fun drainExclusiveConverterTail(): Boolean {
+        val session = exclusiveUsb ?: return true
+        if (!endOfStreamQueued) {
             processor.queueEndOfStream()
-            var guard = 0
-            while (guard++ < 16) {
-                val out = processor.getOutput()
-                if (out === AudioProcessor.EMPTY_BUFFER || !out.hasRemaining()) break
-                if (!session.write(out, pendingUsbPtsUs, isFloatBuffer = true)) break
+            endOfStreamOutput = processor.getOutput()
+            endOfStreamQueued = true
+            val tail = endOfStreamOutput
+            val gain = session.softwareGain()
+            if (tail != null && gain >= 0f && gain < 1f) {
+                scalePcmInPlace(tail, tail.position(), tail.limit(), C.ENCODING_PCM_FLOAT, gain)
             }
         }
+        val tail = endOfStreamOutput ?: return true
+        return !tail.hasRemaining() || writeConvertedToUsb(tail, pendingUsbPtsUs) || !session.isStreamAlive()
     }
 
     private fun configureUsbOutput(format: Format, media3Encoding: Int, channels: IntArray?) {
@@ -1342,6 +1330,9 @@ class NativeProcessingAudioSink(
         fallbackDelegate.setOffloadDelayPadding(delayInFrames, paddingInFrames)
     }
 
+    override fun getAudioTrackBufferSizeUs(): Long =
+        if (usbExclusive) C.TIME_UNSET else activeDelegate.audioTrackBufferSizeUs
+
     override fun setVolume(volume: Float) {
         // Recorded: Media3's audio-focus manager scales this on transient
         // duck, bypassing ExoPlayer.getVolume. Bit-perfect verification must
@@ -1397,7 +1388,13 @@ class NativeProcessingAudioSink(
         clearPending()
         clearEndOfStream()
         exclusiveEnded = false
-        if (!autoMixActive && (standbyAutoMixRole || autoMixEnabled)) {
+        val mixState = autoMixEngine?.state
+        if (!autoMixActive && (standbyAutoMixRole || autoMixEnabled) &&
+            mixState != AutoMixState.FADING_AUTO &&
+            mixState != AutoMixState.FADING_FAST &&
+            mixState != AutoMixState.POST_RESTORE &&
+            mixState != AutoMixState.SOURCE_STARVED
+        ) {
             runCatching { autoMixEngine?.reset() }
         }
         if (usbExclusive) {
@@ -1429,7 +1426,13 @@ class NativeProcessingAudioSink(
     override fun reset() {
         directEq.reset()
         directEqBuffer = null
-        if (!autoMixActive && (standbyAutoMixRole || autoMixEnabled)) {
+        val mixState = autoMixEngine?.state
+        if (!autoMixActive && (standbyAutoMixRole || autoMixEnabled) &&
+            mixState != AutoMixState.FADING_AUTO &&
+            mixState != AutoMixState.FADING_FAST &&
+            mixState != AutoMixState.POST_RESTORE &&
+            mixState != AutoMixState.SOURCE_STARVED
+        ) {
             runCatching { autoMixEngine?.reset() }
         }
         standbyScratchDirectBuffer = null

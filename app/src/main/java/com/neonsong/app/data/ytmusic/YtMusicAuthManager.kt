@@ -129,6 +129,9 @@ class YtMusicAuthManager @Inject constructor(
      * Returns true if fresh cookies were found and saved.
      */
     suspend fun refreshCookiesFromCookieManager(): Boolean {
+        // Background refresh must never create a login or revive a signed-out session.
+        val current = connection.value
+        if (!current.isConnected) return false
         return try {
             val cm = android.webkit.CookieManager.getInstance()
             val musicCookies = cm.getCookie("https://music.youtube.com").orEmpty()
@@ -144,8 +147,7 @@ class YtMusicAuthManager @Inject constructor(
             val hasLogin = cookies.containsKey("LOGIN_INFO")
             if (!hasSapisid || !hasLogin) return false
 
-            val current = connection.value
-            if (current.isConnected && current.cookies == cookies) return false
+            if (current != connection.value || current.cookies == cookies) return false
 
             val updatedName = current.accountName.ifBlank { "Google account" }
             // Update in-memory connection synchronously so immediate HTTP retries
@@ -173,6 +175,12 @@ class YtMusicAuthManager @Inject constructor(
         }
     }
 
+
+    internal fun loginCandidate(raw: String?): YtConnection? {
+        if (raw.isNullOrBlank() || '\r' in raw || '\n' in raw) return null
+        val candidate = YtConnection(cookies = parseCookieHeader(raw))
+        return candidate.takeIf { sapisid(it) != null && !it.cookies["LOGIN_INFO"].isNullOrBlank() }
+    }
 
     private fun parseCookieHeader(raw: String): Map<String, String> =
         raw.split(';')

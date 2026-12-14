@@ -1,11 +1,21 @@
 package com.neonsong.app.data.lyrics
 
+import com.neonsong.app.di.SingleFlight
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import com.neonsong.app.data.local.LyricsProvider
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -53,9 +63,110 @@ data class LyricLine(
     val syllables: List<LyricSyllable> = emptyList(),
     val transliteration: String? = null,
     val transliterationSyllables: List<LyricSyllable> = emptyList(),
+    val translation: String? = null,
+    /** Duet alignment slot: 0 = primary vocalist (left), 1 = secondary vocalist (right). */
+    val vocalist: Int = 0,
 ) {
     val hasSyllables: Boolean get() = syllables.isNotEmpty()
     val isRtl: Boolean get() = isRtlText(text) || syllables.any { isRtlText(it.text) }
+}
+
+internal object DuetVocalistHelper {
+    private val V_AGENT_REGEX = Regex("""^v(\d+)$""", RegexOption.IGNORE_CASE)
+    private val GROUP_TOKENS = setOf("v1000", "both", "all", "chorus", "group", "everyone", "duet")
+    private val LRC_EXPLICIT_VOICE_REGEX = Regex(
+        """^(?:\[\s*(?:v|voice)\s*([1-9])\s*:?\s*\]|(?:v|voice)\s*([1-9])\s*:\s*|<\s*v\s*([^>]+)\s*>\s*)(.+?)(?:</v>)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val LRC_SPEAKER_COLON_REGEX = Regex(
+        """^(?:\[([^\[\]:]{1,24})\]|([A-Za-z][A-Za-z0-9 .&'\-]{0,23}))\s*:\s+(.+)$""",
+    )
+    private val IGNORED_SECTION_LABELS = setOf(
+        "intro", "verse", "verse 1", "verse 2", "verse 3", "chorus", "pre-chorus", "pre chorus",
+        "post-chorus", "post chorus", "bridge", "outro", "hook", "refrain", "solo", "instrumental",
+        "interlude", "break", "spoken", "note", "part", "part 1", "part 2",
+    )
+
+    fun resolveAgentSlot(
+        rawAgent: String?,
+        agentTypes: Map<String, String> = emptyMap(),
+        primaryPersonAgents: MutableList<String>,
+    ): Int {
+        val id = rawAgent?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
+        val lower = id.lowercase()
+        val type = agentTypes[id]?.lowercase()?.trim()
+            ?: agentTypes[lower]?.lowercase()?.trim()
+        if (type == "group" || type == "other" || lower in GROUP_TOKENS) {
+            return 0
+        }
+        val vMatch = V_AGENT_REGEX.matchEntire(lower)
+        if (vMatch != null && type.isNullOrEmpty() && primaryPersonAgents.isEmpty()) {
+            val num = vMatch.groupValues[1].toIntOrNull() ?: 1
+            return if (num <= 1) 0 else 1
+        }
+        if (primaryPersonAgents.isEmpty()) {
+            primaryPersonAgents += id
+            return 0
+        }
+        return if (primaryPersonAgents.first().equals(id, ignoreCase = true)) 0 else 1
+    }
+
+    data class ExplicitVoiceExtraction(
+        val vocalist: Int?,
+        val speakerName: String?,
+        val strippedText: String,
+    )
+
+    fun extractExplicitVoiceTag(rawBody: String): ExplicitVoiceExtraction {
+        val trimmed = rawBody.trimStart()
+        val match = LRC_EXPLICIT_VOICE_REGEX.matchEntire(trimmed) ?: return ExplicitVoiceExtraction(null, null, rawBody)
+        val numToken = match.groupValues[1].ifEmpty { match.groupValues[2] }
+        val xmlVoiceToken = match.groupValues[3].trim()
+        val body = match.groupValues[4].trimStart()
+        return when {
+            numToken.isNotEmpty() -> {
+                val n = numToken.toIntOrNull() ?: 1
+                ExplicitVoiceExtraction(if (n <= 1) 0 else 1, null, body)
+            }
+            xmlVoiceToken.isNotEmpty() -> {
+                val vMatch = V_AGENT_REGEX.matchEntire(xmlVoiceToken)
+                val slot = when {
+                    xmlVoiceToken.lowercase() in GROUP_TOKENS -> 0
+                    vMatch != null -> if ((vMatch.groupValues[1].toIntOrNull() ?: 1) <= 1) 0 else 1
+                    xmlVoiceToken == "1" || xmlVoiceToken.equals("lead", ignoreCase = true) -> 0
+                    xmlVoiceToken == "2" -> 1
+                    else -> null
+                }
+                val speaker = if (slot == null) xmlVoiceToken else null
+                ExplicitVoiceExtraction(slot, speaker, body)
+            }
+            else -> ExplicitVoiceExtraction(null, null, rawBody)
+        }
+    }
+
+    fun extractCandidateSpeakerLabel(cleanText: String): Pair<String, String>? {
+        val trimmed = cleanText.trim()
+        val match = LRC_SPEAKER_COLON_REGEX.matchEntire(trimmed) ?: return null
+        val label = match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
+        val body = match.groupValues[3].trim()
+        if (label.isEmpty() || body.isEmpty()) return null
+        if (label.lowercase() in IGNORED_SECTION_LABELS) return null
+        if (label.split(' ').count { it.isNotBlank() } > 3) return null
+        return label to body
+    }
+
+    fun resolveNamedSpeakerSlot(
+        speaker: String?,
+        seenSpeakers: MutableList<String>,
+    ): Int {
+        val label = speaker?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
+        if (label.lowercase() in GROUP_TOKENS) return 0
+        if (seenSpeakers.isEmpty()) {
+            seenSpeakers += label
+            return 0
+        }
+        return if (seenSpeakers.first().equals(label, ignoreCase = true)) 0 else 1
+    }
 }
 
 sealed interface LyricsResult {
@@ -88,8 +199,39 @@ class LyricsRepository @Inject constructor(
     private val downloadedTrackDao: dagger.Lazy<com.neonsong.app.data.local.db.DownloadedTrackDao>,
 ) {
     private val cache = ConcurrentHashMap<String, LyricsResult>()
+    private val lookups = SharedLyricsLookups()
+    private val misses = CatalogueMisses()
+    private val recentAttempts = CatalogueMisses()
+    private var providerHealth = LyricsProviderHealthTracker()
     private val isrcCache = object : LinkedHashMap<String, String>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<String, String>): Boolean = size > 128
+    }
+
+    internal constructor(
+        betterLyricsApi: BetterLyricsApi,
+        kugouApi: KugouLyricsApi,
+        lrclibApi: LrclibLyricsApi,
+        appleMusicApi: AppleMusicLyricsApi,
+        neonSongLyricsApi: NeonSongLyricsApi,
+        biniApi: BiniLyricsApi,
+        simpMusicApi: SimpMusicLyricsApi,
+        musixmatchApi: MusixmatchLyricsApi,
+        settingsPreferences: com.neonsong.app.data.local.SettingsPreferences,
+        downloadedTrackDao: dagger.Lazy<com.neonsong.app.data.local.db.DownloadedTrackDao>,
+        providerHealth: LyricsProviderHealthTracker,
+    ) : this(
+        betterLyricsApi,
+        kugouApi,
+        lrclibApi,
+        appleMusicApi,
+        neonSongLyricsApi,
+        biniApi,
+        simpMusicApi,
+        musixmatchApi,
+        settingsPreferences,
+        downloadedTrackDao,
+    ) {
+        this.providerHealth = providerHealth
     }
 
     private fun rememberIsrc(videoId: String?, isrc: String?) {
@@ -108,14 +250,15 @@ class LyricsRepository @Inject constructor(
         isrc: String? = null,
         onPartialResult: suspend (LyricsResult.Success) -> Unit = {},
     ): LyricsResult = withContext(Dispatchers.Default) {
-        // User-chosen provider order: tried first, automatic fallback to the
-        // rest when it returns nothing. Part of the cache key so switching
-        // providers never serves the previous provider's result.
-        val preferred = runCatching {
+        val preferred = try {
             settingsPreferences.settings.first().lyricsProvider
-        }.getOrDefault(com.neonsong.app.data.local.LyricsProvider.AUTO)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LyricsProvider.LOCAL
+        }
         val effectiveVideoId = videoId?.trim()?.takeIf { it.isNotBlank() }
-        val cacheKey = "${effectiveVideoId ?: ""}|${artist.trim().lowercase()}|${title.trim().lowercase()}|${album?.trim()?.lowercase()}|$durationSeconds|$wordByWord|${preferred.id}"
+        val cacheKey = "${effectiveVideoId ?: ""}|${artist.trim().lowercase()}|${title.trim().lowercase()}|${album?.trim()?.lowercase()}|$durationSeconds|$wordByWord|${preferred.id}|${isrc.orEmpty()}"
         // Bounded: a long session must not grow this map without limit.
         // Eviction is coarse (oldest-first is untracked); a miss re-fetches
         // in milliseconds, so dropping hot entries only costs one fetch.
@@ -123,11 +266,83 @@ class LyricsRepository @Inject constructor(
             runCatching { cache.keys.take(64).forEach { cache.remove(it) } }
         }
         if (!forceRefresh) {
-            cache[cacheKey]?.takeIf {
-                !wordByWord || (it is LyricsResult.Success && (it.isWordSynced || it.isInstrumental))
-            }?.let { return@withContext it }
+            cache[cacheKey]?.let { return@withContext it }
+            if (recentAttempts.contains(cacheKey)) {
+                return@withContext LyricsResult.Error("Lyrics lookup was inconclusive. Try again.")
+            }
         }
 
+        lookups.run(cacheKey, onPartialResult) { partial ->
+            val result = resolveLyrics(title, artist, album, durationSeconds, wordByWord, effectiveVideoId,
+                isrc, preferred, forceRefresh, partial)
+            if (result is LyricsResult.Success) cache[cacheKey] = result
+            else if (forceRefresh) cache.remove(cacheKey)
+            // Briefly suppress repeated multi-provider misses. Explicit refresh always bypasses this.
+            if (wordByWord && preferred == LyricsProvider.AUTO) {
+                recentAttempts.record(cacheKey, if (result is LyricsResult.Error) LyricsResult.Empty else result)
+            }
+            result
+        }
+    }
+
+    /**
+     * Zero-network lookup checking only in-memory cache and offline downloads
+     * so AutoMix vocal protection never triggers background provider requests.
+     */
+    suspend fun peekCachedOrOfflineSyncedLyrics(
+        title: String,
+        artist: String,
+        videoId: String? = null,
+    ): LyricsResult.Success? = withContext(Dispatchers.IO) {
+        val cleanVideoId = videoId?.trim()?.takeIf { it.isNotBlank() }
+        val normArtist = artist.trim().lowercase()
+        val normTitle = title.trim().lowercase()
+        val cacheHit = cache.entries.firstOrNull { (k, v) ->
+            v is LyricsResult.Success && v.isSynced && (
+                (cleanVideoId != null && k.startsWith("$cleanVideoId|")) ||
+                    k.contains("|$normArtist|$normTitle|")
+                )
+        }?.value as? LyricsResult.Success
+        if (cacheHit != null) return@withContext cacheHit
+
+        val localTrack = runCatching {
+            val dao = downloadedTrackDao.get()
+            val track = dao.findByTitleAndArtist(title, artist)
+                ?: dao.findByTrackKey("${normArtist}_${normTitle}")
+                ?: run {
+                    val ct = LrclibLyricsApi.cleanTrackTitle(title)
+                    val ca = LrclibLyricsApi.cleanArtistName(artist)
+                    if (ct != title || ca != artist) dao.findByTitleAndArtist(ct, ca) else null
+                }
+            track?.let { t ->
+                if (t.syncedLyrics.isNullOrBlank() && !t.lrcFilePath.isNullOrBlank()) {
+                    val lrcFile = java.io.File(t.lrcFilePath)
+                    if (lrcFile.exists() && lrcFile.length() > 0) {
+                        val diskSynced = runCatching { lrcFile.readText() }.getOrNull()
+                        if (!diskSynced.isNullOrBlank()) return@let t.copy(syncedLyrics = diskSynced)
+                    }
+                }
+                t
+            }
+        }.getOrNull()
+        val syncedRaw = localTrack?.syncedLyrics?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val lines = parseLrc(syncedRaw)
+        if (lines.isEmpty()) return@withContext null
+        LyricsResult.Success(
+            lines = lines,
+            isSynced = true,
+            isWordSynced = lines.any { it.hasSyllables },
+            plainLyrics = localTrack.plainLyrics,
+            isInstrumental = false,
+            source = "Downloaded Lyrics (LRC)",
+        )
+    }
+
+    private suspend fun resolveLyrics(
+        title: String, artist: String, album: String?, durationSeconds: Int?, wordByWord: Boolean,
+        effectiveVideoId: String?, isrc: String?, preferred: LyricsProvider,
+        forceRefresh: Boolean, onPartialResult: suspend (LyricsResult.Success) -> Unit,
+    ): LyricsResult = withContext(Dispatchers.Default) {
         var localLyrics: LyricsResult.Success? = null
         run {
             // 0. LOCAL OFFLINE: Check if this track is downloaded with embedded or saved lyrics.
@@ -171,10 +386,7 @@ class LyricsRepository @Inject constructor(
                             isInstrumental = false,
                             source = "Downloaded Lyrics (LRC)",
                         )
-                        if (!wordByWord) {
-                            cache[cacheKey] = result
-                            return@withContext result
-                        }
+                        if (!wordByWord || result.isWordSynced) return@withContext result
                         localLyrics = result
                         onPartialResult(result)
                         return@run
@@ -190,220 +402,73 @@ class LyricsRepository @Inject constructor(
                         isInstrumental = false,
                         source = "Downloaded Lyrics (Plain)",
                     )
-                    if (!wordByWord) {
-                        cache[cacheKey] = result
-                        return@withContext result
-                    }
+                    if (!wordByWord || result.isWordSynced) return@withContext result
                     localLyrics = result
                     onPartialResult(result)
                 }
             }
         }
 
-        // Resolve the recording once so every name-based provider can
-        // match the same cut. Bounded: a slow lookup must not hold the
-        // panel empty, and a miss only falls back to fuzzy matching.
-        val knownIsrc = isrc?.takeIf { it.isNotBlank() }
+        if (preferred == LyricsProvider.LOCAL) return@withContext localLyrics ?: LyricsResult.Empty
+
+        // Opt-in providers are exclusive. Auto stops as soon as a usable result arrives.
+        val sources = when {
+            preferred.isWordProvider -> listOf(preferred)
+            preferred == LyricsProvider.AUTO && wordByWord ->
+                listOf(LyricsProvider.NEONSONG, LyricsProvider.APPLE_MUSIC, LyricsProvider.SIMP_MUSIC)
+            else -> emptyList()
+        }
+        val recordingIsrc = isrc?.takeIf { it.isNotBlank() }
             ?: effectiveVideoId?.let { synchronized(isrcCache) { isrcCache[it] } }
-        var recordingIsrc: String? = knownIsrc
-        var biniHit: BiniHit? = null
-        if (recordingIsrc.isNullOrBlank() && wordByWord) {
-            biniHit = withTimeoutOrNull(IDENTIFY_TIMEOUT_MS) {
-                runCatching {
-                    biniApi.identify(
-                        forSearchTitle(title),
-                        forSearchArtist(artist),
-                        durationSeconds,
-                        album,
-                        null,
-                    )
-                }.getOrNull()
+        val found = withTimeoutOrNull(WORD_LOOKUP_TIMEOUT_MS) {
+            for (source in sources) {
+                val hit = fetchPreferredWord(source, title, artist, album, durationSeconds,
+                    effectiveVideoId, recordingIsrc) ?: continue
+                return@withTimeoutOrNull hit
             }
-            biniHit?.isrc?.takeIf { !it.isNullOrBlank() }?.let {
-                recordingIsrc = it
-                rememberIsrc(effectiveVideoId, it)
-            }
+            null
         }
+        if (found != null) return@withContext found
+        if (preferred.isWordProvider) return@withContext localLyrics ?: LyricsResult.Empty
+        localLyrics?.takeIf { it.isSynced }?.let { return@withContext it }
 
-        // LRCLIB chosen explicitly: try it before the word providers so
-        // the preference is honored. Word-sync found later still wins;
-        // its line-sync result outranks every other fallback below.
-        var lrclibAttempted = false
-        var preferredFallback: LyricsResult.Success? = null
-        if (preferred == com.neonsong.app.data.local.LyricsProvider.LRCLIB) {
-            lrclibAttempted = true
-            val first = fetchFromLrclib(title, artist, album, durationSeconds)
-            if (first != null) {
-                if (first.isWordSynced || first.isInstrumental) {
-                    cache[cacheKey] = first
-                    return@withContext first
+        var catalogueAnswered = false
+        val catalogueKey = "${artist.trim().lowercase()}|${title.trim().lowercase()}|${album.orEmpty().trim().lowercase()}|$durationSeconds"
+        suspend fun catalogue(): LyricsResult.Success? {
+            if (!forceRefresh && misses.contains(catalogueKey)) {
+                catalogueAnswered = true
+                return null
+            }
+            if (!providerHealth.isAvailable(LyricsProviderId.LRCLIB)) {
+                return null
+            }
+            return try {
+                runWithProviderHealth(LyricsProviderId.LRCLIB, LRCLIB_TIMEOUT_MS) {
+                    val hit = fetchFromLrclib(title, artist, album, durationSeconds)
+                    catalogueAnswered = title.isNotBlank() && artist.isNotBlank()
+                    if (catalogueAnswered) misses.record(catalogueKey, hit ?: LyricsResult.Empty)
+                    hit
                 }
-                preferredFallback = first
-                onPartialResult(first)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
         }
-
-        if (wordByWord) {
-            // Preferred provider goes first with a bounded head start. Only
-            // word-sync (or instrumental) short-circuits; its line-sync
-            // result is stashed as the top fallback so a word-synced hit
-            // from anywhere else still wins.
-            if (preferred.isWordProvider) {
-                val single = withTimeoutOrNull(PREFERRED_HEAD_START_MS) {
-                    fetchPreferredWord(
-                        preferred = preferred,
-                        title = title,
-                        artist = artist,
-                        album = album,
-                        durationSeconds = durationSeconds,
-                        videoId = effectiveVideoId,
-                        isrc = recordingIsrc,
-                        biniHit = biniHit,
-                    )
-                }
-                if (single != null) {
-                    if (single.isWordSynced || single.isInstrumental) {
-                        cache[cacheKey] = single
-                        return@withContext single
-                    }
-                    preferredFallback = single
-                    onPartialResult(single)
-                }
-            }
-            // Bounded end-to-end: one slow-drip provider must never hold the
-            // panel hostage. Whatever validated fallback exists at the
-            // deadline still flows through the normal fallback chain below.
-            var lineFallback: LyricsResult.Success? = null
-            val wordResult = withTimeoutOrNull(RACE_TOTAL_MS) {
-                coroutineScope {
-                    val requests = mutableListOf(
-                    async<LyricsResult.Success?> {
-                        fetchWordFromNeonSong(title, artist, album, durationSeconds, recordingIsrc, effectiveVideoId)
-                    },
-                    async<LyricsResult.Success?> {
-                        fetchWordFromAppleMusic(title, artist, album, durationSeconds)
-                    },
-                    async<LyricsResult.Success?> {
-                        fetchWordFromBini(title, artist, album, durationSeconds, recordingIsrc, biniHit, effectiveVideoId)
-                    },
-                    async<LyricsResult.Success?> {
-                        fetchWordFromBetterLyrics(title, artist, album, durationSeconds)
-                    },
-                    async<LyricsResult.Success?> {
-                        fetchWordFromKugou(title, artist, durationSeconds)
-                    },
-                    async<LyricsResult.Success?> {
-                        fetchWordFromSimpMusic(effectiveVideoId, durationSeconds)
-                    },
-                )
-                try {
-                    while (requests.isNotEmpty()) {
-                        val (request, result) = select {
-                            requests.forEach { request ->
-                                request.onAwait { request to it }
-                            }
-                        }
-                        requests.remove(request)
-                        if (result?.isWordSynced == true) {
-                            // Fastest word-sync wins — but only if its
-                            // timeline plausibly fits this recording. A
-                            // wrong-cut hit keeps racing as a line fallback
-                            // instead of locking in broken sync.
-                            if (result.isInstrumental || plausibleDuration(result.lines, durationSeconds)) {
-                                return@coroutineScope result
-                            }
-                        }
-                        // Line-sync fallback must also fit the recording: an
-                        // unchecked wrong-cut timeline is exactly how plain
-                        // line-by-line sync breaks.
-                        if (result != null && lineFallback == null &&
-                            (result.isInstrumental || plausibleDuration(result.lines, durationSeconds))
-                        ) {
-                            lineFallback = result
-                            onPartialResult(result)
-                        }
-                    }
-                    lineFallback
-                } finally {
-                    requests.forEach { it.cancel() }
-                }
-            }
-            }
-            if (wordResult?.isWordSynced == true) {
-                cache[cacheKey] = wordResult
-                return@withContext wordResult
-            }
-            // Explicit choice outranks any other line-sync source.
-            preferredFallback?.let {
-                cache[cacheKey] = it
-                return@withContext it
-            }
-            // Full completion returns the fallback through wordResult; a
-            // timed-out race leaves it in the outer var — either way the
-            // validated partial still counts instead of dropping to Empty.
-            (wordResult ?: lineFallback)?.let { settled ->
-                cache[cacheKey] = settled
-                return@withContext settled
-            }
-            // Extra line-sync catalogue: biggest database, tried after the
-            // word race so a timed hit from anywhere above still wins.
-            fetchWordFromMusixmatch(title, artist, durationSeconds)?.let { mxm ->
-                cache[cacheKey] = mxm
-                return@withContext mxm
-            }
+        catalogue() ?: localLyrics ?: if (catalogueAnswered && (!wordByWord || preferred == LyricsProvider.LRCLIB)) {
+            LyricsResult.Empty
+        } else {
+            LyricsResult.Error("Lyrics lookup was inconclusive. Try again.")
         }
-        localLyrics?.let {
-            if (it.isWordSynced || !wordByWord) return@withContext it
-            // A local line-sync copy is kept as the floor: online line-sync
-            // below may still beat it, otherwise it is returned at the end.
-        }
-
-        // Fall back to LRCLIB line-by-line sync (skipped when it was
-        // already tried as the preferred provider above).
-        if (!lrclibAttempted) {
-            fetchFromLrclib(title, artist, album, durationSeconds)?.let { result ->
-                // A local synced copy outranks a remote plain-only hit:
-                // keep scrolling lines over static text.
-                if (result.isSynced && localLyrics != null) {
-                    cache[cacheKey] = result
-                    return@withContext result
-                }
-                if (!result.isSynced && localLyrics?.isSynced == true) {
-                    // fall through to localLyrics below
-                } else {
-                    cache[cacheKey] = result
-                    return@withContext result
-                }
-            }
-        }
-        localLyrics?.let {
-            cache[cacheKey] = it
-            return@withContext it
-        }
-        preferredFallback?.let {
-            cache[cacheKey] = it
-            return@withContext it
-        }
-
-        // 4. FALLBACK: If all fail, return Empty (no lyrics)
-        LyricsResult.Empty
     }
 
-    /** LRCLIB attempt shared by the preferred-first path and the fallback
-     *  below. Returns null when LRCLIB has nothing usable. */
     private suspend fun fetchFromLrclib(
         title: String,
         artist: String,
         album: String?,
         durationSeconds: Int?,
     ): LyricsResult.Success? {
-        val lrclibRecord = try {
-            lrclibApi.fetchLyrics(title, artist, album, durationSeconds)
-        } catch (cancellation: kotlinx.coroutines.CancellationException) {
-            throw cancellation
-        } catch (_: Exception) {
-            null
-        } ?: return null
+        val lrclibRecord = lrclibApi.fetchLyrics(title, artist, album, durationSeconds) ?: return null
 
         if (lrclibRecord.instrumental == true) {
             return LyricsResult.Success(
@@ -446,33 +511,51 @@ class LyricsRepository @Inject constructor(
         return null
     }
 
-    /** Single preferred word-provider attempt (null = fall through to the
-     *  automatic race). Same mapping as the race entries below. */
     private suspend fun fetchPreferredWord(
-        preferred: com.neonsong.app.data.local.LyricsProvider,
+        preferred: LyricsProvider,
         title: String,
         artist: String,
         album: String?,
         durationSeconds: Int?,
         videoId: String?,
         isrc: String?,
-        biniHit: BiniHit?,
     ): LyricsResult.Success? = when (preferred) {
-        com.neonsong.app.data.local.LyricsProvider.NEONSONG ->
+        LyricsProvider.NEONSONG ->
             fetchWordFromNeonSong(title, artist, album, durationSeconds, isrc, videoId)
-        com.neonsong.app.data.local.LyricsProvider.APPLE_MUSIC ->
+        LyricsProvider.APPLE_MUSIC ->
             fetchWordFromAppleMusic(title, artist, album, durationSeconds)
-        com.neonsong.app.data.local.LyricsProvider.BETTER_LYRICS ->
+        LyricsProvider.BETTER_LYRICS ->
             fetchWordFromBetterLyrics(title, artist, album, durationSeconds)
-        com.neonsong.app.data.local.LyricsProvider.KUGOU ->
+        LyricsProvider.KUGOU ->
             fetchWordFromKugou(title, artist, durationSeconds)
-        com.neonsong.app.data.local.LyricsProvider.SIMP_MUSIC ->
+        LyricsProvider.SIMP_MUSIC ->
             fetchWordFromSimpMusic(videoId, durationSeconds)
-        com.neonsong.app.data.local.LyricsProvider.MUSIXMATCH ->
+        LyricsProvider.MUSIXMATCH ->
             fetchWordFromMusixmatch(title, artist, durationSeconds)
-        com.neonsong.app.data.local.LyricsProvider.BINI_LYRICS ->
-            fetchWordFromBini(title, artist, album, durationSeconds, isrc, biniHit, videoId)
+        LyricsProvider.BINI_LYRICS ->
+            fetchWordFromBini(title, artist, album, durationSeconds, isrc, null, videoId)
         else -> null
+    }
+
+    private suspend fun <T> runWithProviderHealth(
+        providerId: LyricsProviderId,
+        timeoutMs: Long,
+        block: suspend () -> T?,
+    ): T? {
+        if (!providerHealth.isAvailable(providerId)) return null
+        val observer = com.neonsong.app.data.artwork.LyricsHttpOutcomeObserver { outcome ->
+            providerHealth.recordOutcome(providerId, outcome)
+        }
+        return try {
+            withContext(observer) {
+                withTimeout(timeoutMs) {
+                    block()
+                }
+            }
+        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+            providerHealth.recordTimeout(providerId)
+            null
+        }
     }
 
     private suspend fun fetchWordFromNeonSong(
@@ -484,22 +567,33 @@ class LyricsRepository @Inject constructor(
         videoId: String? = null,
     ): LyricsResult.Success? {
         return try {
-            val (foundIsrc, res) = neonSongLyricsApi.fetchLyricsWithIsrc(
-                forSearchTitle(title),
-                forSearchArtist(artist),
-                album,
-                durationSeconds,
-                isrc,
-            ) ?: neonSongLyricsApi.fetchLyricsWithIsrc(
-                title,
-                artist,
-                album,
-                durationSeconds,
-                isrc,
-            ) ?: return null
+            runWithProviderHealth(LyricsProviderId.NEONSONG, PROVIDER_TIMEOUT_MS) {
+                val searchTitle = forSearchTitle(title)
+                val searchArtist = forSearchArtist(artist)
+                val hit = neonSongLyricsApi.fetchLyricsWithIsrc(
+                    searchTitle,
+                    searchArtist,
+                    album,
+                    durationSeconds,
+                    isrc,
+                ) ?: if ((searchTitle != title || searchArtist != artist) &&
+                    providerHealth.isAvailable(LyricsProviderId.NEONSONG)
+                ) {
+                    neonSongLyricsApi.fetchLyricsWithIsrc(
+                        title,
+                        artist,
+                        album,
+                        durationSeconds,
+                        isrc,
+                    )
+                } else {
+                    null
+                }
+                val (foundIsrc, res) = hit ?: return@runWithProviderHealth null
 
-            foundIsrc?.takeIf { it.isNotBlank() }?.let { rememberIsrc(videoId, it) }
-            res.takeIf { it.isInstrumental || plausibleDuration(it.lines, durationSeconds) }
+                foundIsrc?.takeIf { it.isNotBlank() }?.let { rememberIsrc(videoId, it) }
+                res.takeIf { it.isInstrumental || plausibleDuration(it.lines, durationSeconds) }
+            }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
         } catch (_: Exception) {
@@ -514,10 +608,12 @@ class LyricsRepository @Inject constructor(
         durationSeconds: Int?,
     ): LyricsResult.Success? {
         return try {
-            appleMusicApi.fetchLyrics(title, artist, album, durationSeconds)
-                // Like every other fuzzy provider: a same-title wrong-cut
-                // timeline must not win the race on speed alone.
-                ?.takeIf { it.isInstrumental || plausibleDuration(it.lines, durationSeconds) }
+            runWithProviderHealth(LyricsProviderId.APPLE_MUSIC, PROVIDER_TIMEOUT_MS) {
+                appleMusicApi.fetchLyrics(title, artist, album, durationSeconds)
+                    // Like every other fuzzy provider: a same-title wrong-cut
+                    // timeline must not win the race on speed alone.
+                    ?.takeIf { it.isInstrumental || plausibleDuration(it.lines, durationSeconds) }
+            }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
         } catch (_: Exception) {
@@ -533,24 +629,31 @@ class LyricsRepository @Inject constructor(
         isrc: String?,
         hit: BiniHit?,
         videoId: String?,
+        allowIdentify: Boolean = true,
     ): LyricsResult.Success? {
         try {
-            val resolvedHit = hit ?: runCatching {
-                biniApi.identify(forSearchTitle(title), forSearchArtist(artist), durationSeconds, album, isrc)
-            }.getOrNull() ?: return null
-            val (foundIsrc, lines) = biniApi.fetchLinesFor(resolvedHit) ?: return null
-            rememberIsrc(videoId, foundIsrc ?: resolvedHit.isrc)
-            if (lines.isEmpty()) return null
-            if (!plausibleDuration(lines, durationSeconds)) return null
-            val hasWordTiming = lines.any { it.hasSyllables }
-            return LyricsResult.Success(
-                lines = lines,
-                isSynced = true,
-                isWordSynced = hasWordTiming,
-                plainLyrics = lines.joinToString("\n") { it.text },
-                isInstrumental = false,
-                source = if (hasWordTiming) "Syllable-Sync (Word-Sync)" else "Syllable-Sync (Line-Sync)",
-            )
+            return runWithProviderHealth(LyricsProviderId.BINI, PROVIDER_TIMEOUT_MS) {
+                val resolvedHit = hit ?: if (allowIdentify) {
+                    runCatching {
+                        biniApi.identify(forSearchTitle(title), forSearchArtist(artist), durationSeconds, album, isrc)
+                    }.getOrNull()
+                } else {
+                    null
+                } ?: return@runWithProviderHealth null
+                val (foundIsrc, lines) = biniApi.fetchLinesFor(resolvedHit) ?: return@runWithProviderHealth null
+                rememberIsrc(videoId, foundIsrc ?: resolvedHit.isrc)
+                if (lines.isEmpty()) return@runWithProviderHealth null
+                if (!plausibleDuration(lines, durationSeconds)) return@runWithProviderHealth null
+                val hasWordTiming = lines.any { it.hasSyllables }
+                LyricsResult.Success(
+                    lines = lines,
+                    isSynced = true,
+                    isWordSynced = hasWordTiming,
+                    plainLyrics = lines.joinToString("\n") { it.text },
+                    isInstrumental = false,
+                    source = if (hasWordTiming) "Syllable-Sync (Word-Sync)" else "Syllable-Sync (Line-Sync)",
+                )
+            }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
         } catch (_: Exception) {
@@ -563,18 +666,21 @@ class LyricsRepository @Inject constructor(
         durationSeconds: Int?,
     ): LyricsResult.Success? {
         try {
-            val lines = simpMusicApi.fetchLyrics(videoId, durationSeconds)
-            if (!lines.isNullOrEmpty()) {
-                if (!plausibleDuration(lines, durationSeconds)) return null
-                val hasWordTiming = lines.any { it.hasSyllables }
-                return LyricsResult.Success(
-                    lines = lines,
-                    isSynced = true,
-                    isWordSynced = hasWordTiming,
-                    plainLyrics = lines.joinToString("\n") { it.text },
-                    isInstrumental = false,
-                    source = if (hasWordTiming) "Video-Match (Word-Sync)" else "Video-Match (Line-Sync)",
-                )
+            return runWithProviderHealth(LyricsProviderId.SIMP_MUSIC, PROVIDER_TIMEOUT_MS) {
+                val lines = simpMusicApi.fetchLyrics(videoId, durationSeconds)
+                if (!lines.isNullOrEmpty() && plausibleDuration(lines, durationSeconds)) {
+                    val hasWordTiming = lines.any { it.hasSyllables }
+                    LyricsResult.Success(
+                        lines = lines,
+                        isSynced = true,
+                        isWordSynced = hasWordTiming,
+                        plainLyrics = lines.joinToString("\n") { it.text },
+                        isInstrumental = false,
+                        source = if (hasWordTiming) "Video-Match (Word-Sync)" else "Video-Match (Line-Sync)",
+                    )
+                } else {
+                    null
+                }
             }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
@@ -589,19 +695,22 @@ class LyricsRepository @Inject constructor(
         durationSeconds: Int?,
     ): LyricsResult.Success? {
         try {
-            val lines = musixmatchApi.fetchLyrics(title, artist, durationSeconds)
-            if (!lines.isNullOrEmpty()) {
-                // Server fuzzy-matches with no usable candidate identity:
-                // reject wrong-cut timelines before they poison line-sync.
-                if (!plausibleDuration(lines, durationSeconds)) return null
-                return LyricsResult.Success(
-                    lines = lines,
-                    isSynced = true,
-                    isWordSynced = lines.any { it.hasSyllables },
-                    plainLyrics = lines.joinToString("\n") { it.text },
-                    isInstrumental = false,
-                    source = "Catalog (Line-Sync)",
-                )
+            return runWithProviderHealth(LyricsProviderId.MUSIXMATCH, PROVIDER_TIMEOUT_MS) {
+                val lines = musixmatchApi.fetchLyrics(title, artist, durationSeconds)
+                if (!lines.isNullOrEmpty() && plausibleDuration(lines, durationSeconds)) {
+                    // Server fuzzy-matches with no usable candidate identity:
+                    // reject wrong-cut timelines before they poison line-sync.
+                    LyricsResult.Success(
+                        lines = lines,
+                        isSynced = true,
+                        isWordSynced = lines.any { it.hasSyllables },
+                        plainLyrics = lines.joinToString("\n") { it.text },
+                        isInstrumental = false,
+                        source = "Catalog (Line-Sync)",
+                    )
+                } else {
+                    null
+                }
             }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
@@ -617,24 +726,35 @@ class LyricsRepository @Inject constructor(
         durationSeconds: Int? = null,
     ): LyricsResult.Success? {
         try {
-            val betterLines = betterLyricsApi.fetchWordLyrics(
-                forSearchTitle(title),
-                forSearchArtist(artist),
-                durationSeconds,
-                album,
-            ) ?: betterLyricsApi.fetchWordLyrics(title, artist, durationSeconds, album)
-            if (!betterLines.isNullOrEmpty()) {
-                // TTML carries no candidate identity: duration plausibility only.
-                if (!plausibleDuration(betterLines, durationSeconds)) return null
-                val hasWordTiming = betterLines.any { it.hasSyllables }
-                return LyricsResult.Success(
-                    lines = betterLines,
-                    isSynced = true,
-                    isWordSynced = hasWordTiming,
-                    plainLyrics = betterLines.joinToString("\n") { it.text },
-                    isInstrumental = false,
-                    source = if (hasWordTiming) "BetterLyrics (Word-Sync)" else "BetterLyrics (Line-Sync)",
-                )
+            return runWithProviderHealth(LyricsProviderId.BETTER, PROVIDER_TIMEOUT_MS) {
+                val searchTitle = forSearchTitle(title)
+                val searchArtist = forSearchArtist(artist)
+                val betterLines = betterLyricsApi.fetchWordLyrics(
+                    searchTitle,
+                    searchArtist,
+                    durationSeconds,
+                    album,
+                ) ?: if ((searchTitle != title || searchArtist != artist) &&
+                    providerHealth.isAvailable(LyricsProviderId.BETTER)
+                ) {
+                    betterLyricsApi.fetchWordLyrics(title, artist, durationSeconds, album)
+                } else {
+                    null
+                }
+                if (!betterLines.isNullOrEmpty() && plausibleDuration(betterLines, durationSeconds)) {
+                    // TTML carries no candidate identity: duration plausibility only.
+                    val hasWordTiming = betterLines.any { it.hasSyllables }
+                    LyricsResult.Success(
+                        lines = betterLines,
+                        isSynced = true,
+                        isWordSynced = hasWordTiming,
+                        plainLyrics = betterLines.joinToString("\n") { it.text },
+                        isInstrumental = false,
+                        source = if (hasWordTiming) "BetterLyrics (Word-Sync)" else "BetterLyrics (Line-Sync)",
+                    )
+                } else {
+                    null
+                }
             }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
@@ -649,18 +769,21 @@ class LyricsRepository @Inject constructor(
         durationSeconds: Int?,
     ): LyricsResult.Success? {
         try {
-            val kugouLines = kugouApi.fetchWordLyrics(title, artist, durationSeconds)
-            if (!kugouLines.isNullOrEmpty()) {
-                if (!plausibleDuration(kugouLines, durationSeconds)) return null
-                val hasWordTiming = kugouLines.any { it.hasSyllables }
-                return LyricsResult.Success(
-                    lines = kugouLines,
-                    isSynced = true,
-                    isWordSynced = hasWordTiming,
-                    plainLyrics = kugouLines.joinToString("\n") { it.text },
-                    isInstrumental = false,
-                    source = "Kugou KRC (Word-Sync)",
-                )
+            return runWithProviderHealth(LyricsProviderId.KUGOU, PROVIDER_TIMEOUT_MS) {
+                val kugouLines = kugouApi.fetchWordLyrics(title, artist, durationSeconds)
+                if (!kugouLines.isNullOrEmpty() && plausibleDuration(kugouLines, durationSeconds)) {
+                    val hasWordTiming = kugouLines.any { it.hasSyllables }
+                    LyricsResult.Success(
+                        lines = kugouLines,
+                        isSynced = true,
+                        isWordSynced = hasWordTiming,
+                        plainLyrics = kugouLines.joinToString("\n") { it.text },
+                        isInstrumental = false,
+                        source = "Kugou KRC (Word-Sync)",
+                    )
+                } else {
+                    null
+                }
             }
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
@@ -825,6 +948,7 @@ class LyricsRepository @Inject constructor(
                 val bothWordSync = c.hasSyllables && line.hasSyllables
                 val gapCap = if (bothWordSync) CONTINUATION_GAP_WORD_MS else CONTINUATION_GAP_LINE_MS
                 val canMerge = !c.isBackgroundLine() && !line.isBackgroundLine() &&
+                    c.vocalist == line.vocalist &&
                     c.text.isNotBlank() && line.text.isNotBlank() &&
                     c.text.trim() != "♪" && line.text.trim() != "♪" &&
                     gap in 0..gapCap &&
@@ -851,14 +975,11 @@ class LyricsRepository @Inject constructor(
             flush()
             return out
         }
-        /** Head start for the preferred provider before the automatic race
-         *  takes over: bounds hangs, typical hits resolve well inside it. */
-        private const val PREFERRED_HEAD_START_MS = 4_000L
-        /** Hard ceiling for the whole provider race: slower than any single
-         *  healthy round-trip, faster than socket worst cases. A slow-drip
-         *  provider can delay the final fallback, never deny it. */
-        private const val RACE_TOTAL_MS = 12_000L
-        private const val IDENTIFY_TIMEOUT_MS = 2_500L
+        private const val WORD_LOOKUP_TIMEOUT_MS = 6_000L
+        /** Bounded per-provider budget so hanging sockets abort promptly via Call.cancel(). */
+        internal const val PROVIDER_TIMEOUT_MS = 4_000L
+        internal const val LRCLIB_TIMEOUT_MS = 4_500L
+
 
         private val SEARCH_WHITESPACE = Regex("""\s+""")
         private val SEARCH_CREDITS = listOf(
@@ -943,6 +1064,14 @@ class LyricsRepository @Inject constructor(
 
         fun parseLrc(lrcContent: String): List<LyricLine> {
             data class Raw(val timeMs: Long, val body: String)
+            data class PreparedRaw(
+                val timeMs: Long,
+                val cleanText: String,
+                val words: List<LyricSyllable>,
+                val explicitVocalist: Int?,
+                val explicitSpeakerName: String?,
+                val colonSpeaker: Pair<String, String>?,
+            )
             val raws = mutableListOf<Raw>()
             var offsetMs = 0L
 
@@ -971,16 +1100,69 @@ class LyricsRepository @Inject constructor(
             }
             raws.sortBy { it.timeMs }
 
-            val result = mutableListOf<LyricLine>()
+            val prepared = ArrayList<PreparedRaw>(raws.size)
+            val colonSpeakers = LinkedHashSet<String>()
+            var colonLineCount = 0
             raws.forEachIndexed { index, raw ->
                 val nextStart = raws.getOrNull(index + 1)?.timeMs
-                val cleanText = decodeEntities(raw.body.replace(WORD_STAMP_REGEX, "").trim())
-                val words = parseWordRuns(raw.body, raw.timeMs, nextStart)
+                val voiceTag = DuetVocalistHelper.extractExplicitVoiceTag(raw.body)
+                val bodyText = voiceTag.strippedText
+                val cleanText = decodeEntities(bodyText.replace(WORD_STAMP_REGEX, "").trim())
+                val words = parseWordRuns(bodyText, raw.timeMs, nextStart)
+                val colonCandidate = if (voiceTag.vocalist == null && voiceTag.speakerName == null) {
+                    DuetVocalistHelper.extractCandidateSpeakerLabel(cleanText)
+                } else null
+                if (colonCandidate != null) {
+                    colonSpeakers += colonCandidate.first.lowercase()
+                    colonLineCount++
+                }
+                prepared += PreparedRaw(
+                    timeMs = raw.timeMs,
+                    cleanText = cleanText,
+                    words = words,
+                    explicitVocalist = voiceTag.vocalist,
+                    explicitSpeakerName = voiceTag.speakerName,
+                    colonSpeaker = colonCandidate,
+                )
+            }
+
+            val useColonSpeakers = colonSpeakers.size >= 2 && colonLineCount >= 3
+            val seenSpeakers = mutableListOf<String>()
+            val result = mutableListOf<LyricLine>()
+
+            prepared.forEachIndexed { index, item ->
+                val nextStart = prepared.getOrNull(index + 1)?.timeMs
+                val vocalist = when {
+                    item.explicitVocalist != null -> item.explicitVocalist
+                    item.explicitSpeakerName != null ->
+                        DuetVocalistHelper.resolveNamedSpeakerSlot(item.explicitSpeakerName, seenSpeakers)
+                    useColonSpeakers && item.colonSpeaker != null ->
+                        DuetVocalistHelper.resolveNamedSpeakerSlot(item.colonSpeaker.first, seenSpeakers)
+                    else -> 0
+                }
+                val cleanText = if (useColonSpeakers && item.colonSpeaker != null) {
+                    item.colonSpeaker.second
+                } else {
+                    item.cleanText
+                }
+                val words = if (useColonSpeakers && item.colonSpeaker != null && item.words.isNotEmpty()) {
+                    val label = item.colonSpeaker.first
+                    val firstText = item.words.first().text
+                    val prefixRegex = Regex("""^\[?\Q$label\E\]?\s*:\s*""", RegexOption.IGNORE_CASE)
+                    val trimmedFirst = prefixRegex.replaceFirst(firstText, "").trim()
+                    if (trimmedFirst != firstText) {
+                        if (trimmedFirst.isEmpty()) item.words.drop(1)
+                        else listOf(item.words.first().copy(text = trimmedFirst)) + item.words.drop(1)
+                    } else item.words
+                } else {
+                    item.words
+                }
+
                 // Backing vocals ride as dim rows, never bright lead rows.
                 val isBg = isBackgroundVocalText(cleanText)
                 val displayText = if (isBg) stripBackgroundParens(cleanText) else cleanText
                 if (words.isNotEmpty()) {
-                    val lineStart = minOf(raw.timeMs, words.first().timeMs)
+                    val lineStart = minOf(item.timeMs, words.first().timeMs)
                     val joined = words.joinToString(" ") { it.text }
                     // Keep the author spacing when the plain body carries
                     // punctuation the word join would rewrite.
@@ -994,16 +1176,17 @@ class LyricsRepository @Inject constructor(
                         durationMs = ((nextStart ?: (words.maxOf { it.timeMs + it.durationMs })) - lineStart).coerceAtLeast(0L),
                         text = text,
                         syllables = if (isBg) words.map { it.copy(isBackground = true) } else words,
+                        vocalist = vocalist,
                     )
                 } else {
-                    val lineDuration = if (nextStart != null && nextStart > raw.timeMs) nextStart - raw.timeMs else 0L
+                    val lineDuration = if (nextStart != null && nextStart > item.timeMs) nextStart - item.timeMs else 0L
                     // Line-sync backing rows get one covering bg syllable so
                     // downstream renders them as dim accompaniment rows with
                     // a real focus window instead of bright lead rows.
                     val syllables = if (isBg && displayText.isNotBlank()) {
                         listOf(
                             LyricSyllable(
-                                timeMs = raw.timeMs,
+                                timeMs = item.timeMs,
                                 durationMs = lineDuration.takeIf { it > 0 } ?: 4000L,
                                 text = displayText,
                                 isBackground = true,
@@ -1011,10 +1194,11 @@ class LyricsRepository @Inject constructor(
                         )
                     } else emptyList()
                     result += LyricLine(
-                        timeMs = raw.timeMs,
+                        timeMs = item.timeMs,
                         durationMs = lineDuration,
                         text = displayText,
                         syllables = syllables,
+                        vocalist = vocalist,
                     )
                 }
             }
@@ -1025,6 +1209,120 @@ class LyricsRepository @Inject constructor(
         fun parseEnhancedLrc(lrcContent: String): List<LyricLine> {
             val parsed = parseLrc(lrcContent)
             return parsed.takeIf { lines -> lines.any { it.hasSyllables } } ?: emptyList()
+        }
+    }
+}
+
+internal enum class LyricsProviderId {
+    BINI,
+    BETTER,
+    KUGOU,
+    SIMP_MUSIC,
+    APPLE_MUSIC,
+    MUSIXMATCH,
+    NEONSONG,
+    LRCLIB,
+}
+
+internal class LyricsProviderHealthTracker(
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private data class ProviderHealth(
+        var blockedUntilMs: Long = 0L,
+        var consecutiveTimeouts: Int = 0,
+    )
+
+    private val entries = ConcurrentHashMap<LyricsProviderId, ProviderHealth>()
+
+    fun isAvailable(providerId: LyricsProviderId): Boolean {
+        val entry = entries[providerId] ?: return true
+        return synchronized(entry) { nowMs() >= entry.blockedUntilMs }
+    }
+
+    fun recordOutcome(
+        providerId: LyricsProviderId,
+        outcome: com.neonsong.app.data.artwork.ProviderHttpOutcome,
+    ) {
+        when (outcome) {
+            is com.neonsong.app.data.artwork.ProviderHttpOutcome.Success,
+            com.neonsong.app.data.artwork.ProviderHttpOutcome.NotFound,
+            -> {
+                entries[providerId]?.let { entry ->
+                    synchronized(entry) { entry.consecutiveTimeouts = 0 }
+                }
+            }
+            is com.neonsong.app.data.artwork.ProviderHttpOutcome.HttpFailure -> {
+                if (outcome.code == 401 || outcome.code == 403 || outcome.code == 502) {
+                    val entry = entries.getOrPut(providerId) { ProviderHealth() }
+                    synchronized(entry) {
+                        entry.blockedUntilMs = maxOf(entry.blockedUntilMs, nowMs() + COOLDOWN_MS)
+                    }
+                }
+            }
+            com.neonsong.app.data.artwork.ProviderHttpOutcome.Timeout -> recordTimeout(providerId)
+            com.neonsong.app.data.artwork.ProviderHttpOutcome.NetworkError -> Unit
+        }
+    }
+
+    fun recordTimeout(providerId: LyricsProviderId) {
+        val entry = entries.getOrPut(providerId) { ProviderHealth() }
+        synchronized(entry) {
+            entry.consecutiveTimeouts += 1
+            if (entry.consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_THRESHOLD) {
+                entry.blockedUntilMs = maxOf(entry.blockedUntilMs, nowMs() + COOLDOWN_MS)
+            }
+        }
+    }
+
+    fun reset() {
+        entries.clear()
+    }
+
+    companion object {
+        const val COOLDOWN_MS = 20 * 60_000L
+        const val CONSECUTIVE_TIMEOUT_THRESHOLD = 2
+    }
+}
+
+internal class CatalogueMisses(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    private val until = LinkedHashMap<String, Long>()
+    @Synchronized fun contains(key: String): Boolean = (until[key] ?: Long.MIN_VALUE) > now()
+    @Synchronized fun record(key: String, result: LyricsResult) {
+        until.remove(key)
+        if (result == LyricsResult.Empty) {
+            until[key] = now() + 30_000L
+            if (until.size > 320) until.remove(until.keys.first())
+        }
+    }
+}
+
+/** The last departing subscriber cancels HTTP work. Each subscriber receives partial results in its own scope. */
+internal class SharedLyricsLookups {
+    private class Session {
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val flight = SingleFlight<String, LyricsResult>(owner)
+        val partial = MutableStateFlow<LyricsResult.Success?>(null)
+        var completed: LyricsResult? = null
+        var users = 0
+    }
+    private val active = mutableMapOf<String, Session>()
+
+    suspend fun run(key: String, onPartial: suspend (LyricsResult.Success) -> Unit,
+        load: suspend (suspend (LyricsResult.Success) -> Unit) -> LyricsResult): LyricsResult = coroutineScope {
+        val session = synchronized(active) { active.getOrPut(key) { Session() }.also { it.users++ } }
+        val listener = launch(start = CoroutineStart.UNDISPATCHED) { session.partial.filterNotNull().collect(onPartial) }
+        try {
+            session.flight.run(key, lookup = { session.completed }, publish = { session.completed = it }) {
+                load { session.partial.value = it }
+            }
+        } finally {
+            listener.cancel()
+            synchronized(active) {
+                if (--session.users == 0) {
+                    active.remove(key)
+                    session.owner.cancel()
+                }
+            }
         }
     }
 }

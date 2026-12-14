@@ -1,10 +1,15 @@
 package com.neonsong.app.data.canvas
 
+import com.neonsong.app.data.artwork.ProviderHealth
+import com.neonsong.app.data.artwork.preferredProviderHit
 import android.util.Log
 import com.neonsong.app.data.music.YOUTUBE_WEB_USER_AGENT
+import com.neonsong.app.data.music.resolveYouTubeStreamHeaders
 import com.neonsong.app.data.network.NetworkMonitor
 import com.neonsong.app.data.video.SyncedVideoRepository
+import com.neonsong.app.data.video.VideoTitleMatcher
 import com.neonsong.app.playback.PlayableTrack
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -26,7 +31,46 @@ class CanvasRepository @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val networkMonitor: NetworkMonitor,
     private val syncedVideoRepository: SyncedVideoRepository,
+    private val access: com.neonsong.app.data.local.ProviderAccess,
+    private val trafficGuard: com.neonsong.app.data.music.InnerTubeTrafficGuard,
 ) {
+    constructor(
+        okHttpClient: OkHttpClient,
+        networkMonitor: NetworkMonitor,
+        syncedVideoRepository: SyncedVideoRepository,
+    ) : this(
+        okHttpClient = okHttpClient,
+        networkMonitor = networkMonitor,
+        syncedVideoRepository = syncedVideoRepository,
+        access = com.neonsong.app.data.local.ProviderAccess(),
+        trafficGuard = com.neonsong.app.data.music.InnerTubeTrafficGuard.createForTest(),
+    )
+
+    private val health = ProviderHealth()
+    private suspend fun queryProvider(
+        name: String, search: (OkHttpClient) -> CanvasArtwork?,
+    ): CanvasArtwork? = kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+        val active = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        continuation.invokeOnCancellation { active.get()?.cancel() }
+        val client = okHttpClient.newBuilder()
+            .callTimeout(2_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .addInterceptor { chain ->
+                val call = chain.call()
+                active.set(call)
+                if (!continuation.isActive) call.cancel()
+                try {
+                    chain.proceed(chain.request()).also {
+                        if (it.code == 429 || it.code >= 500) health.failed(name)
+                    }
+                } catch (e: java.io.IOException) {
+                    if (!call.isCanceled()) health.failed(name)
+                    throw e
+                }
+            }.build()
+        Dispatchers.IO.dispatch(continuation.context) {
+            if (continuation.isActive) continuation.resumeWith(runCatching { search(client) })
+        }
+    }
 
     private class Entry(
         val artwork: CanvasArtwork?,
@@ -39,7 +83,7 @@ class CanvasRepository @Inject constructor(
             size > CACHE_SIZE
     }
 
-    private val lock = Mutex()
+    private val keyLocks = ConcurrentHashMap<String, Mutex>()
 
     suspend fun canvasFor(
         track: PlayableTrack,
@@ -98,10 +142,13 @@ class CanvasRepository @Inject constructor(
                 cleanArtist = cleanArtist,
                 album = album,
                 preferSpotify = preferSpotify,
-                appleBlock = { AppleMusicCanvas.search(okHttpClient, cleanTitle, cleanArtist, album) },
-                tidalBlock = { TidalCanvas.search(okHttpClient, cleanTitle, cleanArtist, album) },
-                communityBlock = { CommunityCanvas.search(okHttpClient, cleanTitle, cleanArtist, album) },
-                mvFallbackBlock = if (preferSpotify) {
+                appleBlock = { queryProvider("Apple") { AppleMusicCanvas.search(it, cleanTitle, cleanArtist, album) } },
+                tidalBlock = {
+                    val token = access.current().tidal
+                    if (token.isBlank()) null else queryProvider("Tidal") { TidalCanvas.search(it, cleanTitle, cleanArtist, album, token) }
+                },
+                communityBlock = { queryProvider("Community") { CommunityCanvas.search(it, cleanTitle, cleanArtist, album) } },
+                mvFallbackBlock = if (preferSpotify && trafficGuard.shouldAllowLowPriorityWork()) {
                     { mvCanvasFallback(cleanTitle, cleanArtist, album, trackId) }
                 } else {
                     null
@@ -144,9 +191,12 @@ class CanvasRepository @Inject constructor(
                 cleanArtist = credit,
                 album = name,
                 preferSpotify = false,
-                appleBlock = { AppleMusicCanvas.searchAlbum(okHttpClient, name, credit) },
-                tidalBlock = { TidalCanvas.searchAlbum(okHttpClient, name, credit) },
-                communityBlock = { CommunityCanvas.search(okHttpClient, name, credit, name) },
+                appleBlock = { queryProvider("Apple") { AppleMusicCanvas.searchAlbum(it, name, credit) } },
+                tidalBlock = {
+                    val token = access.current().tidal
+                    if (token.isBlank()) null else queryProvider("Tidal") { TidalCanvas.searchAlbum(it, name, credit, token) }
+                },
+                communityBlock = { queryProvider("Community") { CommunityCanvas.search(it, name, credit, name) } },
             )
         }
     }
@@ -161,61 +211,52 @@ class CanvasRepository @Inject constructor(
         communityBlock: suspend () -> CanvasArtwork?,
         mvFallbackBlock: (suspend () -> CanvasArtwork?)? = null,
     ): CanvasArtwork? = coroutineScope {
-        val appleDeferred = async(Dispatchers.IO) {
-            runCatching { withTimeoutOrNull(5_500L) { appleBlock() } }
-                .getOrNull()
-                ?.takeIf { it.matches(cleanTitle, cleanArtist, album) }
+        fun source(name: String, block: suspend () -> CanvasArtwork?) = async(Dispatchers.IO) {
+            health.attempt(name, 2_500L, block)?.takeIf { it.matches(cleanTitle, cleanArtist, album) }
         }
-        val tidalDeferred = async(Dispatchers.IO) {
-            runCatching { withTimeoutOrNull(4_000L) { tidalBlock() } }
-                .getOrNull()
-                ?.takeIf { it.matches(cleanTitle, cleanArtist, album) }
-        }
-        val communityDeferred = async(Dispatchers.IO) {
-            runCatching { withTimeoutOrNull(4_000L) { communityBlock() } }
-                .getOrNull()
-                ?.takeIf { it.matches(cleanTitle, cleanArtist, album) }
-        }
-
-        if (preferSpotify) {
-            val communityHit = communityDeferred.await()
-            if (communityHit != null) {
-                appleDeferred.cancel()
-                tidalDeferred.cancel()
-                return@coroutineScope communityHit.copy(
-                    tallUrl = communityHit.tallUrl ?: communityHit.url,
-                )
+        val primaryName = if (preferSpotify) "Community" else "Apple"
+        val primaryJob = source(primaryName, if (preferSpotify) communityBlock else appleBlock)
+        val fastPrimary = withTimeoutOrNull(PRIMARY_CANVAS_HEDGE_MS) { primaryJob.await() }
+        if (fastPrimary != null) {
+            return@coroutineScope if (preferSpotify) {
+                fastPrimary.copy(tallUrl = fastPrimary.tallUrl ?: fastPrimary.url)
+            } else {
+                fastPrimary
             }
+        }
 
-            val appleHit = appleDeferred.await()
-            if (appleHit != null) {
-                tidalDeferred.cancel()
-                val preferredTall = appleHit.tallUrl?.takeIf { it.isNotBlank() }
-                return@coroutineScope if (preferredTall != null && preferredTall != appleHit.url) {
-                    appleHit.copy(url = preferredTall, fallbackUrl = appleHit.url)
-                } else {
-                    appleHit
+        val secondaryJob = source(
+            if (preferSpotify) "Apple" else "Community",
+            if (preferSpotify) appleBlock else communityBlock,
+        )
+        val order = buildList {
+            if (preferSpotify) {
+                add(primaryJob)
+                add(secondaryJob)
+            } else {
+                add(primaryJob)
+                if (!TidalAuthCooldown.isBlocked()) {
+                    add(source("Tidal", tidalBlock))
                 }
+                add(secondaryJob)
             }
-
-            tidalDeferred.await() ?: mvFallbackBlock?.let { block ->
-                runCatching { withTimeoutOrNull(6_000L) { block() } }.getOrNull()
+            if (preferSpotify && !TidalAuthCooldown.isBlocked()) {
+                add(source("Tidal", tidalBlock))
             }
-        } else {
-            val appleHit = appleDeferred.await()
-            if (appleHit != null) {
-                tidalDeferred.cancel()
-                communityDeferred.cancel()
-                return@coroutineScope appleHit
+        }
+        val hit = preferredProviderHit(order)
+        if (hit != null) {
+            val (rank, art) = hit
+            return@coroutineScope when {
+                preferSpotify && rank == 0 -> art.copy(tallUrl = art.tallUrl ?: art.url)
+                preferSpotify && rank == 1 && !art.tallUrl.isNullOrBlank() && art.tallUrl != art.url ->
+                    art.copy(url = art.tallUrl, fallbackUrl = art.url)
+                else -> art
             }
-
-            val tidalHit = tidalDeferred.await()
-            if (tidalHit != null) {
-                communityDeferred.cancel()
-                return@coroutineScope tidalHit
-            }
-
-            communityDeferred.await()
+        }
+        mvFallbackBlock?.let {
+            Log.d(TAG, "Apple/Tidal/Community missed for '$cleanTitle'; trying YouTube Canvas fallback")
+            it()
         }
     }
 
@@ -225,23 +266,63 @@ class CanvasRepository @Inject constructor(
         album: String?,
         trackId: String?,
     ): CanvasArtwork? {
+        if (!trafficGuard.shouldAllowLowPriorityWork()) return null
         val ytVideoId = trackId?.trim()?.takeIf { id ->
             id.length == 11 && id.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }
         }
-        val bundle = syncedVideoRepository.resolveVideo(
-            trackTitle = cleanTitle,
-            trackArtist = cleanArtist,
-            videoId = ytVideoId,
-            targetDurationMs = null,
-            trackAlbum = album,
-        ).getOrNull() ?: return null
+        // First try authentic, real-motion vertical YouTube Shorts from the artist/visualizers
+        // (matching Spotify Canvas 9:16 feel while rejecting static cover-photo Shorts).
+        // Bound Shorts lookup independently so slow/unofficial Shorts never starve MV fallback.
+        val shortsCanvas = withTimeoutOrNull(SHORTS_FALLBACK_TIMEOUT_MS) {
+            com.neonsong.app.util.cancellableRunCatching {
+                syncedVideoRepository.resolveShortCanvas(
+                    trackTitle = cleanTitle,
+                    trackArtist = cleanArtist,
+                    trackAlbum = album,
+                    trackId = ytVideoId,
+                    cellular = networkMonitor.isOnCellular(),
+                )
+            }.getOrNull()
+        }
+        if (shortsCanvas != null) {
+            Log.d(TAG, "Resolved YOUTUBE_SHORTS Canvas for '$cleanTitle'")
+            return shortsCanvas
+        }
+
+        val bundle = withTimeoutOrNull(MV_FALLBACK_TIMEOUT_MS) {
+            syncedVideoRepository.resolveVideo(
+                trackTitle = cleanTitle,
+                trackArtist = cleanArtist,
+                videoId = ytVideoId,
+                targetDurationMs = null,
+                trackAlbum = album,
+            ).getOrNull()
+        } ?: return null
+
+        // Strictly reject unofficial/fan-art YouTube MVs when populating Canvas behind the player.
+        // Verified Artist channels, official labels, and YTM-linked OMV counterparts still pass cleanly.
+        val hasUploaderMetadata = !bundle.uploaderName.isNullOrBlank() || !bundle.uploaderChannelId.isNullOrBlank()
+        if (hasUploaderMetadata && !bundle.isOfficialMusicVideo) {
+            val isOfficialMvChannel = VideoTitleMatcher.isOfficialAccountForArtist(
+                channelName = bundle.uploaderName,
+                channelId = bundle.uploaderChannelId,
+                isVerifiedChannel = bundle.isUploaderVerified,
+                expectedArtist = cleanArtist,
+            )
+            if (!isOfficialMvChannel) {
+                Log.d(
+                    TAG,
+                    "Skipping non-official MV Canvas fallback (${bundle.videoId}, uploader=${bundle.uploaderName}, verified=${bundle.isUploaderVerified})",
+                )
+                return null
+            }
+        }
 
         val nonSquareStreams = bundle.availableStreams.filter { !it.isSquareArtTrack }
         val hwStreams = nonSquareStreams.filter { it.isHardwareFriendlyCodec }
         val pool = hwStreams.ifEmpty { nonSquareStreams }.ifEmpty { listOf(bundle.fastStartStream) }
-        // Crisp 720p-1080p hardware-decoded clips on Wi-Fi (capped at 720p on cellular, avoiding 4K/AV1 heat).
         val maxHeight = if (networkMonitor.isOnCellular()) 720 else 1080
-        val chosen = pool
+        val chosen = pool.standardHdCanvasStream() ?: pool
             .filter { (it.height ?: 0) in 480..maxHeight }
             .maxByOrNull { it.height ?: 0 }
             ?: pool.filter { (it.height ?: 0) in 360..maxHeight }.maxByOrNull { it.height ?: 0 }
@@ -256,17 +337,19 @@ class CanvasRepository @Inject constructor(
             durMs >= 22_000L -> 4_000L to minOf(durMs - 1_000L, 22_000L)
             else -> null to null
         }
-        val headers = buildMap {
-            put("Origin", "https://www.youtube.com")
-            put("Referer", "https://www.youtube.com/")
-            putAll(chosen.requestHeaders)
-            if (!containsKey("User-Agent")) {
-                put("User-Agent", YOUTUBE_WEB_USER_AGENT)
-            }
-        }
+        val headers = resolveYouTubeStreamHeaders(
+            url = chosen.url,
+            existingHeaders = chosen.requestHeaders,
+            refererVideoId = bundle.videoId,
+        )
+        val fallbackStreamUrl = pool
+            .firstOrNull { it.url.isNotBlank() && it.url != chosen.url && (it.height ?: 0) <= (chosen.height ?: Int.MAX_VALUE) }
+            ?.url
+            ?: bundle.fastStartStream.url.takeIf { it.isNotBlank() && it != chosen.url }
+        Log.d(TAG, "Resolved YOUTUBE_MV Canvas for '$cleanTitle' (${bundle.videoId}, ${chosen.height}p, uploader=${bundle.uploaderName})")
         return CanvasArtwork(
             url = chosen.url,
-            fallbackUrl = null,
+            fallbackUrl = fallbackStreamUrl,
             tallUrl = chosen.url,
             title = cleanTitle,
             artist = cleanArtist,
@@ -282,14 +365,27 @@ class CanvasRepository @Inject constructor(
         key: String,
         withAlbum: Boolean,
         lookUp: suspend () -> CanvasArtwork?,
-    ): CanvasArtwork? = lock.withLock {
-        val now = System.currentTimeMillis()
+    ): CanvasArtwork? {
+        val nowInitial = System.currentTimeMillis()
         synchronized(cache) {
-            cache[key]?.let { if (it.reusable(withAlbum, now)) return@withLock it.artwork }
+            cache[key]?.let { if (it.reusable(withAlbum, nowInitial)) return it.artwork }
         }
-        val found = withContext(Dispatchers.IO) { lookUp() }
-        synchronized(cache) { cache[key] = Entry(found, withAlbum, System.currentTimeMillis()) }
-        found
+        val keyMutex = keyLocks.computeIfAbsent(key) { Mutex() }
+        return try {
+            keyMutex.withLock {
+                val now = System.currentTimeMillis()
+                synchronized(cache) {
+                    cache[key]?.let { if (it.reusable(withAlbum, now)) return@withLock it.artwork }
+                }
+                val found = withContext(Dispatchers.IO) { lookUp() }
+                synchronized(cache) { cache[key] = Entry(found, withAlbum, System.currentTimeMillis()) }
+                found
+            }
+        } finally {
+            if (!keyMutex.isLocked) {
+                keyLocks.remove(key, keyMutex)
+            }
+        }
     }
 
     private fun Entry.reusable(withAlbum: Boolean, now: Long): Boolean {
@@ -323,10 +419,13 @@ class CanvasRepository @Inject constructor(
         .trim()
         .ifBlank { this.trim() }
 
-    private companion object {
+    internal companion object {
         private const val TAG = "CanvasRepository"
         private const val CACHE_SIZE = 64
         private const val MISS_TTL_MS = 45_000L
+        private const val PRIMARY_CANVAS_HEDGE_MS = 380L
+        internal const val SHORTS_FALLBACK_TIMEOUT_MS = 7_500L
+        internal const val MV_FALLBACK_TIMEOUT_MS = 10_000L
 
         private val NOISE = Regex(
             """\((?:from|official|lyrical|video|audio|visualizer)[^)]*\)|\[[^]]*]|""" +

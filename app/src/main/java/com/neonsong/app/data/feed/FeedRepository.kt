@@ -9,12 +9,17 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.neonsong.app.data.generate.GeneratedTrack
 import com.neonsong.app.data.generate.youtubeVideoIdOrNull
+import com.neonsong.app.data.model.ArtistPageData
+import com.neonsong.app.di.SingleFlight
 import com.neonsong.app.data.model.ArtistRef
 import com.neonsong.app.data.model.ImageDto
 import com.neonsong.app.data.generate.TasteProfileProvider
+import com.neonsong.app.data.generate.listeningPattern
+import com.neonsong.app.data.local.db.SongPlayStatsDao
 import com.neonsong.app.data.model.FriendEntry
 import com.neonsong.app.data.model.RecentTrack
 import com.neonsong.app.data.music.InnerTubeMusicApi
+import com.neonsong.app.data.music.HomeBrowseBundle
 import com.neonsong.app.data.music.HomeChip
 import com.neonsong.app.data.music.HomePage
 import com.neonsong.app.data.music.HomeShelf
@@ -26,6 +31,7 @@ import com.neonsong.app.data.repository.HomeRepository
 import com.neonsong.app.data.ytmusic.YtMusicAuthManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -117,32 +123,41 @@ class FeedRepository @Inject constructor(
     private val tasteProfileProvider: TasteProfileProvider,
     private val ytAuth: YtMusicAuthManager,
     private val playlistRepository: PlaylistRepository,
+    private val playStats: SongPlayStatsDao,
 ) {
+    private val enrichmentRequests = Semaphore(3)
+    private val resolvedArtistCache = java.util.concurrent.ConcurrentHashMap<String, FeedArtist>()
+    private val resolvedAlbumArtCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile private var cachedFeed: FeedData? = null
     @Volatile private var cachedKey: String? = null
+    @Volatile private var cachedAtMs: Long = 0L
 
     fun getCachedFeed(): FeedData? = cachedFeed
 
     suspend fun loadFeed(
         username: String?,
+        forceRefresh: Boolean = false,
         onUpdate: (FeedData) -> Unit = {},
     ): FeedData = coroutineScope {
         val connectionPre = ytAuth.awaitLoadedConnection()
         val cacheKey = "${username.orEmpty()}|$connectionPre"
         val previous = cachedFeed?.takeIf { cachedKey == cacheKey }
         previous?.let(onUpdate)
+        if (!forceRefresh && previous != null && (System.currentTimeMillis() - cachedAtMs) < FEED_CACHE_TTL_MS) {
+            return@coroutineScope previous
+        }
+        if (forceRefresh) {
+            innerTube.invalidateFeedCaches()
+        }
         val random = kotlin.random.Random(System.nanoTime())
+        val patternTask = async { playStats.listeningPattern() }
         val connection = connectionPre
         val isYtConnected = connection.isConnected
 
         val newReleasesDef = async(Dispatchers.IO) { cancellableRunCatching { innerTube.fetchNewReleases() }.getOrDefault(emptyList()) }
         val chartsDef = async(Dispatchers.IO) { cancellableRunCatching { innerTube.fetchCharts() }.getOrDefault(emptyList()) }
-        val homeMixesDef = async(Dispatchers.IO) { cancellableRunCatching { innerTube.fetchHomeMixes() }.getOrDefault(emptyList()) }
-        val homeSongsDef = async(Dispatchers.IO) {
-            if (isYtConnected) emptyList() else cancellableRunCatching { innerTube.fetchHomeSongs() }.getOrDefault(emptyList())
-        }
-        val homePageDef = async(Dispatchers.IO) {
-            cancellableRunCatching { innerTube.fetchHomePage(throwOnError = true) }
+        val homeBundleDef = async(Dispatchers.IO) {
+            cancellableRunCatching { innerTube.fetchHomeBundle(throwOnError = true) }
         }
 
         val ytTasteDef = async(Dispatchers.IO) {
@@ -189,15 +204,14 @@ class FeedRepository @Inject constructor(
 
         val releaseCandidates = newReleasesDef.await()
         val charts = chartsDef.await()
-        val homePlaylists = homeMixesDef.await().filter {
+        val homePageResult = homeBundleDef.await()
+        val homeBundle = homePageResult.getOrDefault(HomeBrowseBundle())
+        val homePlaylists = homeBundle.mixes.filter {
             it.id.startsWith("PL") || it.id.startsWith("RD") || it.id.startsWith("OLAK") || it.id == "LM"
         }
-        val homeSongs = homeSongsDef.await()
-        val homePageResult = homePageDef.await()
-        val homePage = homePageResult.getOrDefault(HomePage())
-        val nativeShelves = homePage.shelves.ifEmpty {
-            cancellableRunCatching { innerTube.fetchHomeShelves() }.getOrDefault(emptyList())
-        }
+        val homeSongs = if (isYtConnected) emptyList() else homeBundle.songs
+        val homePage = homeBundle.page
+        val nativeShelves = homePage.shelves
         val homeChips = homePage.chips
         val homeContinuationToken = homePage.continuationToken
         val recentTracks = recentTracksDef.await()
@@ -239,6 +253,7 @@ class FeedRepository @Inject constructor(
             (localQuickPicks + homeSongs).ifEmpty { previous?.quickPicks.orEmpty() }
         }
 
+        val pattern = patternTask.await()
         val affinity = tasteProfile?.artistAffinity.orEmpty()
         val previousPickIds = previous?.quickPicks.orEmpty().mapTo(mutableSetOf()) { it.videoId }
         fun trackScore(t: YouTubeMusicTrack, index: Int, sourceBoost: Double): Double {
@@ -248,8 +263,9 @@ class FeedRepository @Inject constructor(
             val hasArt = ArtworkNormalizer.isRealImage(t.artworkUrl)
             val positionDecay = 1.0 / (1.0 + index / 9.0)
             val jitter = random.nextDouble()
-            return aff * 60.0 + sourceBoost * 14.0 * positionDecay +
-                (if (hasVideo) 10.0 else -6.0) + (if (hasArt) 4.0 else 0.0) + jitter * 35.0 - (if (t.videoId in previousPickIds) 30.0 else 0.0)
+            return pattern.score(t.title, t.artist) + aff * 60.0 + sourceBoost * 14.0 * positionDecay +
+                (if (hasVideo) 10.0 else -6.0) + (if (hasArt) 4.0 else 0.0) + jitter * 14.0 -
+                (if (t.videoId.isNotBlank() && t.videoId in previousPickIds) 21.0 else 0.0)
         }
         fun <T> diversify(
             items: List<T>,
@@ -314,7 +330,8 @@ class FeedRepository @Inject constructor(
             ytAccountName = connection.accountName.takeIf { isYtConnected },
             userName = username,
             hasYtRecommendations = ytTaste?.feedTracks?.isNotEmpty() == true,
-            hasPersonalContent = tasteProfile?.hasPersonalSignals == true || ytLikedSongs.isNotEmpty() || ytRecentSongs.isNotEmpty(),
+            hasPersonalContent = pattern.hasHistory || tasteProfile?.hasPersonalSignals == true ||
+                ytLikedSongs.isNotEmpty() || ytRecentSongs.isNotEmpty(),
             nativeShelves = nativeShelves.ifEmpty { previous?.nativeShelves.orEmpty() },
             homeChips = homeChips.ifEmpty { previous?.homeChips.orEmpty() },
             homeContinuationToken = homeContinuationToken ?: previous?.homeContinuationToken,
@@ -363,12 +380,21 @@ class FeedRepository @Inject constructor(
             .shuffled(random)
 
         val discoverySeeds = (ytLikedSongs + ytRecentSongs + quickPicks).filter { it.videoId.isNotBlank() }
-            .shuffled(random).distinctBy { it.artist.lowercase() }.take(3)
+            .filterNot { pattern.skipped(it.title, it.artist) }
+            .distinctBy { it.videoId }.shuffled(random)
+            .maxByOrNull { pattern.score(it.title, it.artist) + random.nextDouble(8.0) }?.let(::listOf).orEmpty()
+        // The releases and albums shelves often need the same artist browse response.
+        val artistPages = FeedArtistPages(this) { id, name ->
+            enrichmentRequests.withPermit { innerTube.fetchArtistPage(id, name, includeFullTracklist = false) }
+        }
+
         val discoveryDef = async(Dispatchers.IO) {
             discoverySeeds.map { seed ->
                 async {
                     try {
-                        innerTube.fetchRelatedSongs(seed.videoId, limit = 30, prefetchStreams = false)
+                        enrichmentRequests.withPermit {
+                            innerTube.fetchRelatedSongs(seed.videoId, limit = 30, prefetchStreams = false)
+                        }
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (_: Exception) {
@@ -378,22 +404,38 @@ class FeedRepository @Inject constructor(
             }.awaitAll()
         }
 
+        val remainingArtistSearches = java.util.concurrent.atomic.AtomicInteger(MAX_COLD_ARTIST_SEARCHES)
         val topArtists = topArtistNames.map { name ->
             async(Dispatchers.IO) {
                 val trackArtwork = artistSignalTracks
                     .firstOrNull { ArtistHelper.splitArtists(it.artist).any { artist -> artist.equals(name, ignoreCase = true) } }
                     ?.artworkUrl
+                val cacheKey = name.trim().lowercase()
                 previous?.topArtists?.firstOrNull { it.name.equals(name, ignoreCase = true) && it.browseId != null }
-                    ?.let { return@async it }
-                val entity = cancellableRunCatching {
-                    innerTube.searchArtists(name, limit = 3)
-                        .firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
-                }.getOrNull()
+                    ?.let { cachedPrev ->
+                        resolvedArtistCache[cacheKey] = cachedPrev
+                        return@async cachedPrev
+                    }
+                resolvedArtistCache[cacheKey]?.let { cached ->
+                    return@async if (cached.artworkUrl == null && trackArtwork != null) {
+                        cached.copy(artworkUrl = trackArtwork)
+                    } else cached
+                }
+                val entity = if (remainingArtistSearches.getAndDecrement() > 0) {
+                    cancellableRunCatching {
+                        enrichmentRequests.withPermit { innerTube.searchArtists(name, limit = 3) }
+                            .firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+                    }.getOrNull()
+                } else null
                 FeedArtist(
                     name = name,
                     browseId = entity?.browseId,
                     artworkUrl = entity?.artworkUrl?.takeIf(ArtworkNormalizer::isRealImage) ?: trackArtwork,
-                )
+                ).also { artist ->
+                    if (!artist.browseId.isNullOrBlank()) {
+                        resolvedArtistCache[cacheKey] = artist
+                    }
+                }
             }
         }.awaitAll()
 
@@ -403,7 +445,7 @@ class FeedRepository @Inject constructor(
             .take(4).map { artist ->
                 async(Dispatchers.IO) {
                     val page = artist.browseId?.let { id ->
-                        cancellableRunCatching { innerTube.fetchArtistPage(id, artist.name) }.getOrNull()
+                        artistPages.get(id, artist.name)
                     }
                     (page?.albums.orEmpty() + page?.singles.orEmpty())
                         .filter { it.year == releaseYear && it.browseId.isNotBlank() }
@@ -422,6 +464,7 @@ class FeedRepository @Inject constructor(
         val familiarIds = (ytLikedSongs + ytRecentSongs + regularPicks).mapTo(mutableSetOf()) { it.videoId }
         val freshPool = (discoveryTracks + charts + homeSongs + ytQuickPicks)
             .filter { it.videoId.isNotBlank() && it.videoId !in familiarIds }
+            .filterNot { pattern.skipped(it.title, it.artist) }
             .distinctBy { it.videoId }.shuffled(random)
         val previousFreshIds = previous?.freshFinds.orEmpty().mapTo(mutableSetOf()) { it.videoId }
         val freshFinds = diversify(
@@ -432,6 +475,7 @@ class FeedRepository @Inject constructor(
         ).take(12)
         val previousMixIds = previous?.mixes.orEmpty().mapTo(mutableSetOf()) { it.seed.videoId }
         val mixes = (quickPicks + ytLikedSongs + discoveryTracks)
+            .filterNot { pattern.skipped(it.title, it.artist) }
             .filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }.shuffled(random)
             .sortedBy { it.videoId in previousMixIds }
             .distinctBy { ArtistHelper.primaryArtist(it.artist).trim().lowercase() }.take(8)
@@ -446,7 +490,7 @@ class FeedRepository @Inject constructor(
         // Mirrors quickPicks' trackScore jitter/previous-penalty pattern.
         val previousHeavyKeys = previous?.heavyRotation.orEmpty().mapTo(mutableSetOf()) { it.key }
         fun rotationJitter(t: GeneratedTrack): Double =
-            random.nextDouble() * 20.0 - (if (t.key in previousHeavyKeys) 20.0 else 0.0)
+            pattern.score(t.name, t.artist) + random.nextDouble() * 12.0 - (if (t.key in previousHeavyKeys) 18.0 else 0.0)
         val heavyCandidates = buildList {
             tasteProfile?.topTracksRaw?.forEachIndexed { i, t ->
                 val aff = ArtistHelper.splitArtists(t.artist).maxOfOrNull { affinity[it.trim().lowercase()] ?: 0.0 } ?: 0.0
@@ -518,7 +562,6 @@ class FeedRepository @Inject constructor(
         // An entry is shown only with a verified browseId, so tap always
         // opens that exact album and never a name-search guess.
         val albumArtworkRequests = Semaphore(4)
-        val artistPageRequests = Semaphore(3)
         val lastFmTopAlbums = lastFmTopAlbumsDef.await()
         fun isStrictAlbumMatch(
             candidateName: String,
@@ -539,44 +582,54 @@ class FeedRepository @Inject constructor(
         }
         val ytRealAlbums = topArtists
             .filter { !it.browseId.isNullOrBlank() }
-            .take(6)
+            .take(4)
             .map { artist ->
                 async(Dispatchers.IO) {
-                    artistPageRequests.withPermit {
-                        val browseId = artist.browseId?.takeIf(String::isNotBlank)
-                            ?: return@withPermit emptyList<FeedAlbum>()
-                        val page = cancellableRunCatching { innerTube.fetchArtistPage(browseId, artist.name) }.getOrNull()
-                        page?.albums.orEmpty()
-                            .filter { item ->
-                                item.browseId.isNotBlank() && item.title.isNotBlank() &&
-                                    (item.type == null || item.type.equals("Album", ignoreCase = true))
-                            }
-                            .take(3)
-                            .map { item ->
-                                // YT discography art is the cover; Last.fm top-album
-                                // art is the backup so the card never has no cover.
-                                val lastFmArt = lastFmArtByKey[
-                                    "${artist.name.trim().lowercase()}_${item.title.trim().lowercase()}",
-                                ]?.takeIf(ArtworkNormalizer::isRealImage)
-                                FeedAlbum(
-                                    title = item.title,
-                                    artist = artist.name,
-                                    artworkUrl = item.artworkUrl?.takeIf(ArtworkNormalizer::isRealImage)
-                                        ?: lastFmArt,
-                                    browseId = item.browseId,
-                                )
-                            }
-                    }
+                    val browseId = artist.browseId?.takeIf(String::isNotBlank)
+                        ?: return@async emptyList<FeedAlbum>()
+                    val page = artistPages.get(browseId, artist.name)
+                    page?.albums.orEmpty()
+                        .filter { item ->
+                            item.browseId.isNotBlank() && item.title.isNotBlank() &&
+                                (item.type == null || item.type.equals("Album", ignoreCase = true))
+                        }
+                        .take(3)
+                        .map { item ->
+                            // YT discography art is the cover; Last.fm top-album
+                            // art is the backup so the card never has no cover.
+                            val lastFmArt = lastFmArtByKey[
+                                "${artist.name.trim().lowercase()}_${item.title.trim().lowercase()}",
+                            ]?.takeIf(ArtworkNormalizer::isRealImage)
+                            FeedAlbum(
+                                title = item.title,
+                                artist = artist.name,
+                                artworkUrl = item.artworkUrl?.takeIf(ArtworkNormalizer::isRealImage)
+                                    ?: lastFmArt,
+                                browseId = item.browseId,
+                            )
+                        }
                 }
             }.awaitAll().flatten()
-        // Last.fm top albums → strict YT Music verification. No exact
-        // title+artist MPRE match = dropped, never guessed.
+        // Last.fm top albums → strict YT Music verification. Reuse previous
+        // matches first and bound uncached searches to keep startup snappy.
+        val previousAlbums = previous?.recentAlbums.orEmpty()
+        val remainingLastFmVerifySlots = (12 - ytRealAlbums.size).coerceIn(2, 4)
+        val remainingLastFmSearches = java.util.concurrent.atomic.AtomicInteger(remainingLastFmVerifySlots)
         val lastFmRealAlbums = lastFmTopAlbums
             .filter { it.name.isNotBlank() && it.artist.isNotBlank() }
             .distinctBy { "${it.artist.trim().lowercase()}_${it.name.trim().lowercase()}" }
-            .take(20)
+            .take(6)
             .map { topAlbum ->
                 async(Dispatchers.IO) {
+                    previousAlbums.firstOrNull { prev ->
+                        !prev.browseId.isNullOrBlank() && isStrictAlbumMatch(
+                            candidateName = prev.title,
+                            candidateArtist = prev.artist,
+                            wantTitle = topAlbum.name,
+                            wantArtist = topAlbum.artist,
+                        )
+                    }?.let { return@async it }
+                    if (remainingLastFmSearches.getAndDecrement() <= 0) return@async null
                     albumArtworkRequests.withPermit {
                         val candidates = cancellableRunCatching {
                             innerTube.searchAlbums("${topAlbum.name} ${topAlbum.artist}", limit = 5)
@@ -599,21 +652,50 @@ class FeedRepository @Inject constructor(
                     }
                 }
             }.awaitAll().filterNotNull()
+        val previousArtworkByBrowseId = previousAlbums
+            .mapNotNull { prev -> prev.browseId?.takeIf(String::isNotBlank)?.let { id -> id to prev.artworkUrl } }
+            .toMap()
         val recentAlbums = blend(ytRealAlbums, lastFmRealAlbums)
             .distinctBy { "${it.artist.trim().lowercase()}_${it.title.trim().lowercase()}" }
             .filter { !it.browseId.isNullOrBlank() }
-            // Cover-art backfill: a card without a real cover is dropped, so
-            // resolve the album page once to grab its artwork before dropping.
-            .take(20)
-            .map { album ->
-                async(Dispatchers.IO) {
-                    if (ArtworkNormalizer.isRealImage(album.artworkUrl)) {
-                        album
-                    } else albumArtworkRequests.withPermit {
-                        val pageArt = album.browseId?.takeIf(String::isNotBlank)?.let { id ->
-                            cancellableRunCatching { innerTube.fetchAlbumPage(id) }.getOrNull()?.artworkUrl
-                        }?.takeIf(ArtworkNormalizer::isRealImage)
-                        album.copy(artworkUrl = pageArt ?: album.artworkUrl)
+            // Cover-art backfill: reuse previously resolved art first and cap
+            // fresh album-page art lookups so feed loading stays bounded.
+            .take(12)
+            .let { albums ->
+                val withArtCount = albums.count {
+                    ArtworkNormalizer.isRealImage(it.artworkUrl) ||
+                        ArtworkNormalizer.isRealImage(previousArtworkByBrowseId[it.browseId]) ||
+                        ArtworkNormalizer.isRealImage(resolvedAlbumArtCache[it.browseId.orEmpty()])
+                }
+                var remainingBackfills = (12 - withArtCount).coerceIn(0, 3)
+                albums.map { album ->
+                    val existingArt = ArtworkNormalizer.isRealImage(album.artworkUrl)
+                    val cachedArt = if (!existingArt) {
+                        previousArtworkByBrowseId[album.browseId]?.takeIf(ArtworkNormalizer::isRealImage)
+                            ?: resolvedAlbumArtCache[album.browseId.orEmpty()]?.takeIf(ArtworkNormalizer::isRealImage)
+                    } else null
+                    val shouldFetch = !existingArt && cachedArt == null && remainingBackfills > 0
+                    if (shouldFetch) remainingBackfills--
+                    async(Dispatchers.IO) {
+                        when {
+                            existingArt -> {
+                                album.browseId?.let { id -> album.artworkUrl?.let { url -> resolvedAlbumArtCache[id] = url } }
+                                album
+                            }
+                            cachedArt != null -> album.copy(artworkUrl = cachedArt)
+                            !shouldFetch -> album
+                            else -> albumArtworkRequests.withPermit {
+                                val pageArt = album.browseId?.takeIf(String::isNotBlank)?.let { id ->
+                                    cancellableRunCatching {
+                                        innerTube.fetchAlbumPage(id, includeTracklist = false)
+                                    }.getOrNull()?.artworkUrl
+                                }?.takeIf(ArtworkNormalizer::isRealImage)
+                                if (pageArt != null && !album.browseId.isNullOrBlank()) {
+                                    resolvedAlbumArtCache[album.browseId] = pageArt
+                                }
+                                album.copy(artworkUrl = pageArt ?: album.artworkUrl)
+                            }
+                        }
                     }
                 }
             }.awaitAll()
@@ -648,7 +730,7 @@ class FeedRepository @Inject constructor(
         // recent + liked + top picks becomes "Because you listen to X".
         fun seedScore(t: YouTubeMusicTrack, boost: Double): Double {
             val aff = ArtistHelper.splitArtists(t.artist).maxOfOrNull { affinity[it.trim().lowercase()] ?: 0.0 } ?: 0.0
-            return aff * 50 + boost + (if (t.videoId.isNotBlank()) 8.0 else -10.0)
+            return pattern.score(t.title, t.artist) + aff * 50 + boost + (if (t.videoId.isNotBlank()) 8.0 else -10.0)
         }
         val seedCandidates = buildList {
             ytRecentSongs.forEach { add(it to seedScore(it, 12.0)) }
@@ -656,7 +738,8 @@ class FeedRepository @Inject constructor(
             quickPicks.take(6).forEach { add(it to seedScore(it, 6.0)) }
         }.sortedByDescending { it.second }
         val personalRadioSeed = discoveryResults.firstOrNull { it.second.isNotEmpty() }?.first
-            ?: seedCandidates.filter { it.first.videoId.isNotBlank() }.take(15).randomOrNull(random)?.first
+            ?: seedCandidates.filter { it.first.videoId.isNotBlank() && !pattern.skipped(it.first.title, it.first.artist) }
+                .distinctBy { it.first.videoId }.take(3).randomOrNull(random)?.first
             ?: heavyRotation.firstOrNull()?.takeIf { tasteProfile?.hasPersonalSignals == true }?.let { seed ->
                 try {
                     innerTube.findBestMatchOrNull(seed.name, seed.artist, prefetchStreams = false)
@@ -760,7 +843,7 @@ class FeedRepository @Inject constructor(
 
         val defaultTasteTags = listOf("Rock", "Indie", "Pop", "Electronic", "Hip-Hop", "R&B", "Synthwave", "Alternative")
         val tasteTags = tasteProfile?.topTags.orEmpty().take(8).ifEmpty { defaultTasteTags }
-        val hasPersonalContent = tasteProfile?.hasPersonalSignals == true ||
+        val hasPersonalContent = pattern.hasHistory || tasteProfile?.hasPersonalSignals == true ||
             ytRecentSongs.isNotEmpty() || ytLikedSongs.isNotEmpty() || recentTracks.isNotEmpty()
 
         val result = FeedData(
@@ -795,7 +878,28 @@ class FeedRepository @Inject constructor(
         ensureActive()
         cachedFeed = result
         cachedKey = cacheKey
+        cachedAtMs = System.currentTimeMillis()
         result
     }
 
+    private companion object {
+        const val FEED_CACHE_TTL_MS = 15 * 60_000L
+        const val MAX_COLD_ARTIST_SEARCHES = 4
+    }
+}
+
+/** A feed refresh shares successful browse responses between its shelves. */
+internal class FeedArtistPages(
+    scope: CoroutineScope,
+    private val fetch: suspend (String, String) -> ArtistPageData?,
+) {
+    private val pages = mutableMapOf<String, ArtistPageData>()
+    private val requests = SingleFlight<String, ArtistPageData?>(scope)
+
+    suspend fun get(id: String, name: String): ArtistPageData? =
+        requests.run(id, lookup = { pages[id] }, publish = { page ->
+            if (page != null) pages[id] = page
+        }) {
+            cancellableRunCatching { fetch(id, name) }.getOrNull()
+        }
 }

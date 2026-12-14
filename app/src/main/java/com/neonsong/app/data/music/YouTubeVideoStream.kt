@@ -1,6 +1,20 @@
 package com.neonsong.app.data.music
 
 /**
+ * Low-bandwidth YouTube storyboard mosaic sprite metadata used for
+ * static-image vs real-motion classification on Shorts and chorus previews.
+ */
+data class StoryboardFramesetInfo(
+    val urls: List<String>,
+    val totalCount: Int,
+    val framesPerPageX: Int,
+    val framesPerPageY: Int,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val durationPerFrameMs: Int,
+)
+
+/**
  * Metadata and signed direct playback URL for an extracted YouTube video stream.
  */
 data class YouTubeVideoStream(
@@ -17,6 +31,8 @@ data class YouTubeVideoStream(
     val durationMs: Long? = null,
     val requestHeaders: Map<String, String> = emptyMap(),
     val expiresAtEpochMs: Long? = null,
+    /** True when the container carries an embedded audio track (progressive muxed MP4/WebM). */
+    val hasAudio: Boolean = false,
 ) {
     val is60Fps: Boolean
         get() = (fps ?: 0) >= 50 || resolution?.contains("60") == true
@@ -39,6 +55,12 @@ data class YouTubeVideoStream(
      */
     val isWidescreen: Boolean
         get() = aspectRatio?.let { it >= 1.25f } == true
+
+    /**
+     * Portrait vertical streams (e.g., 9:16 YouTube Shorts / Spotify Canvas loops).
+     */
+    val isPortraitVertical: Boolean
+        get() = aspectRatio?.let { it in 0.40f..0.82f } == true
 
     val codecLabel: String?
         get() {
@@ -87,6 +109,16 @@ data class SyncedVideoStreamBundle(
     val availableStreams: List<YouTubeVideoStream>,
     val videoTitle: String? = null,
     val uploaderName: String? = null,
+    val isShortForm: Boolean = false,
+    val isUploaderVerified: Boolean = false,
+    val uploaderChannelId: String? = null,
+    val storyboard: StoryboardFramesetInfo? = null,
+    val detectedIntroOffsetMs: Long? = null,
+    val isOfficialMusicVideo: Boolean = false,
+    /** Progressive video+audio muxed streams preserved for single-URL targets like Google Cast. */
+    val muxedCastStreams: List<YouTubeVideoStream> = emptyList(),
+    /** Optional adaptive HLS playlist URL containing video + audio. */
+    val hlsUrl: String? = null,
 ) {
     /**
      * Picks the fastest-loading, crispest hardware-decoded stream for "Auto" mode:

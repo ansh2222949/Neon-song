@@ -59,6 +59,7 @@ object BotGuardTokenGenerator {
     // WebView churn + wasted network + slower first-play).
     private const val COLD_START_TIMEOUT_MS = 10_000L
     private const val WARM_TIMEOUT_MS = 3_000L
+    internal const val BOTGUARD_HTTP_TIMEOUT_MS = 2_000L
 
     // Consecutive full-bootstrap failures (WebView + Create + JS + GenerateIT)
     // mean the flow is systematically broken — e.g. YouTube changed a
@@ -67,14 +68,64 @@ object BotGuardTokenGenerator {
     // rebuilding a doomed WebView engine (network + memory churn) per song.
     // Any success resets; expiry retries once and re-arms only on failure.
     private const val BOOTSTRAP_FAILURE_THRESHOLD = 3
-    private const val BOOTSTRAP_COOLDOWN_MS = 15 * 60 * 1000L
-    @Volatile private var bootstrapCooldownUntilMs = 0L
-    private var consecutiveBootstrapFailures = 0
-    private var cooldownNotified = false
+    internal const val BOOTSTRAP_COOLDOWN_MS = 15 * 60 * 1000L
+    private val cooldown = BotGuardCooldownController()
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+    private class BotGuardHttpException(val code: Int, override val message: String) : java.io.IOException(message)
+
+    internal class BotGuardCooldownController(
+        private val nowMs: () -> Long = { System.currentTimeMillis() },
+    ) {
+        @Volatile var blockedUntilMs: Long = 0L
+            private set
+        private var consecutiveFailures: Int = 0
+        @Volatile var notificationLogged: Boolean = false
+
+        @Synchronized
+        fun isBlocked(): Boolean = nowMs() < blockedUntilMs
+
+        /**
+         * HTTP 401/403/429 immediately triggers the 15-min cooldown on the first
+         * failure so Watch does not burn a WebView + Create request per video.
+         */
+        @Synchronized
+        fun recordFailure(httpCode: Int? = null): Boolean {
+            consecutiveFailures++
+            val now = nowMs()
+            val immediate = httpCode == 401 || httpCode == 403 || httpCode == 429
+            if ((immediate || consecutiveFailures >= BOOTSTRAP_FAILURE_THRESHOLD) && now >= blockedUntilMs) {
+                blockedUntilMs = now + BOOTSTRAP_COOLDOWN_MS
+                val firstNotify = !notificationLogged
+                notificationLogged = true
+                return firstNotify
+            }
+            return false
+        }
+
+        @Synchronized
+        fun recordSuccess() {
+            consecutiveFailures = 0
+            blockedUntilMs = 0L
+            notificationLogged = false
+        }
+
+        @Synchronized
+        fun reset() {
+            consecutiveFailures = 0
+            blockedUntilMs = 0L
+            notificationLogged = false
+        }
+    }
+
+    internal val httpClient = OkHttpClient.Builder()
+        .connectTimeout(BOTGUARD_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(BOTGUARD_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(BOTGUARD_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .apply {
+            if (com.neonsong.app.BuildConfig.DEBUG) {
+                addInterceptor(com.neonsong.app.data.network.DebugApiTelemetry.interceptor())
+            }
+        }
         .build()
 
     private val mutex = Mutex()
@@ -87,6 +138,11 @@ object BotGuardTokenGenerator {
 
     private val playerTokenCache = LruCache<String, String>(200)
 
+    fun resetForNetworkChange() {
+        cooldown.reset()
+        playerTokenCache.evictAll()
+    }
+
     @MainThread
     fun initialize(context: Context) {
         if (appContext != null) return
@@ -94,27 +150,29 @@ object BotGuardTokenGenerator {
         Log.d(TAG, "BotGuard Token Generator initialized")
     }
 
-    suspend fun preWarm(sessionId: String = "neonsong_session") {
+    suspend fun preWarm(sessionId: String? = null) {
+        val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotBlank() } ?: return
         val ctx = appContext ?: return
-        if (permanentlyBroken || sessionId.isBlank() || !hasUsableWebView()) return
-        if (System.currentTimeMillis() < bootstrapCooldownUntilMs) return
+        if (permanentlyBroken || !hasUsableWebView()) return
+        if (cooldown.isBlocked()) return
         com.neonsong.app.util.cancellableRunCatching {
             withTimeoutOrNull(COLD_START_TIMEOUT_MS) {
-                ensureEngineReady(ctx, sessionId)
+                ensureEngineReady(ctx, cleanSessionId)
             }
         }
     }
 
     suspend fun mintToken(
         videoId: String,
-        sessionId: String = "neonsong_session",
+        sessionId: String?,
     ): PoTokenResult? {
+        val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val ctx = appContext ?: return null
         if (permanentlyBroken || !hasUsableWebView()) return null
-        if (System.currentTimeMillis() < bootstrapCooldownUntilMs) return null
+        if (cooldown.isBlocked()) return null
 
         mutex.withLock {
-            if (isEngineReadyForSession(sessionId)) {
+            if (isEngineReadyForSession(cleanSessionId)) {
                 val cachedPlayer = playerTokenCache.get(videoId)
                 val sessionToken = cachedSessionToken
                 if (cachedPlayer != null && sessionToken != null) {
@@ -123,11 +181,11 @@ object BotGuardTokenGenerator {
             }
         }
 
-        val timeout = if (!isEngineReadyForSession(sessionId)) COLD_START_TIMEOUT_MS else WARM_TIMEOUT_MS
+        val timeout = if (!isEngineReadyForSession(cleanSessionId)) COLD_START_TIMEOUT_MS else WARM_TIMEOUT_MS
 
         return try {
             withTimeoutOrNull(timeout) {
-                val result = mintTokenInternal(ctx, videoId, sessionId, forceNewEngine = false)
+                val result = mintTokenInternal(ctx, videoId, cleanSessionId, forceNewEngine = false)
                 mutex.withLock {
                     playerTokenCache.put(videoId, result.playerToken)
                 }
@@ -169,6 +227,9 @@ object BotGuardTokenGenerator {
     ): Triple<BotGuardEngine, String, Boolean> = mutex.withLock {
         val needsNew = forceNewEngine || !isEngineReadyForSession(sessionId)
         if (needsNew) {
+            if (cooldown.isBlocked()) {
+                throw IllegalStateException("BotGuard in cooldown")
+            }
             withContext(Dispatchers.Main) {
                 engine?.close()
             }
@@ -193,13 +254,11 @@ object BotGuardTokenGenerator {
                 engineSessionId = sessionId
                 cachedSessionToken = newSessionToken
                 engineReady = true
-                consecutiveBootstrapFailures = 0
-                bootstrapCooldownUntilMs = 0L
-                cooldownNotified = false
+                cooldown.recordSuccess()
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
-                recordBootstrapFailure()
+                recordBootstrapFailure(error)
                 throw error
             }
         }
@@ -208,21 +267,15 @@ object BotGuardTokenGenerator {
     }
 
     /** Mutex-guarded: only called from [getOrCreateEngine]'s locked section. */
-    private fun recordBootstrapFailure() {
-        consecutiveBootstrapFailures++
-        if (consecutiveBootstrapFailures >= BOOTSTRAP_FAILURE_THRESHOLD &&
-            System.currentTimeMillis() >= bootstrapCooldownUntilMs
-        ) {
-            bootstrapCooldownUntilMs = System.currentTimeMillis() + BOOTSTRAP_COOLDOWN_MS
-            if (!cooldownNotified) {
-                cooldownNotified = true
-                Log.w(
-                    TAG,
-                    "BotGuard bootstrap failed ${consecutiveBootstrapFailures}x in a row; " +
-                        "pausing PO-token minting for ${BOOTSTRAP_COOLDOWN_MS / 60_000} min " +
-                        "(playback continues via fallback resolvers)",
-                )
-            }
+    private fun recordBootstrapFailure(error: Throwable) {
+        val code = (error as? BotGuardHttpException)?.code
+        if (cooldown.recordFailure(code)) {
+            Log.w(
+                TAG,
+                "BotGuard bootstrap failed (${code?.let { "HTTP $it" } ?: "bootstrap error"}); " +
+                    "pausing PO-token minting for ${BOOTSTRAP_COOLDOWN_MS / 60_000} min " +
+                    "(playback continues via fallback resolvers)",
+            )
         }
     }
 
@@ -279,7 +332,12 @@ object BotGuardTokenGenerator {
                         .header("Sec-Fetch-Dest", "empty")
                         .post(requestBody)
                         .build()
-                    val response = httpClient.newCall(request).execute().use { it.body?.string().orEmpty() }
+                    val response = httpClient.newCall(request).execute().use { res ->
+                        if (!res.isSuccessful) {
+                            throw BotGuardHttpException(res.code, "BotGuard Create HTTP ${res.code}")
+                        }
+                        res.body?.string().orEmpty()
+                    }
                     val challengeJson = parseCreateChallenge(response)
 
                     withContext(Dispatchers.Main) {
@@ -323,7 +381,12 @@ object BotGuardTokenGenerator {
                         .header("Sec-Fetch-Dest", "empty")
                         .post(requestBody)
                         .build()
-                    val response = httpClient.newCall(request).execute().use { it.body?.string().orEmpty() }
+                    val response = httpClient.newCall(request).execute().use { res ->
+                        if (!res.isSuccessful) {
+                            throw BotGuardHttpException(res.code, "BotGuard GenerateIT HTTP ${res.code}")
+                        }
+                        res.body?.string().orEmpty()
+                    }
                     val (tokenU8, lifetimeSec) = parseIntegrityToken(response)
                     expiresAtMs = System.currentTimeMillis() + (lifetimeSec - 300L) * 1000L
 
@@ -433,7 +496,13 @@ object BotGuardTokenGenerator {
                 val webView = WebView(context.applicationContext).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    webViewClient = WebViewClient()
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    webViewClient = object : WebViewClient() {
+                        // Only the locally loaded bootstrap document may call the bridge.
+                        override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) = true
+                    }
                 }
                 val engine = BotGuardEngine(webView, readyDeferred)
                 webView.addJavascriptInterface(engine, JS_BRIDGE)

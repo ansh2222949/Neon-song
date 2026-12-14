@@ -68,7 +68,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,15 +76,15 @@ import com.neonsong.app.R
 import com.neonsong.app.data.local.HomeSection
 import com.neonsong.app.data.local.SettingsPreferences
 import com.neonsong.app.ui.common.EdgeToEdgeDialogWindow
-import com.neonsong.app.ui.common.ExpressiveGroup
-import com.neonsong.app.ui.common.GroupIconBadge
 import com.neonsong.app.ui.common.GroupPosition
+import com.neonsong.app.ui.common.SettingsHairlineDivider
+import com.neonsong.app.ui.common.SmoothOverlayVisibility
 import com.neonsong.app.ui.common.adaptiveContentWidth
 import com.neonsong.app.ui.common.groupShape
 import com.neonsong.app.ui.common.safeDrawingBottomPadding
+import com.neonsong.app.ui.theme.LiquidGlassPreset
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
 import com.neonsong.app.ui.theme.LocalLiquidGlassOverlayBackdrop
-import com.neonsong.app.ui.theme.LiquidGlassPreset
 import com.neonsong.app.ui.theme.SquircleShape
 import com.neonsong.app.ui.theme.liquidGlassChrome
 import com.neonsong.app.ui.theme.liquidGlassSurface
@@ -190,8 +189,6 @@ fun HomeSectionsScreen(
     val ytOrder by viewModel.ytMusicSectionsOrder.collectAsStateWithLifecycle()
     val visibleCount = HomeSection.entries.size - hidden.size
     var showYtMusicSheet by remember { mutableStateOf(false) }
-    val isDark = LocalIsDarkTheme.current
-    val primary = MaterialTheme.colorScheme.primary
     val listState = rememberLazyListState()
 
     SettingsGlassScaffold(
@@ -217,151 +214,49 @@ fun HomeSectionsScreen(
         LazyColumn(
             state = listState,
             contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .adaptiveContentWidth(maxWidth = 780.dp),
         ) {
-            // 1. YouTube Music Selection Bento Hero Card
-            item(key = "yt_music_selection_hero") {
-                val heroShape = remember { SquircleShape(26.dp) }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassSurface(
-                            shape = heroShape,
-                            borderWidth = 1.dp,
-                            accentTint = primary,
-                            alphaScale = 1.10f,
-                            interactive = true,
-                            onClick = { showYtMusicSheet = true },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GroupIconBadge(
-                            icon = Icons.Filled.Subscriptions,
-                            container = MaterialTheme.colorScheme.primaryContainer,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            size = 48.dp,
-                            iconSize = 24.dp,
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "YouTube Music Shelves",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                ) {
-                                    Text(
-                                        text = "Interactive",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Reorder feed shelves, toggle categories & curate your Home feed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowForwardIos,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+            item(key = "yt_music_selection_hero", contentType = "settings_group") {
+                SettingsGlassSection(title = "YouTube Music", edgeToEdge = true) {
+                    SettingsActionCard(
+                        icon = Icons.Filled.Subscriptions,
+                        iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        title = "YouTube Music Shelves",
+                        subtitle = "Reorder shelves & choose visible categories",
+                        onClick = { showYtMusicSheet = true },
+                        position = GroupPosition.SINGLE,
+                    )
                 }
             }
 
-            // 2. Main Native Home Sections List
-            item(key = "home_sections_list") {
+            item(key = "home_sections_list", contentType = "settings_group") {
                 SettingsGlassSection(
-                    title = "Home Screen Feed Modules",
-                    subtitle = stringResource(R.string.home_sections_desc),
+                    title = "Home Sections",
+                    edgeToEdge = true,
                 ) {
-                    ExpressiveGroup(rowCount = HomeSection.entries.size) { index, position ->
+                    SettingsGroup(rowCount = HomeSection.entries.size) { index, position ->
                         val section = HomeSection.entries[index]
                         val visible = section.id !in hidden
-                        val shape = groupShape(position)
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .liquidGlassSurface(
-                                    shape = shape,
-                                    borderWidth = 0.8.dp,
-                                    accentTint = if (visible) primary else Color.Unspecified,
-                                    alphaScale = if (visible) 1.0f else 0.68f,
-                                )
-                                .clip(shape)
-                                .clickable { viewModel.setSectionVisible(section, !visible) },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                GroupIconBadge(
-                                    icon = section.icon(),
-                                    container = if (visible) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    tint = if (visible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                    size = 42.dp,
-                                    iconSize = 20.dp,
-                                )
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(section.titleRes),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (visible) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = stringResource(section.subtitleRes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (visible) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Switch(
-                                    checked = visible,
-                                    onCheckedChange = { viewModel.setSectionVisible(section, it) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                        uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    ),
-                                )
-                            }
-                        }
+                        SettingsToggleCard(
+                            icon = section.icon(),
+                            iconContainer = if (visible) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            iconTint = if (visible) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            title = stringResource(section.titleRes),
+                            subtitle = stringResource(section.subtitleRes),
+                            checked = visible,
+                            onCheckedChange = { viewModel.setSectionVisible(section, it) },
+                            position = position,
+                        )
                     }
                 }
             }
         }
 
-        if (showYtMusicSheet) {
+        SmoothOverlayVisibility(visible = showYtMusicSheet, exitDurationMs = 240L) {
             YouTubeMusicSectionsSheet(
                 initialOrder = ytOrder,
                 initialHidden = ytHidden,
@@ -474,7 +369,11 @@ private fun YouTubeMusicSectionsSheet(
                     .heightIn(max = 520.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                itemsIndexed(currentSections, key = { _, s -> s }) { index, sectionName ->
+                itemsIndexed(
+                    items = currentSections,
+                    key = { _, s -> s },
+                    contentType = { _, _ -> "yt_shelf_item" },
+                ) { index, sectionName ->
                     val isVisible = sectionName !in currentHidden
                     val position = when {
                         currentSections.size == 1 -> GroupPosition.SINGLE

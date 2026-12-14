@@ -22,6 +22,8 @@ import com.neonsong.app.data.music.HomeShelfItem
 import com.neonsong.app.data.music.InnerTubeMusicApi
 import com.neonsong.app.data.music.YouTubeMusicTrack
 import com.neonsong.app.data.music.YouTubePlaylistSummary
+import com.neonsong.app.data.playlist.PlaylistRepository
+import com.neonsong.app.data.playlist.isSpotifyImport
 import com.neonsong.app.data.repository.HomeRepository
 import com.neonsong.app.data.ytmusic.YtMusicAuthManager
 import com.neonsong.app.playback.MusicPlayer
@@ -32,12 +34,18 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -59,11 +67,22 @@ data class FeedUiState(
     val isLoadingMore: Boolean = false,
     val pagedShelves: List<HomeShelf> = emptyList(),
     val chipShelves: List<HomeShelf> = emptyList(),
+    val chipThumbnails: Map<String, String> = emptyMap(),
     val chipContinuationToken: String? = null,
     val defaultContinuationToken: String? = null,
 ) {
     val isChipActive: Boolean get() = selectedChip != null
     val homeChips: List<HomeChip> get() = feedData.homeChips
+}
+
+// Keep the preview and the play action in sync, even on feeds with only native shelves.
+internal fun FeedData.radioSeeds(): Sequence<YouTubeMusicTrack> {
+    val shelfTracks = nativeShelves.asSequence()
+        .flatMap { it.items.asSequence() }
+        .mapNotNull { (it as? HomeShelfItem.Track)?.track }
+    return (sequenceOf(quickPicks, ytLikedSongs, freshFinds, ytRecentSongs, charts).flatten() + shelfTracks)
+        .filter { it.videoId.isNotBlank() }
+        .distinctBy { it.videoId }
 }
 
 @HiltViewModel
@@ -77,10 +96,15 @@ class FeedViewModel @Inject constructor(
     private val ytAuth: YtMusicAuthManager,
     private val homeRepository: HomeRepository,
     private val discoverRepository: DiscoverRepository,
+    playlistRepository: PlaylistRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = _uiState.asStateFlow()
+
+    val spotifyImports = playlistRepository.playlists.map { playlists ->
+        playlists.filter { it.isSpotifyImport }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _discoveryTracks = MutableStateFlow<List<GeneratedTrack>>(emptyList())
     val discoveryTracks: StateFlow<List<GeneratedTrack>> = _discoveryTracks.asStateFlow()
@@ -118,6 +142,8 @@ class FeedViewModel @Inject constructor(
     private var requestGeneration: Long = 0L
     private var lastLoadedMillis: Long = 0L
     private val seenContinuationTokens = HashSet<String>()
+    private val chipThumbnailCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var chipArtworkJob: kotlinx.coroutines.Job? = null
 
     init {
         loadDiscovery()
@@ -135,10 +161,12 @@ class FeedViewModel @Inject constructor(
                             isYtConnected = connection.isConnected,
                             ytAccountName = connection.accountName.takeIf { connection.isConnected },
                         ),
+                        chipThumbnails = cached?.let(::mergeCachedChipThumbnails).orEmpty(),
                         avatarUrl = current.avatarUrl,
                         customPhotoUri = current.customPhotoUri,
                     )
                 }
+                cached?.let(::refreshChipThumbnails)
                 loadFeed()
             }
         }
@@ -182,22 +210,14 @@ class FeedViewModel @Inject constructor(
 
     fun onVisible() {
         if (feedJob?.isActive == true) return
+        if (_uiState.value.isLoading && lastLoadedMillis == 0L) return
         val hasContent = _uiState.value.feedData.hasAnyContent()
         val stale = System.currentTimeMillis() - lastLoadedMillis > STALE_AFTER_MILLIS
         if (!hasContent || stale) refresh()
     }
 
     fun playInfiniteRadio() {
-        val feed = _uiState.value.feedData
-        val shelfTracks = feed.nativeShelves
-            .asSequence()
-            .flatMap { it.items.asSequence() }
-            .mapNotNull { (it as? HomeShelfItem.Track)?.track }
-            .toList()
-        val pool = (feed.quickPicks + feed.ytLikedSongs + feed.freshFinds + feed.ytRecentSongs + feed.charts + shelfTracks)
-            .filter { it.videoId.isNotBlank() }
-            .distinctBy { it.videoId }
-        val seed = pool.randomOrNull() ?: return
+        val seed = _uiState.value.feedData.radioSeeds().take(12).toList().randomOrNull() ?: return
 
         playbackLaunchJob?.cancel()
         playbackLaunchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -242,7 +262,7 @@ class FeedViewModel @Inject constructor(
             try {
                 val connection = ytAuth.awaitLoadedConnection()
                 val username = sessionPreferences.session.value.username.takeIf(String::isNotBlank)
-                val data = repository.loadFeed(username) { update ->
+                val data = repository.loadFeed(username, forceRefresh = refreshing) { update ->
                     ensureActive()
                     if (ytAuth.connection.value == connection &&
                         sessionPreferences.session.value.username.takeIf(String::isNotBlank) == username
@@ -251,10 +271,12 @@ class FeedViewModel @Inject constructor(
                             val hasContentNow = update.hasAnyContent() || current.feedData.hasAnyContent()
                             current.copy(
                                 feedData = update,
+                                chipThumbnails = current.chipThumbnails + mergeCachedChipThumbnails(update),
                                 defaultContinuationToken = update.homeContinuationToken ?: current.defaultContinuationToken,
                                 isLoading = if (hasContentNow) false else current.isLoading,
                             )
                         }
+                        refreshChipThumbnails(update)
                     }
                 }
                 ensureActive()
@@ -271,12 +293,14 @@ class FeedViewModel @Inject constructor(
                         isLoading = false,
                         isRefreshing = false,
                         feedData = data,
+                        chipThumbnails = it.chipThumbnails + mergeCachedChipThumbnails(data),
                         defaultContinuationToken = data.homeContinuationToken,
                         error = null,
                         avatarUrl = stats?.avatarUrl ?: it.avatarUrl,
                     )
                 }
                 lastLoadedMillis = System.currentTimeMillis()
+                refreshChipThumbnails(data)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
@@ -337,10 +361,19 @@ class FeedViewModel @Inject constructor(
                 val page = innerTube.fetchHomeChip(chip)
                 ensureActive()
                 if (requestGeneration != currentGen || _uiState.value.selectedChip != chip) return@launch
+                val chipArt = MoodChipArtworkResolver.extractFirstShelfArtwork(page.shelves)
+                if (chipArt != null) {
+                    chipThumbnailCache[MoodChipArtworkResolver.chipKey(chip)] = chipArt
+                }
                 _uiState.update {
                     it.copy(
                         isChipLoading = false,
                         chipShelves = page.shelves,
+                        chipThumbnails = if (chipArt != null) {
+                            it.chipThumbnails + (MoodChipArtworkResolver.chipKey(chip) to chipArt)
+                        } else {
+                            it.chipThumbnails
+                        },
                         chipContinuationToken = page.continuationToken,
                     )
                 }
@@ -435,6 +468,82 @@ class FeedViewModel @Inject constructor(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    private fun mergeCachedChipThumbnails(data: FeedData): Map<String, String> {
+        if (data.homeChips.isEmpty()) return emptyMap()
+        val matched = MoodChipArtworkResolver.matchChipArtworkFromFeed(data.homeChips, data)
+        matched.forEach { (key, url) -> chipThumbnailCache.putIfAbsent(key, url) }
+        val result = LinkedHashMap<String, String>()
+        for (chip in data.homeChips) {
+            val key = MoodChipArtworkResolver.chipKey(chip)
+            val resolved = chipThumbnailCache[key] ?: matched[key]
+            if (resolved != null) result[key] = resolved
+        }
+        return result
+    }
+
+    private fun refreshChipThumbnails(data: FeedData) {
+        val chips = data.homeChips
+        if (chips.isEmpty()) return
+        val matched = MoodChipArtworkResolver.matchChipArtworkFromFeed(chips, data)
+        matched.forEach { (key, url) -> chipThumbnailCache.putIfAbsent(key, url) }
+        val missingChips = chips
+            .distinctBy { MoodChipArtworkResolver.chipKey(it) }
+            .filter {
+                val key = MoodChipArtworkResolver.chipKey(it)
+                key.isNotEmpty() && !chipThumbnailCache.containsKey(key)
+            }
+            .take(12)
+        if (missingChips.isEmpty()) {
+            val snapshot = mergeCachedChipThumbnails(data)
+            if (snapshot.isNotEmpty()) {
+                _uiState.update { it.copy(chipThumbnails = it.chipThumbnails + snapshot) }
+            }
+            return
+        }
+
+        chipArtworkJob?.cancel()
+        chipArtworkJob = viewModelScope.launch(Dispatchers.IO) {
+            val semaphore = Semaphore(3)
+            coroutineScope {
+                missingChips.map { chip ->
+                    async {
+                        semaphore.withPermit {
+                            val key = MoodChipArtworkResolver.chipKey(chip)
+                            if (chipThumbnailCache.containsKey(key)) return@withPermit
+                            val thumbUrl = try {
+                                val chipArt = innerTube.fetchHomeChip(chip)
+                                    .let { page -> MoodChipArtworkResolver.extractFirstShelfArtwork(page.shelves) }
+                                chipArt ?: innerTube.searchSongs(
+                                    query = "${chip.title} mix",
+                                    limit = 2,
+                                    prefetchStreams = false,
+                                ).firstOrNull { track ->
+                                    com.neonsong.app.data.artwork.ArtworkNormalizer.isRealImage(track.artworkUrl)
+                                }?.artworkUrl
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (thumbUrl != null &&
+                                com.neonsong.app.data.artwork.ArtworkNormalizer.isRealImage(thumbUrl)
+                            ) {
+                                chipThumbnailCache[key] = thumbUrl
+                                _uiState.update { current ->
+                                    if (current.chipThumbnails[key] == thumbUrl) {
+                                        current
+                                    } else {
+                                        current.copy(chipThumbnails = current.chipThumbnails + (key to thumbUrl))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
         }
     }
@@ -707,6 +816,6 @@ class FeedViewModel @Inject constructor(
     )
 
     private companion object {
-        const val STALE_AFTER_MILLIS = 90_000L
+        const val STALE_AFTER_MILLIS = 10 * 60_000L
     }
 }

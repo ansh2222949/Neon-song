@@ -5,7 +5,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import com.neonsong.app.data.local.LyricsAnimation
+import com.neonsong.app.data.local.LyricsTextStyle
 import com.neonsong.app.data.lyrics.LyricLine
+import com.neonsong.app.data.lyrics.LyricsTranslationUiState
 import com.neonsong.app.features.lyrics.LyricsUiState
 import com.neonsong.app.playback.MusicPlayer
 import com.neonsong.app.playback.MusicPlayerState
@@ -27,8 +29,16 @@ fun LyricsPanel(
     onOpenLyricsOffset: (() -> Unit)? = null,
     lyricsFontScale: Float = 1.0f,
     onLyricsFontScaleChange: (Float) -> Unit = {},
+    translationState: LyricsTranslationUiState = LyricsTranslationUiState(),
+    onToggleTranslation: () -> Unit = {},
+    onTogglePronunciation: () -> Unit = {},
+    onSelectTranslationLang: (String) -> Unit = {},
+    onDisableLyricsAssist: () -> Unit = {},
+    onRetryTranslation: () -> Unit = {},
     modifier: Modifier = Modifier,
     lyricsOffsetMs: Long = 0L,
+    lyricsTextStyle: LyricsTextStyle = LyricsTextStyle.MATCH_DESIGN,
+    reactiveBounceEnabled: Boolean = true,
     primaryColor: Color = MaterialTheme.colorScheme.primary,
     secondaryColor: Color = MaterialTheme.colorScheme.secondary,
     tertiaryColor: Color = MaterialTheme.colorScheme.tertiary,
@@ -46,8 +56,16 @@ fun LyricsPanel(
         onOpenLyricsOffset = onOpenLyricsOffset,
         lyricsFontScale = lyricsFontScale,
         onLyricsFontScaleChange = onLyricsFontScaleChange,
+        translationState = translationState,
+        onToggleTranslation = onToggleTranslation,
+        onTogglePronunciation = onTogglePronunciation,
+        onSelectTranslationLang = onSelectTranslationLang,
+        onDisableLyricsAssist = onDisableLyricsAssist,
+        onRetryTranslation = onRetryTranslation,
         modifier = modifier,
         lyricsOffsetMs = lyricsOffsetMs,
+        lyricsTextStyle = lyricsTextStyle,
+        reactiveBounceEnabled = reactiveBounceEnabled,
         primaryColor = primaryColor,
         secondaryColor = secondaryColor,
         tertiaryColor = tertiaryColor,

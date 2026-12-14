@@ -266,8 +266,17 @@ class AutoEqController @Inject constructor(
         _currentDevice.value = device
         if (device == null || device.key == previous?.key) return
         scope.launch {
-            if (!autoPerDevice.value) return@launch
-            val saved = deviceProfiles.value[device.key] ?: return@launch
+            val prefs = data.first()
+            val persistedLastDevice = prefs[KEY_LAST_DEVICE]
+            store.edit { it[KEY_LAST_DEVICE] = device.key }
+            if (previous == null && (persistedLastDevice == null || persistedLastDevice == device.key)) {
+                return@launch
+            }
+            if (prefs[KEY_AUTO_DEVICE] == false) return@launch
+            val saved = prefs[KEY_DEVICES]
+                ?.let { raw -> runCatching { json.decodeFromString(deviceMapSerializer, raw) }.getOrNull() }
+                ?.get(device.key)
+                ?: return@launch
             Log.i(TAG, "Output ${device.label}: applying its AutoEQ profile")
             writeState(saved)
         }
@@ -312,5 +321,6 @@ class AutoEqController @Inject constructor(
         private val KEY_AUTO_DEVICE = booleanPreferencesKey("auto_per_device")
         private val KEY_DEVICES = stringPreferencesKey("device_profiles")
         private val KEY_DEVICE_LABELS = stringPreferencesKey("device_labels")
+        private val KEY_LAST_DEVICE = stringPreferencesKey("last_device_key")
     }
 }

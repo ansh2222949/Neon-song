@@ -222,14 +222,24 @@ object SyncedVideoClockSync {
     )
 
     /**
-     * Suggests a likely MV intro offset when an Official Music Video is 1.8s..12s longer than the studio track.
+     * Suggests the MV intro offset before actual music starts:
+     * manual user offset always wins, followed by SponsorBlock/chapter-detected offset,
+     * falling back to the 1.8s..12s bumper heuristic.
      */
     fun estimateIntroOffsetMs(
         audioDurationMs: Long,
         videoDurationMs: Long,
         manualOffsetMs: Long = 0L,
+        detectedIntroOffsetMs: Long? = null,
     ): Long {
         if (manualOffsetMs != 0L) return manualOffsetMs
+        if (detectedIntroOffsetMs != null && detectedIntroOffsetMs > 0L) {
+            return if (videoDurationMs > 5_000L) {
+                detectedIntroOffsetMs.coerceAtMost((videoDurationMs - 2_000L).coerceAtLeast(0L))
+            } else {
+                detectedIntroOffsetMs
+            }
+        }
         if (audioDurationMs <= 10_000L || videoDurationMs <= 10_000L) return 0L
         val diffMs = videoDurationMs - audioDurationMs
         return if (diffMs in 1_800L..12_000L) diffMs else 0L

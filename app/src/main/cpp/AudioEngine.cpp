@@ -182,8 +182,7 @@ bool AudioEngine::startLocked(std::int32_t preferredOutputSampleRate) {
             kProducerChunkFrames * 2U,
             static_cast<std::size_t>(std::max(targetDeviceBufferFrames, bufferCapacity)));
         const std::size_t maxStretchedInputFrames =
-            static_cast<std::size_t>(std::ceil(static_cast<double>(maxCallbackFrames_) * kMaxTimeRatio)) +
-            kWsolaPaddingFrames;
+            static_cast<std::size_t>(std::ceil(static_cast<double>(maxCallbackFrames_) * kMaxTimeRatio));
 
         for (auto& deck : decks_) {
             deck.producer.ring = std::make_unique<LockFreeRingBuffer<float>>(capacitySamples);
@@ -600,7 +599,6 @@ std::int64_t AudioEngine::writeDeckPcm(
 
     if (consumedFrames > 0) {
         deck.control.resamplerDrained.store(false, std::memory_order_release);
-        deck.control.framesWritten.fetch_add(consumedFrames, std::memory_order_release);
     }
     return static_cast<std::int64_t>(consumedFrames);
 }
@@ -630,10 +628,7 @@ std::size_t AudioEngine::writeProcessedPcm(
     if (writableFrames == 0) return 0;
 
     if (inputChannelCount == kOutputChannels) {
-        const std::size_t written =
-            ring->write(pcm, writableFrames * kOutputChannels) / kOutputChannels;
-        deck.control.framesWritten.fetch_add(written, std::memory_order_release);
-        return written;
+        return ring->write(pcm, writableFrames * kOutputChannels) / kOutputChannels;
     }
 
     std::size_t writtenFrames = 0;
@@ -651,7 +646,6 @@ std::size_t AudioEngine::writeProcessedPcm(
         writtenFrames += chunkWrittenFrames;
         if (chunkWrittenFrames != chunkFrames) break;
     }
-    deck.control.framesWritten.fetch_add(writtenFrames, std::memory_order_release);
     return writtenFrames;
 }
 
@@ -703,6 +697,11 @@ void AudioEngine::setSpatialImmersionStrength(float strength) noexcept {
     const float safe = sanitizeClamp(strength, 0.0F, 1.0F, 0.0F);
     oboeDsp_.setSpatialImmersionStrength(safe);
     mediaDsp_.setSpatialImmersionStrength(safe);
+}
+
+void AudioEngine::setSpatialTone(float bass, float treble) noexcept {
+    oboeDsp_.setSpatialTone(bass, treble);
+    mediaDsp_.setSpatialTone(bass, treble);
 }
 
 void AudioEngine::setHrtfHeadScale(float scale) noexcept {
@@ -1018,8 +1017,14 @@ void AudioEngine::renderChunkRt(float* output, std::size_t requestedFrames) noex
         const bool anyStillFeeding =
             (deckAActive && !decks_[kDeckA].control.resamplerDrained.load(std::memory_order_acquire)) ||
             (deckBActive && !decks_[kDeckB].control.resamplerDrained.load(std::memory_order_acquire));
-        if (maxAvailFrames == 0 ||
-            (anyStillFeeding && maxAvailFrames < prebufferFrames_ && prebufferWaitCallbacks_-- > 0)) {
+        const auto needsTailDrain = [](const Deck& deck) {
+            return deck.control.resamplerDrained.load(std::memory_order_acquire) &&
+                !deck.control.wsolaDrained.load(std::memory_order_acquire);
+        };
+        const bool draining = (deckAActive && needsTailDrain(decks_[kDeckA])) ||
+            (deckBActive && needsTailDrain(decks_[kDeckB]));
+        if (!draining && (maxAvailFrames == 0 ||
+            (anyStillFeeding && maxAvailFrames < prebufferFrames_ && prebufferWaitCallbacks_-- > 0))) {
             std::memset(output, 0, requestedFrames * kOutputChannels * sizeof(float));
             return;
         }
@@ -1118,10 +1123,10 @@ std::size_t AudioEngine::pullDeckFramesRt(
     const bool stretching = std::abs(ratio - 1.0F) > kRatioEpsilon;
     const std::size_t maxRingScratchFrames = deck.rt.ringScratch.size() / kOutputChannels;
     const std::size_t neededFrames = stretching
-        ? std::min(
+        ? std::min({
               maxRingScratchFrames,
-              static_cast<std::size_t>(std::ceil(static_cast<float>(requestedFrames) * ratio)) +
-                  kWsolaPaddingFrames)
+              deck.rt.stretcher.availableInputFrames(),
+              static_cast<std::size_t>(std::ceil(static_cast<double>(requestedFrames) * ratio))})
         : std::min(maxRingScratchFrames, requestedFrames);
 
     const std::size_t framesRead =
@@ -1132,7 +1137,8 @@ std::size_t AudioEngine::pullDeckFramesRt(
         const std::size_t maxOutFrames = std::min(
             requestedFrames,
             deck.rt.stretchedScratch.size() / kOutputChannels);
-        if (framesRead > 0) {
+        if (framesRead > 0 || ring->availableToRead() > 0 ||
+            !deck.control.resamplerDrained.load(std::memory_order_acquire)) {
             activeFrames = deck.rt.stretcher.process(
                 deck.rt.ringScratch.data(),
                 framesRead,
@@ -1140,7 +1146,7 @@ std::size_t AudioEngine::pullDeckFramesRt(
                 maxOutFrames);
             outSamples = deck.rt.stretchedScratch.data();
             deck.control.wsolaDrained.store(false, std::memory_order_release);
-        } else if (deck.control.resamplerDrained.load(std::memory_order_acquire)) {
+        } else {
             activeFrames = deck.rt.stretcher.flush(
                 deck.rt.stretchedScratch.data(),
                 maxOutFrames);

@@ -18,6 +18,15 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Target audio playback and known music players without requiring QUERY_ALL_PACKAGES -->
     <queries>
+        <package android:name="com.android.systemui" />
+        <package android:name="com.android.bluetooth" />
+        <package android:name="com.android.car.media" />
+        <package android:name="com.google.android.wearable.app" />
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.google.android.carprojection" />
+        <package android:name="com.google.android.apps.auto.repl" />
+        <package android:name="com.google.android.googlequicksearchbox" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:mimeType="audio/*" />
@@ -48,7 +57,9 @@
 
     <application
         android:name=".NeonSongApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:appCategory="audio"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -79,13 +90,6 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize"
             android:supportsPictureInPicture="true">
-
-            <!-- Launcher -->
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
 
             <!-- Music app discovery and external playback requests -->
             <intent-filter>
@@ -161,6 +165,61 @@
 
         </activity>
 
+        <!-- Only the launcher entries switch. Deep links and notification intents stay on MainActivity. -->
+        <activity-alias
+            android:name="com.neonsong.app.launcher.Classic"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.neonsong.app.launcher.Beru"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_beru"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.neonsong.app.launcher.Aurora"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_aurora"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.neonsong.app.launcher.Sunset"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sunset"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Only immutable in-app notification intents can reach this entry point. -->
+        <activity-alias
+            android:name="com.neonsong.app.NotificationEntry"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
+
 
         <!-- Native background music player service -->
         <service
@@ -172,13 +231,21 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="android.media.browse.MediaBrowserService" />
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
 
+        <!-- Isolated YouTube Watch background audio & lockscreen controls service -->
+        <service
+            android:name=".playback.WatchPlaybackService"
+            android:exported="false"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <receiver
-            android:name="androidx.media.session.MediaButtonReceiver"
-            android:exported="true">
+            android:name=".playback.PlaybackMediaButtonReceiver"
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>

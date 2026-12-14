@@ -66,12 +66,14 @@ fun DraggableDownloadOverlay(
     activeDownloadsCount: Int,
     latestProgressPercent: Int,
     modifier: Modifier = Modifier,
+    visible: Boolean = activeDownloadsCount > 0,
     onOpenDownloads: () -> Unit,
 ) {
+    val easeOut = remember { androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
     AnimatedVisibility(
-        visible = activeDownloadsCount > 0,
-        enter = fadeIn(tween(250)) + scaleIn(tween(250)),
-        exit = fadeOut(tween(250)) + scaleOut(tween(250)),
+        visible = visible,
+        enter = fadeIn(tween(220, easing = easeOut)) + scaleIn(tween(240, easing = easeOut), initialScale = 0.88f),
+        exit = fadeOut(tween(190, easing = easeOut)) + scaleOut(tween(200, easing = easeOut), targetScale = 0.88f),
         modifier = modifier.fillMaxSize(),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -97,8 +99,8 @@ fun DraggableDownloadOverlay(
             val animatedOffsetX by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = targetOffsetX,
                 animationSpec = androidx.compose.animation.core.spring(
-                    dampingRatio = 0.72f,
-                    stiffness = 420f,
+                    dampingRatio = 0.88f,
+                    stiffness = 440f,
                 ),
                 label = "downloadOrbSnapX",
             )

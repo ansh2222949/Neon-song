@@ -52,6 +52,7 @@ public:
     void setMonoBassEnabled(bool enabled) noexcept;
     void setSpatialImmersionEnabled(bool enabled) noexcept;
     void setSpatialImmersionStrength(float strength) noexcept;
+    void setSpatialTone(float bass, float treble) noexcept;
     void setHrtfHeadScale(float scale) noexcept;
     void setVocalInstrumentSeparation(float separation) noexcept;
     static void broadcastSpatialImmersionEnabled(bool enabled);
@@ -332,9 +333,11 @@ private:
 
         float hrtfHeadScale{kHrtfHeadScaleDefault};
 
-        float itdSideSamples{31.47F};
-        float itdRearSamples{18.27F};
-        float itdHeightSamples{12.92F};
+        struct ItdTap {
+            std::size_t frames{};
+            float fraction{};
+        };
+        std::array<ItdTap, 4> earDelays{};
         std::size_t itdWriteIdx{0U};
 
         std::array<std::array<float, kItdBufferSize>, 4> itdDelayL{};
@@ -376,14 +379,10 @@ private:
         std::array<float, 4> surroundPairStates{};
         float apStateL{0.0F};
         float apStateR{0.0F};
-        std::size_t delaySamplesL{542U};
-        std::size_t delaySamplesR{859U};
-        std::size_t delayTapRearL{331U};
-        std::size_t delayTapRearR{523U};
-        std::size_t delayTapHeightL{197U};
-        std::size_t delayTapHeightR{307U};
-        std::size_t delayTapSideL{127U};
-        std::size_t delayTapSideR{193U};
+        struct ReflectionTaps {
+            std::size_t lateL, lateR, rearL, rearR, heightL, heightR, sideL, sideR;
+        };
+        std::array<ReflectionTaps, 3> rooms{};
         std::size_t writeIdx{0U};
         std::array<float, kMaxDelaySamples> haasBufferL{};
         std::array<float, kMaxDelaySamples> haasBufferR{};
@@ -419,9 +418,12 @@ private:
             pinnaA3 = pinnaG * pinnaA2;
 
             const float maxItd = static_cast<float>(kItdMask - 2U);
-            itdSideSamples = std::clamp(static_cast<float>(sr * 0.0006557 * scale), 1.0F, maxItd);
-            itdRearSamples = std::clamp(static_cast<float>(sr * 0.0003807 * scale), 1.0F, maxItd);
-            itdHeightSamples = std::clamp(static_cast<float>(sr * 0.0002692 * scale), 1.0F, maxItd);
+            const auto tap = [&](double delaySeconds) -> ItdTap {
+                const float samples = std::clamp(static_cast<float>(sr * delaySeconds * scale), 1.0F, maxItd);
+                const auto whole = static_cast<std::size_t>(samples);
+                return {whole, samples - static_cast<float>(whole)};
+            };
+            earDelays = {tap(0.0003807), tap(0.0006557), tap(0.0002692), tap(0.0002692)};
         }
 
         void configure(double sampleRate, float headSizeScale = kHrtfHeadScaleDefault) noexcept {
@@ -437,22 +439,17 @@ private:
             hfDampAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 4200.0 / sr));
             vocalEnvAlpha = static_cast<float>(1.0 - std::exp(-1.0 / (sr * 0.012)));
 
-            delaySamplesL = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0127)), 1U, kDelayMask);
-            delaySamplesR = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0193)), 1U, kDelayMask);
-            delayTapRearL = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0079)), 1U, kDelayMask);
-            delayTapRearR = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0119)), 1U, kDelayMask);
-            delayTapHeightL = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0046)), 1U, kDelayMask);
-            delayTapHeightR = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0071)), 1U, kDelayMask);
-            delayTapSideL = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0027)), 1U, kDelayMask);
-            delayTapSideR = std::clamp<std::size_t>(
-                static_cast<std::size_t>(std::llround(sr * 0.0039)), 1U, kDelayMask);
+            // Fixed early reflections for Nearfield, Hall and Dome. Morph their outputs
+            // when the room changes so a moving delay head cannot pitch-bend the music.
+            constexpr double roomSizes[] = {0.55, 1.0, 1.55};
+            for (std::size_t i = 0; i < rooms.size(); ++i) {
+                const auto tap = [&](double ms) {
+                    const auto frames = static_cast<std::size_t>(std::llround(sr * roomSizes[i] * ms / 1000.0));
+                    return std::clamp<std::size_t>(frames, 1U, kDelayMask);
+                };
+                rooms[i] = {tap(12.7), tap(19.3), tap(7.9), tap(11.9),
+                            tap(4.6), tap(7.1), tap(2.7), tap(3.9)};
+            }
 
             updateHeadScale(sr, headSizeScale);
             clear();
@@ -506,12 +503,10 @@ private:
 
         [[nodiscard]] inline float readFractionalItd(
             const std::array<float, kItdBufferSize>& buffer,
-            float delaySamples) const noexcept {
-            const std::size_t intDelay = static_cast<std::size_t>(delaySamples);
-            const float frac = delaySamples - static_cast<float>(intDelay);
-            const std::size_t idx0 = (itdWriteIdx - intDelay) & kItdMask;
+            const ItdTap& tap) const noexcept {
+            const std::size_t idx0 = (itdWriteIdx - tap.frames) & kItdMask;
             const std::size_t idx1 = (idx0 - 1U) & kItdMask;
-            return buffer[idx0] + frac * (buffer[idx1] - buffer[idx0]);
+            return buffer[idx0] + tap.fraction * (buffer[idx1] - buffer[idx0]);
         }
 
         [[nodiscard]] inline float processPinna(
@@ -541,9 +536,7 @@ private:
             itdDelayL[pair][itdWriteIdx] = inL;
             itdDelayR[pair][itdWriteIdx] = inR;
 
-            const float itdTap = (pair == 0U) ? itdRearSamples
-                : (pair == 1U) ? itdSideSamples
-                : itdHeightSamples;
+            const auto& itdTap = earDelays[pair];
             const float contraDelayedFromL = readFractionalItd(itdDelayL[pair], itdTap);
             const float contraDelayedFromR = readFractionalItd(itdDelayR[pair], itdTap);
 
@@ -584,6 +577,7 @@ private:
             float strength,
             float vocalSeparation,
             bool isNativeAtmos,
+            float roomPosition,
             bool synthesizeBinauralBed = true) noexcept {
             const float rawStrength = std::clamp(strength, 0.0F, 1.0F);
             const float curvedStrength = rawStrength * (1.35F - 0.35F * rawStrength);
@@ -683,23 +677,23 @@ private:
             float virtual12BusR = 0.0F;
 
             if (synthesizeBinauralBed) {
-                const std::size_t readLateL = (writeIdx - delaySamplesL) & kDelayMask;
-                const std::size_t readLateR = (writeIdx - delaySamplesR) & kDelayMask;
-                const std::size_t readRearL = (writeIdx - delayTapRearL) & kDelayMask;
-                const std::size_t readRearR = (writeIdx - delayTapRearR) & kDelayMask;
-                const std::size_t readHeightL = (writeIdx - delayTapHeightL) & kDelayMask;
-                const std::size_t readHeightR = (writeIdx - delayTapHeightR) & kDelayMask;
-                const std::size_t readSideL = (writeIdx - delayTapSideL) & kDelayMask;
-                const std::size_t readSideR = (writeIdx - delayTapSideR) & kDelayMask;
-
-                const float delLateL = haasBufferL[readLateL];
-                const float delLateR = haasBufferR[readLateR];
-                const float delRearL = haasBufferL[readRearL];
-                const float delRearR = haasBufferR[readRearR];
-                const float delHeightL = haasBufferL[readHeightL];
-                const float delHeightR = haasBufferR[readHeightR];
-                const float delSideL = haasBufferL[readSideL];
-                const float delSideR = haasBufferR[readSideR];
+                const auto room = static_cast<std::size_t>(roomPosition);
+                const auto& from = rooms[room];
+                const auto& to = rooms[std::min(room + 1U, rooms.size() - 1U)];
+                const float fraction = roomPosition - static_cast<float>(room);
+                const auto reflection = [&](const auto& buffer, std::size_t a, std::size_t b) {
+                    const float first = buffer[(writeIdx - a) & kDelayMask];
+                    if (fraction == 0.0F) return first;
+                    return first + fraction * (buffer[(writeIdx - b) & kDelayMask] - first);
+                };
+                const float delLateL = reflection(haasBufferL, from.lateL, to.lateL);
+                const float delLateR = reflection(haasBufferR, from.lateR, to.lateR);
+                const float delRearL = reflection(haasBufferL, from.rearL, to.rearL);
+                const float delRearR = reflection(haasBufferR, from.rearR, to.rearR);
+                const float delHeightL = reflection(haasBufferL, from.heightL, to.heightL);
+                const float delHeightR = reflection(haasBufferR, from.heightR, to.heightR);
+                const float delSideL = reflection(haasBufferL, from.sideL, to.sideL);
+                const float delSideR = reflection(haasBufferR, from.sideR, to.sideR);
 
                 // Higher `sep` extracts more mid-channel instruments into the 12ch surround network
                 // while sending less lead vocal into the room reverb so vocals stay razor-sharp in front
@@ -824,7 +818,7 @@ private:
             chOut[1] += lfeSubFeed;
 
             // 3. Process Front L/R (ch 0 & 1) at +-30 deg azimuth
-            process(chOut[0], chOut[1], wet, strength, sep, true, false);
+            process(chOut[0], chOut[1], wet, strength, sep, true, 1.0F, false);
 
             // 4. Discrete Surround & Overhead Binaural Rendering (BL/BR, SL/SR, TFL/TFR, TBL/TBR)
             float binauralBusL = 0.0F;
@@ -930,6 +924,10 @@ private:
     };
 
     SpatialImmersionStage spatialImmersion_{};
+    std::atomic<float> targetSpatialBass_{0.0F}, targetSpatialTreble_{0.0F};
+    float spatialBassMix_{0.0F}, spatialTrebleMix_{0.0F};
+    float spatialBassAlpha_{0.0F}, spatialTrebleAlpha_{0.0F};
+    std::array<float, kMaxChannels> spatialBassState_{}, spatialTrebleState_{};
     std::atomic<bool> targetSpatialImmersionEnabled_{false};
     std::atomic<float> targetSpatialImmersionStrength_{0.85F};
     std::atomic<float> targetHrtfHeadScale_{kHrtfHeadScaleDefault};
@@ -939,6 +937,9 @@ private:
     float currentHrtfHeadScale_{kHrtfHeadScaleDefault};
     float appliedHrtfHeadScale_{kHrtfHeadScaleDefault};
     float currentSpatialWet_{0.0F};
+    float currentSpatialStrength_{0.85F};
+    float currentRoomPosition_{1.0F};
+    float currentVocalSeparation_{kVocalSeparationDefault};
     ParametricEq parametricEq_{};
 
     void applyClarityTrim(std::size_t stage, float trimDb) noexcept;

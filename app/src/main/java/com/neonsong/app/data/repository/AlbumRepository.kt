@@ -33,6 +33,7 @@ class AlbumRepository @Inject constructor(
         albumTitle: String,
         artistName: String = "",
         browseId: String? = null,
+        playing: PlayableTrack? = null,
         onLoaded: (AlbumPageData) -> Unit = {},
     ): AlbumPageData = withContext(Dispatchers.IO) {
         val cleanTitle = albumTitle.trim()
@@ -43,26 +44,36 @@ class AlbumRepository @Inject constructor(
         // lookup can never leave the screen on its spinner forever — a
         // timeout surfaces as an error with Retry instead.
         val loaded = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
-            var targetBrowseId = browseId?.takeIf {
+            val targetBrowseId = browseId?.takeIf {
                 it.startsWith("MPRE") || it.startsWith("VL") || it.startsWith("OLAK") || it.startsWith("PL")
             }
 
-            // 1. Resolve browseId if missing
-            if (targetBrowseId == null) {
-                val query = if (cleanArtist.isNotBlank()) "$cleanTitle $cleanArtist" else cleanTitle
-                val searchResults = cancellableRunCatching { innerTube.searchAlbums(query, limit = 5) }.getOrNull().orEmpty()
-                val match = searchResults.firstOrNull { it.name.equals(cleanTitle, ignoreCase = true) }
-                    ?: searchResults.firstOrNull()
-                targetBrowseId = match?.browseId
-            }
-            val resolvedId = targetBrowseId
+            val identity = AlbumIdentity(cleanTitle, cleanArtist, playing)
 
             coroutineScope {
                 // Load InnerTube album data in parallel with Last.fm metadata
                 val innerTubeDeferred = async {
-                    cancellableRunCatching {
-                        resolvedId?.let { innerTube.fetchAlbumPage(it, albumTitleFallback = cleanTitle, artistFallback = cleanArtist) }
+                    suspend fun fetch(id: String) = cancellableRunCatching {
+                        innerTube.fetchAlbumPage(id, albumTitleFallback = cleanTitle, artistFallback = cleanArtist)
                     }.getOrNull()
+                    // Known album IDs come directly from the catalog. For a track menu
+                    // lookup, verify the title before opening or displaying a search hit.
+                    if (targetBrowseId != null) return@async fetch(targetBrowseId)
+                    val withArtist = "$cleanTitle $cleanArtist".trim()
+                    val queries = if (identity.isSoundtrack) listOf(cleanTitle, withArtist) else listOf(withArtist, cleanTitle)
+                    val tried = mutableSetOf<String>()
+                    for (query in queries.distinct()) {
+                        val candidates = cancellableRunCatching { innerTube.searchAlbums(query, limit = 12) }
+                            .getOrNull().orEmpty().filter { it.browseId.isNotBlank() && identity.sameTitle(it.name) }
+                            .sortedByDescending { identity.sameArtist(it.artist) }
+                        for (candidate in candidates) {
+                            if (tried.size >= 3) break
+                            if (!tried.add(candidate.browseId)) continue
+                            val page = fetch(candidate.browseId) ?: continue
+                            if (identity.matches(page)) return@async page
+                        }
+                    }
+                    null
                 }
 
                 val lastFmDeferred = async {
@@ -71,8 +82,21 @@ class AlbumRepository @Inject constructor(
                     } else null
                 }
 
-                val ytData = innerTubeDeferred.await()
-                ytData?.takeIf { it.tracks.isNotEmpty() }?.let(onLoaded)
+                val result = innerTubeDeferred.await()
+                val songs = if (result?.tracks.isNullOrEmpty()) {
+                    val query = listOf(result?.title ?: cleanTitle, result?.artist ?: cleanArtist)
+                        .filter { it.isNotBlank() }.joinToString(" ")
+                    cancellableRunCatching { innerTube.searchSongs(query, limit = 25) }.getOrDefault(emptyList())
+                } else emptyList()
+                val linkedId = targetBrowseId ?: identity.linkedAlbum(songs)
+                val linkedPage = if (linkedId != null && linkedId != result?.browseId && targetBrowseId == null) {
+                    cancellableRunCatching {
+                        innerTube.fetchAlbumPage(linkedId, albumTitleFallback = cleanTitle, artistFallback = cleanArtist)
+                    }.getOrNull()?.takeIf {
+                        it.browseId == linkedId && it.tracks.isNotEmpty() && identity.sameTitle(it.title)
+                    }
+                } else null
+                val ytData = linkedPage ?: result
 
                 val finalTitle = ytData?.title?.takeIf(String::isNotBlank) ?: cleanTitle.ifBlank { "Album" }
                 val finalArtist = ytData?.artist?.takeIf(String::isNotBlank) ?: cleanArtist.ifBlank { "Various Artists" }
@@ -82,23 +106,15 @@ class AlbumRepository @Inject constructor(
 
                 var tracks = ytData?.tracks.orEmpty()
 
-                // Fallback: only when the album page itself yielded no tracks,
-                // and only with songs strictly matching this album/artist.
-                // Mapping raw search hits 1:1 used to render a single random
-                // song (or unrelated songs) as the whole "tracklist".
+                // A release ID can span several singers. Without one require both credits and title.
                 if (tracks.isEmpty() && finalTitle.isNotBlank()) {
-                    val songs = cancellableRunCatching {
-                        innerTube.searchSongs("$finalTitle $finalArtist", limit = 20)
-                    }.getOrDefault(emptyList())
-
                     tracks = songs.filter { track ->
                         if (track.videoId.isBlank()) return@filter false
-                        val artistOk = track.artist.equals(finalArtist, ignoreCase = true) ||
-                            com.neonsong.app.util.ArtistHelper.splitArtists(track.artist)
-                                .any { it.equals(finalArtist, ignoreCase = true) } ||
-                            finalArtist.contains(track.artist, ignoreCase = true) ||
-                            track.artist.equals("Unknown artist", ignoreCase = true)
-                        val albumOk = track.album.equals(finalTitle, ignoreCase = true) ||
+                        if (linkedId?.startsWith("MPRE") == true && track.albumBrowseId != null) {
+                            return@filter track.albumBrowseId == linkedId
+                        }
+                        val artistOk = identity.sameArtist(track.artist) || track.artist.equals(finalArtist, true)
+                        val albumOk = identity.sameTitle(track.album) || track.album.equals(finalTitle, ignoreCase = true) ||
                             (track.album.isNullOrBlank() && track.title.equals(finalTitle, ignoreCase = true))
                         artistOk && albumOk
                     }.map { track ->
@@ -123,8 +139,8 @@ class AlbumRepository @Inject constructor(
                     title = finalTitle,
                     artist = finalArtist,
                     artistBrowseId = ytData?.artistBrowseId,
-                    browseId = resolvedId.orEmpty(),
-                    artworkUrl = artwork,
+                    browseId = ytData?.browseId ?: linkedId.orEmpty(),
+                    artworkUrl = artwork ?: tracks.firstOrNull()?.artworkUrl,
                     releaseYear = releaseYear,
                     trackCountText = if (tracks == ytData?.tracks) ytData?.trackCountText else null,
                     durationText = ytData?.durationText,

@@ -4,7 +4,7 @@ import android.util.Log
 import com.neonsong.app.data.local.EQ_MAX_GAIN_DB
 import com.neonsong.app.data.local.EqualizerPreferences
 import com.neonsong.app.data.local.SettingsPreferences
-import com.neonsong.app.data.local.SpatialImmersionPreset
+import com.neonsong.app.data.local.SpatialTone
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -75,6 +75,7 @@ class NativeAudioEngine @Inject constructor(
                 var lastMonoBass: Boolean? = null
                 var lastSpatialEnabled: Boolean? = null
                 var lastSpatialStrength: Float? = null
+                var lastTone: SpatialTone? = null
 
                 settingsPreferences.settings.collect { s ->
                     if (s.isStudioMasterClarityEnabled != lastClarity) {
@@ -105,7 +106,11 @@ class NativeAudioEngine @Inject constructor(
                         lastSpatialEnabled = s.spatialImmersionEnabled
                         if (!systemFlattened) setSpatialImmersionEnabled(s.spatialImmersionEnabled)
                     }
-                    val strength = SpatialImmersionPreset.fromId(s.spatialImmersionPreset.id).strength
+                    if (s.spatialTone != lastTone) {
+                        lastTone = s.spatialTone
+                        setSpatialTone(s.spatialTone)
+                    }
+                    val strength = s.spatialImmersionPreset.strength
                     if (strength != lastSpatialStrength) {
                         lastSpatialStrength = strength
                         if (!systemFlattened) setSpatialImmersionStrength(strength)
@@ -176,6 +181,10 @@ class NativeAudioEngine @Inject constructor(
     fun setSpatialImmersionEnabled(enabled: Boolean) {
         if (systemFlattened) return
         withHandle(Unit) { nativeSetSpatialImmersionEnabled(it, enabled) }
+    }
+
+    fun setSpatialTone(tone: SpatialTone) {
+        if (!systemFlattened) withHandle(Unit) { nativeSetSpatialTone(it, tone.bass, tone.treble) }
     }
 
     fun setSpatialImmersionStrength(strength: Float) {
@@ -645,6 +654,7 @@ class NativeAudioEngine @Inject constructor(
     private external fun nativeSetMonoBassEnabled(handle: Long, enabled: Boolean)
     private external fun nativeSetSpatialImmersionEnabled(handle: Long, enabled: Boolean)
     private external fun nativeSetSpatialImmersionStrength(handle: Long, strength: Float)
+    private external fun nativeSetSpatialTone(handle: Long, bass: Float, treble: Float)
     private external fun nativeSetHrtfHeadScale(handle: Long, scale: Float)
     private external fun nativeGetHrtfHeadScale(handle: Long): Float
     private external fun nativeIsSpatialImmersionEnabled(handle: Long): Boolean

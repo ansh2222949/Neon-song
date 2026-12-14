@@ -42,10 +42,11 @@ object NeonSpacing {
 val LocalBottomChromePadding = compositionLocalOf { 120.dp }
 
 // 1. Specular 3D Glass Edge (Flat M3 border ki jagah)
+@Composable
 fun Modifier.neonGlassSurface(
     shape: Shape,
     tint: Color = Color.White.copy(alpha = 0.08f),
-): Modifier = this
+): Modifier = if (LocalFullDarkAmoled.current) clip(shape).background(Color.Black) else this
     .clip(shape)
     .background(tint)
     .border(
@@ -70,7 +71,11 @@ fun Modifier.neonTactileClick(
     val isPressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
+        animationSpec = if (isPressed) {
+            com.neonsong.app.ui.common.ExpressiveMotion.FloatPressSpring
+        } else {
+            com.neonsong.app.ui.common.ExpressiveMotion.FloatReleaseSpring
+        },
         label = "neonScale",
     )
     return this

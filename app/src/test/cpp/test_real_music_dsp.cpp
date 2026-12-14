@@ -260,6 +260,7 @@ int main() {
 
     const auto& sourceAudio = decodedTracks[0]; // Kenshi Yonezu - IRIS OUT (Lossless FLAC)
     const size_t testFrames = static_cast<size_t>(sourceAudio.sampleRate * 5.0); // 5 seconds chunk
+    if (sourceAudio.samples.size() / 2 < testFrames) return 1;
     std::vector<float> inputSlice(sourceAudio.samples.begin(), sourceAudio.samples.begin() + testFrames * 2);
     double inputRms = computeRms(inputSlice.data(), inputSlice.size());
 
@@ -348,6 +349,7 @@ int main() {
 
         // Queue 4 seconds of Deck B into the ring buffer
         const size_t deckBFrames = 48000 * 4;
+        if (deckA.samples.size() / 2 < 96000 || deckB.samples.size() / 2 < deckBFrames) return 1;
         size_t writtenToDeckB = mixEngine.writeDeckBPcm(deckB.samples.data(), deckBFrames);
         std::printf("  Prebuffered %zu frames into AutoMix Deck B\n", writtenToDeckB);
 

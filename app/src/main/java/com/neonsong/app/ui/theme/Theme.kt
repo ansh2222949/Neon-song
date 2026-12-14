@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.neonsong.app.data.local.AccentMode
+import com.neonsong.app.data.local.PageBackgroundStyle
 import com.neonsong.app.data.repository.ThemeUiState
 import com.neonsong.app.util.HapticManager
 import com.neonsong.app.util.LocalHapticManager
@@ -33,6 +34,24 @@ import com.neonsong.app.data.local.ThemeMode
 
 /** Shared composition local indicating whether the active theme is dark mode. */
 val LocalIsDarkTheme = staticCompositionLocalOf { true }
+
+val LocalFullDarkAmoled = staticCompositionLocalOf { false }
+
+val LocalPageBackgroundStyle = staticCompositionLocalOf { PageBackgroundStyle.SONG_REACTIVE }
+
+internal fun ColorScheme.flatBlackSurfaces() = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceBright = Color.Black,
+    surfaceVariant = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color.Black,
+    surfaceContainer = Color.Black,
+    surfaceContainerHigh = Color.Black,
+    surfaceContainerHighest = Color.Black,
+    surfaceTint = Color.Black,
+)
 
 val LocalIsAmoled = staticCompositionLocalOf { false }
 
@@ -81,7 +100,7 @@ fun NeonSongTheme(
     content: @Composable () -> Unit,
 ) {
     val isSystemDark = isSystemInDarkTheme()
-    val isDark = when (themeState.themeMode) {
+    val isDark = themeState.fullDarkAmoled || when (themeState.themeMode) {
         ThemeMode.SYSTEM -> isSystemDark
         ThemeMode.DARK, ThemeMode.AMOLED -> true
         ThemeMode.LIGHT -> false
@@ -133,11 +152,11 @@ fun NeonSongTheme(
         }
     }
 
-    val isAmoled = isDark && (themeState.amoled || themeState.themeMode == ThemeMode.AMOLED)
+    val isAmoled = themeState.fullDarkAmoled || isDark && (themeState.amoled || themeState.themeMode == ThemeMode.AMOLED)
     val shapeScale = clampCornerScale(themeState.cornerScale)
     val scaledShapes = remember(shapeScale) { neonShapesForScale(shapeScale) }
     val cornerTokens = remember(shapeScale) { NeonCornerTokens(shapeScale) }
-    val animatedColorScheme = activeColorScheme.animateSmoothly()
+    val animatedColorScheme = if (themeState.fullDarkAmoled) activeColorScheme.flatBlackSurfaces() else activeColorScheme.animateSmoothly()
 
     MaterialTheme(
         colorScheme = animatedColorScheme,
@@ -149,7 +168,9 @@ fun NeonSongTheme(
             color = MaterialTheme.colorScheme.background,
         ) {
             CompositionLocalProvider(
-                LocalLiquidGlass provides themeState.liquidGlass,
+                LocalFullDarkAmoled provides themeState.fullDarkAmoled,
+                LocalPageBackgroundStyle provides themeState.pageBackgroundStyle,
+                LocalLiquidGlass provides (themeState.liquidGlass && !themeState.fullDarkAmoled),
                 LocalIsDarkTheme provides isDark,
                 LocalIsAmoled provides isAmoled,
                 LocalShapeScale provides shapeScale,

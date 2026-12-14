@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -56,23 +57,45 @@ class SpotifyPlaylistImporter @Inject constructor(
      * @param fallbackTitle title used when the page carries no playlist name.
      */
     internal fun parseEmbedPage(html: String, fallbackTitle: String = "Spotify Playlist"): ExternalPlaylistResult {
-        val payload = NEXT_DATA.find(html)?.groupValues?.getOrNull(1)?.let(::unescapeHtml)
+        val payload = NEXT_DATA.find(html)?.groupValues?.getOrNull(1)
         if (payload.isNullOrBlank()) {
             Log.w(TAG, "No __NEXT_DATA__ payload in Spotify embed page")
             return emptyResult(fallbackTitle)
         }
         val root = try {
-            json.parseToJsonElement(payload)
+            json.parseToJsonElement(if (payload.trimStart().startsWith("{&quot;")) unescapeHtml(payload) else payload)
         } catch (e: Exception) {
             Log.w(TAG, "Unreadable __NEXT_DATA__ JSON", e)
             return emptyResult(fallbackTitle)
         }
+        val entity = (root as? JsonObject)?.get("props") as? JsonObject
+        val page = entity?.get("pageProps") as? JsonObject
+        val state = page?.get("state") as? JsonObject
+        val data = state?.get("data") as? JsonObject
+        val playlist = data?.get("entity") as? JsonObject
+        val trackList = playlist?.get("trackList") as? JsonArray
+        if (playlist != null && trackList != null) {
+            val cover = playlist["coverArt"] as? JsonObject
+            val sources = cover?.get("sources") as? JsonArray
+            return ExternalPlaylistResult(
+                source = ExternalPlaylistSource.SPOTIFY,
+                title = (playlist.text("title") ?: playlist.text("name")).orEmpty().clean().ifBlank { fallbackTitle },
+                artworkUrl = sources?.firstNotNullOfOrNull { (it as? JsonObject)?.text("url") },
+                rows = trackList.mapNotNull { item ->
+                    val track = item as? JsonObject ?: return@mapNotNull null
+                    val name = track.text("title")?.clean()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                    if (track.text("uri")?.startsWith(SPOTIFY_TRACK_URI) != true) return@mapNotNull null
+                    ExternalTrackRow(name, track.text("subtitle").orEmpty().clean())
+                },
+            )
+        }
+
         var title: String? = null
         val rows = mutableListOf<ExternalTrackRow>()
         val seenUris = mutableSetOf<String>()
         walk(root) parseRow@{ element ->
             val uri = element.text("uri") ?: return@parseRow
-            val name = element.text("title") ?: return@parseRow
+            val name = element.text("title") ?: element.text("name") ?: return@parseRow
             when {
                 uri.startsWith(SPOTIFY_PLAYLIST_URI) -> {
                     if (title == null) title = name.clean()
@@ -102,6 +125,7 @@ class SpotifyPlaylistImporter @Inject constructor(
      */
     suspend fun fetchPlaylist(urlOrId: String): ExternalPlaylistResult = withContext(Dispatchers.IO) {
         val id = ExternalPlaylistLink.extractId(urlOrId, ExternalPlaylistSource.SPOTIFY)
+            ?: expandShortLink(urlOrId)
             ?: throw IllegalArgumentException("That does not look like a Spotify playlist link.")
         val request = Request.Builder()
             .url("$EMBED_BASE$id")
@@ -126,7 +150,10 @@ class SpotifyPlaylistImporter @Inject constructor(
      * them so the UI can report "N of M matched".
      */
     suspend fun fetchAndMatch(urlOrId: String): ExternalImportResult = withContext(Dispatchers.IO) {
-        val playlist = fetchPlaylist(urlOrId)
+        matchPlaylist(fetchPlaylist(urlOrId))
+    }
+
+    internal suspend fun matchPlaylist(playlist: ExternalPlaylistResult): ExternalImportResult = withContext(Dispatchers.IO) {
         val rows = playlist.rows
         val limiter = Semaphore(4)
         val tracks = coroutineScope {
@@ -161,6 +188,15 @@ class SpotifyPlaylistImporter @Inject constructor(
         )
     }
 
+    private fun expandShortLink(input: String): String? {
+        val url = input.trim().toHttpUrlOrNull() ?: return null
+        if (url.scheme != "https" || url.host !in setOf("spotify.link", "spotify.app.link")) return null
+        val request = Request.Builder().url(url).header("User-Agent", DESKTOP_USER_AGENT).build()
+        return client.newCall(request).execute().use { response ->
+            ExternalPlaylistLink.extractId(response.request.url.toString(), ExternalPlaylistSource.SPOTIFY)
+        }
+    }
+
     /** Depth-first walk over the parsed JSON tree, visiting every object once. */
     private fun walk(root: JsonElement, visit: (JsonObject) -> Unit) {
         val pending = mutableListOf(root)
@@ -170,7 +206,7 @@ class SpotifyPlaylistImporter @Inject constructor(
                     visit(current)
                     pending.addAll(current.values)
                 }
-                is JsonArray -> pending.addAll(current)
+                is JsonArray -> pending.addAll(current.asReversed())
                 else -> Unit
             }
         }

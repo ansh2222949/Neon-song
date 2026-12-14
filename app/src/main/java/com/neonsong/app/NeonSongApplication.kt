@@ -52,6 +52,10 @@ class NeonSongApplication : Application(), ImageLoaderFactory {
         runCatching { com.neonsong.app.playback.PlaybackDiagnostics.install(this) }
         runCatching { com.neonsong.app.data.music.potoken.BotGuardTokenGenerator.initialize(this) }
         runCatching { com.neonsong.app.data.canvas.CanvasCache.init(this) }
+        runCatching { com.neonsong.app.data.canvas.AppleMusicCanvas.init(this) }
+        if (BuildConfig.DEBUG) {
+            runCatching { com.neonsong.app.data.network.DebugApiTelemetry.registerDebugReceiver(this) }
+        }
 
         applicationScope.launch(Dispatchers.IO) {
             runCatching { streamExtractor.get().preWarm() }
@@ -64,7 +68,10 @@ class NeonSongApplication : Application(), ImageLoaderFactory {
                     .distinctUntilChanged()
                     .collect { iconKey ->
                         val previousIcon = com.neonsong.app.ui.common.NeonBrand.AppIconRes
-                        com.neonsong.app.ui.common.NeonBrand.applyKey(iconKey)
+                        val logo = if (com.neonsong.app.ui.common.NeonBrand.isPhoto(iconKey)) {
+                            com.neonsong.app.data.local.LogoPhotos(this@NeonSongApplication).read(iconKey)
+                        } else null
+                        com.neonsong.app.ui.common.NeonBrand.applyKey(iconKey, logo)
                         if (com.neonsong.app.ui.common.NeonBrand.AppIconRes != previousIcon) {
                             com.neonsong.app.widget.WidgetUpdater.refreshTheme(this@NeonSongApplication)
                         }
@@ -97,6 +104,8 @@ class NeonSongApplication : Application(), ImageLoaderFactory {
             delay(OPTIONAL_STARTUP_DELAY_MS)
             runCatching { ytMusicSyncManager.get().start() }
                 .onFailure { com.neonsong.app.diagnostics.AppLog.e("NeonSongStartup", "YT sync startup disabled", it) }
+            runCatching { discordPresenceManager.get().start() }
+                .onFailure { com.neonsong.app.diagnostics.AppLog.e("NeonSongStartup", "Discord RPC startup disabled", it) }
         }
 
         applicationScope.launch {
@@ -142,6 +151,10 @@ class NeonSongApplication : Application(), ImageLoaderFactory {
             .connectionPool(okhttp3.ConnectionPool(if (lowRamDevice) 8 else 16, 5, java.util.concurrent.TimeUnit.MINUTES))
             .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .apply {
+                // Place coalescer ahead of DebugApiTelemetry so telemetry reflects true upstream wire requests.
+                interceptors().add(0, com.neonsong.app.data.network.InFlightImageGetCoalescer())
+            }
             .build()
         } catch (error: Exception) {
             com.neonsong.app.diagnostics.AppLog.e("NeonSongStartup", "Shared artwork client unavailable; using isolated client", error)

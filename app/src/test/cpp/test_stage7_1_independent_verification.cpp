@@ -256,16 +256,18 @@ int main() {
 
     const float testRatios[] = { 0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 2.00f };
     const char* ratioFiles[] = {
-        "/sdcard/Music/wsola_output_0.50x.wav",
-        "/sdcard/Music/wsola_output_0.75x.wav",
-        "/sdcard/Music/wsola_output_1.00x.wav",
-        "/sdcard/Music/wsola_output_1.25x.wav",
-        "/sdcard/Music/wsola_output_1.50x.wav",
-        "/sdcard/Music/wsola_output_2.00x.wav"
+        "wsola_output_0.50x.wav",
+        "wsola_output_0.75x.wav",
+        "wsola_output_1.00x.wav",
+        "wsola_output_1.25x.wav",
+        "wsola_output_1.50x.wav",
+        "wsola_output_2.00x.wav"
     };
 
     // Use 4 seconds of IRIS OUT (192,000 frames)
     const size_t inFrames = 48000 * 4;
+    if (audio1.samples.size() / 2 < std::max<size_t>(inFrames, 48000 * 8) ||
+        audio2.samples.size() / 2 < 48000 * 5) return 1;
     std::vector<float> inSlice(audio1.samples.begin(), audio1.samples.begin() + inFrames * 2);
     double inRms = computeRms(inSlice.data(), inSlice.size());
 
@@ -434,8 +436,8 @@ int main() {
         transitionOutput.insert(transitionOutput.end(), blockPtr, blockPtr + 1024);
     }
 
-    writeWavFile("/sdcard/Music/autodj_real_music_transition.wav", transitionOutput.data(), transitionOutput.size() / 2, 48000, 2);
-    std::printf("  [PASS] Real music transition rendered and saved to /sdcard/Music/autodj_real_music_transition.wav\n");
+    writeWavFile("autodj_real_music_transition.wav", transitionOutput.data(), transitionOutput.size() / 2, 48000, 2);
+    std::printf("  [PASS] Real music transition rendered and saved to autodj_real_music_transition.wav\n");
 
     std::printf("\n========================================================================\n");
     std::printf("  STAGE 7.1 C++ INDEPENDENT VERIFICATION COMPLETED SUCCESSFULLY\n");

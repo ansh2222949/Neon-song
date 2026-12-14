@@ -25,6 +25,7 @@ class StreamExtraction(
     parent: CoroutineScope,
     private val cache: PlaybackStreamCache,
     private val extract: suspend (youtubeVideoId: String) -> YouTubeAudioStream,
+    private val extractPrefetch: suspend (youtubeVideoId: String) -> YouTubeAudioStream = extract,
 ) {
     // Independent of the caller's job. Cancelling prefetch or playback
     // must not cancel an extract that is about to write the URL.
@@ -41,7 +42,13 @@ class StreamExtraction(
     private val flights = ConcurrentHashMap<String, Deferred<YouTubeAudioStream>>()
     private val lock = Any()
 
-    suspend fun await(youtubeVideoId: String): YouTubeAudioStream {
+    suspend fun await(youtubeVideoId: String): YouTubeAudioStream =
+        awaitInternal(youtubeVideoId, isPrefetch = false)
+
+    suspend fun awaitPrefetch(youtubeVideoId: String): YouTubeAudioStream =
+        awaitInternal(youtubeVideoId, isPrefetch = true)
+
+    private suspend fun awaitInternal(youtubeVideoId: String, isPrefetch: Boolean): YouTubeAudioStream {
         val id = youtubeVideoId.trim()
         if (id.isEmpty()) throw IOException("Blank YouTube video id")
 
@@ -56,7 +63,7 @@ class StreamExtraction(
                 Log.i(TAG, "[EXTRACT_JOIN] youtubeVideoId=$id")
                 current
             } else {
-                val created = scope.async(start = CoroutineStart.LAZY) { execute(id) }
+                val created = scope.async(start = CoroutineStart.LAZY) { execute(id, isPrefetch) }
                 flights[id] = created
                 created.invokeOnCompletion { flights.remove(id, created) }
                 shouldStart = true
@@ -67,7 +74,7 @@ class StreamExtraction(
         return flight.await()
     }
 
-    private suspend fun execute(youtubeVideoId: String): YouTubeAudioStream {
+    private suspend fun execute(youtubeVideoId: String, isPrefetch: Boolean): YouTubeAudioStream {
         val started = System.nanoTime()
         Log.i(TAG, "[EXTRACT_START] youtubeVideoId=$youtubeVideoId")
         try {
@@ -80,7 +87,9 @@ class StreamExtraction(
                 return hit.toYouTubeAudioStream()
             }
             val stream = try {
-                withTimeout(EXTRACT_TIMEOUT_MS) { extract(youtubeVideoId) }
+                withTimeout(EXTRACT_TIMEOUT_MS) {
+                    if (isPrefetch) extractPrefetch(youtubeVideoId) else extract(youtubeVideoId)
+                }
             } catch (timeout: TimeoutCancellationException) {
                 // Convert to IOException inside the flight so awaiting callers retry instead of cancelling.
                 throw IOException("Timed out extracting stream for $youtubeVideoId", timeout)

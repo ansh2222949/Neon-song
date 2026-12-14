@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.OutlinedTextField
@@ -63,6 +66,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -302,6 +306,8 @@ fun TrackContextMenuSheet(
     downloadViewModel: DownloadMenuViewModel = hiltViewModel(),
     exclusionViewModel: RecommendationExclusionMenuViewModel = hiltViewModel(),
     artistAlbumViewModel: ArtistAlbumMenuViewModel = hiltViewModel(),
+    autoHidePlayerControlsEnabled: Boolean? = null,
+    onToggleAutoHidePlayerControls: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -432,16 +438,28 @@ fun TrackContextMenuSheet(
                                 Icon(Icons.Filled.Add, "Custom Timer")
                             }
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
                         listOf(0, 15, 30, 60).forEach { minutes ->
-                            TextButton(
+                            Surface(
                                 onClick = {
                                     musicPlayer.setSleepTimerMinutes(minutes)
                                     showTimerDialog = false
                                     onDismiss()
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text(if (minutes == 0) "Off" else "$minutes minutes") }
+                                shape = SquircleShape(14.dp),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = if (minutes == 0) "Off" else "$minutes minutes",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -465,10 +483,16 @@ fun TrackContextMenuSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 12.dp),
+                .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (target is TrackMenuTarget.Track) {
+                TrackMenuHeader(
+                    title = target.name,
+                    artist = target.artist,
+                    artworkUrl = playableTrack?.artworkUrl,
+                )
+
                 StartMixCard {
                     if (onStartMix != null) onStartMix(target.name, target.artist)
                     else startMixViewModel.startMix(target.name, target.artist, playableTrack?.videoId)
@@ -500,7 +524,23 @@ fun TrackContextMenuSheet(
                             )
                         }
                     }
-                    add { pos -> MenuActionRow(Icons.Filled.Timer, "Sleep timer", position = pos) { showTimerDialog = true } }
+                    add { pos -> MenuActionRow(Icons.Filled.Timer, "Sleep timer", showTrailingChevron = true, position = pos) { showTimerDialog = true } }
+                    if (autoHidePlayerControlsEnabled != null && onToggleAutoHidePlayerControls != null) {
+                        add { pos ->
+                            MenuToggleRow(
+                                icon = if (autoHidePlayerControlsEnabled) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                label = "Auto-hide top & status bar (4s)",
+                                subtitle = if (autoHidePlayerControlsEnabled) {
+                                    "Top bar, clock & battery hide after 4s · 2x tap hides all"
+                                } else {
+                                    "Top bar stays visible · double-tap hides all"
+                                },
+                                checked = autoHidePlayerControlsEnabled,
+                                position = pos,
+                                onCheckedChange = onToggleAutoHidePlayerControls,
+                            )
+                        }
+                    }
                     val splitArtists = com.neonsong.app.util.ArtistHelper.splitArtists(t.artist)
                     for (art in splitArtists) {
                         add { pos ->
@@ -566,14 +606,14 @@ fun TrackContextMenuSheet(
                                 .fillMaxWidth()
                                 .liquidGlassSurface(
                                     shape = groupShape(pos),
-                                    borderWidth = 0.75.dp,
-                                    alphaScale = 0.96f,
+                                    borderWidth = 0.5.dp,
+                                    alphaScale = 0.82f,
                                 ),
                         ) {
                             PlayerCastMenuRow(musicPlayer)
                         }
                     }
-                    add { pos -> MenuActionRow(Icons.Filled.Language, "Open in Last.fm", position = pos) { openUrl(context, buildLastFmUrl(target)); onDismiss() } }
+                    add { pos -> MenuActionRow(Icons.Filled.Language, "Open in Last.fm", showTrailingChevron = true, position = pos) { openUrl(context, buildLastFmUrl(target)); onDismiss() } }
                     if (onRefreshArtwork != null) {
                         add { pos -> MenuActionRow(Icons.Filled.Refresh, "Refresh Cover Art", position = pos) { onRefreshArtwork(); onDismiss() } }
                     }
@@ -581,7 +621,7 @@ fun TrackContextMenuSheet(
                         add { pos -> MenuActionRow(Icons.Filled.ContentCopy, "Copy Song", position = pos) { clipboard.setText(AnnotatedString("${t.name} \u2014 ${t.artist}")); onDismiss() } }
                     }
                     add { pos ->
-                        MenuActionRow(Icons.Filled.Info, "Details & Audio Specs", position = pos) {
+                        MenuActionRow(Icons.Filled.Info, "Details & Audio Specs", showTrailingChevron = true, position = pos) {
                             showDetailsSheet = true
                         }
                     }
@@ -667,48 +707,104 @@ fun TrackContextMenuSheet(
  * currently active.
  */
 @Composable
-private fun StartMixCard(onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
-        // 0dp deliberately — see ModeCard/SettingsToggleCard for why a
-        // nonzero tonalElevation would blend a second tinted layer on top
-        // of containerColor here.
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        shape = SquircleShape(22.dp),
+private fun TrackMenuHeader(
+    title: String,
+    artist: String,
+    artworkUrl: String?,
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArtworkImage(
+            name = title,
+            artist = artist,
+            embeddedUrl = artworkUrl,
+            fallbackIcon = Icons.Filled.MusicNote,
+            decodeSizePx = 128,
+            crossfade = false,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(SquircleShape(12.dp)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (artist.isNotBlank()) {
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartMixCard(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 0.6.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+        ),
+        shape = SquircleShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.padding(horizontal = 18.dp, vertical = 12.dp).fillMaxWidth(),
+            Modifier
+                .padding(horizontal = 14.dp, vertical = 11.dp)
+                .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onPrimary),
+                    .background(MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.Shuffle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                Icon(
+                    Icons.Filled.Shuffle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(14.dp))
             Text(
                 "Start Mix with this Song",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimary,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowForwardIos,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                modifier = Modifier.size(13.dp),
             )
         }
     }
 }
 
-/** Three quick actions directly below Start Mix — no outline, no dividers.
- *  Each action is its own card in a spaced Row, so separation matches the
- *  sheet's current grouped language instead of the old outlined container. */
+/** Three balanced quick actions directly below Start Mix. */
 @Composable
 private fun QuickActionsRow(
     onPlay: () -> Unit,
@@ -717,11 +813,11 @@ private fun QuickActionsRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         QuickActionCard(Icons.Filled.PlayCircle, "Play", Modifier.weight(1f), onPlay)
         QuickActionCard(Icons.Filled.QueuePlayNext, "Play next", Modifier.weight(1f), onPlayNext)
-        QuickActionCard(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist", Modifier.weight(1f), onAddToPlaylist)
+        QuickActionCard(Icons.AutoMirrored.Filled.PlaylistAdd, "Playlist", Modifier.weight(1f), onAddToPlaylist)
     }
 }
 
@@ -736,10 +832,11 @@ private fun QuickActionCard(
     Box(
         modifier = modifier
             .liquidGlassSurface(
-                shape = SquircleShape(20.dp),
-                borderWidth = 0.8.dp,
-                alphaScale = 1.05f,
+                shape = SquircleShape(16.dp),
+                borderWidth = 0.5.dp,
+                alphaScale = 0.80f,
             )
+            .clip(SquircleShape(16.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -747,41 +844,57 @@ private fun QuickActionCard(
             ),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(21.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
-/** A rounded, elevated-feeling row (real Card, not a flat clickable Row) —
- *  each menu action is one row in the shared ExpressiveGroup surface (see
- *  the call site), so the whole set of actions reads as one continuous
- *  premium container instead of separate floating rows — same language as
- *  Settings/Generator's grouped lists. */
 @Composable
 private fun MenuActionRow(
     icon: ImageVector,
     label: String,
     danger: Boolean = false,
+    showTrailingChevron: Boolean = false,
     position: GroupPosition = GroupPosition.SINGLE,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val contentColor = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-    val badgeColor = if (danger) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
-    val badgeContentColor = if (danger) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
+    val badgeColor = if (danger) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    }
+    val badgeContentColor = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .liquidGlassSurface(
                 shape = groupShape(position),
-                borderWidth = 0.75.dp,
+                borderWidth = 0.5.dp,
+                alphaScale = 0.82f,
             )
+            .clip(groupShape(position))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -789,25 +902,116 @@ private fun MenuActionRow(
             ),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(SquircleShape(12.dp))
+                    .size(34.dp)
+                    .clip(SquircleShape(10.dp))
                     .background(badgeColor),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = badgeContentColor, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = badgeContentColor, modifier = Modifier.size(18.dp))
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(14.dp))
             Text(
                 label,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (showTrailingChevron) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowForwardIos,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuToggleRow(
+    icon: ImageVector,
+    label: String,
+    subtitle: String,
+    checked: Boolean,
+    position: GroupPosition = GroupPosition.SINGLE,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val badgeColor = if (checked) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    }
+    val badgeTint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = groupShape(position),
+                borderWidth = 0.5.dp,
+                alphaScale = 0.82f,
+            )
+            .clip(groupShape(position))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = { onCheckedChange(!checked) },
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(SquircleShape(10.dp))
+                    .background(badgeColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
             )
         }
     }
@@ -826,18 +1030,41 @@ private fun MenuInfoRow(
             .fillMaxWidth()
             .liquidGlassSurface(
                 shape = groupShape(position),
-                borderWidth = 0.75.dp,
-                alphaScale = 0.96f,
+                borderWidth = 0.5.dp,
+                alphaScale = 0.82f,
             )
+            .clip(groupShape(position))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.width(16.dp))
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(SquircleShape(10.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             if (loading) {
                 ExpressiveInlineLoadingIndicator(
                     modifier = Modifier.padding(start = 8.dp),
@@ -845,7 +1072,13 @@ private fun MenuInfoRow(
                     strokeWidth = 2.dp,
                 )
             } else if (onClick != null) {
-                Icon(Icons.AutoMirrored.Filled.ArrowForwardIos, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowForwardIos,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(12.dp),
+                )
             }
         }
     }

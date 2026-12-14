@@ -1,13 +1,20 @@
 package com.neonsong.app.playback
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import com.neonsong.app.data.local.SettingsPreferences
 import com.neonsong.app.data.music.InnerTubeMusicApi
 import com.neonsong.app.data.music.YouTubeMusicTrack
+import com.neonsong.app.data.watch.WatchUrlAndTimeUtils
+import com.neonsong.app.ui.navigation.AppRouteNavigator
+import com.neonsong.app.ui.navigation.Screen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -24,6 +31,8 @@ private const val TAG = "LinkPlaybackResolver"
 class LinkPlaybackResolver @Inject constructor(
     private val musicPlayer: MusicPlayer,
     private val innerTube: InnerTubeMusicApi,
+    private val settingsPreferences: SettingsPreferences,
+    private val appRouteNavigator: AppRouteNavigator,
     private val http: OkHttpClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,7 +67,7 @@ class LinkPlaybackResolver @Inject constructor(
 
     suspend fun resolveAndPlay(target: String) = withContext(Dispatchers.IO) {
         val clean = target.trim()
-        Log.d(TAG, "Resolving incoming target for direct playback: $clean")
+
 
         try {
             when {
@@ -69,7 +78,7 @@ class LinkPlaybackResolver @Inject constructor(
                 isSpotifyUrl(clean) -> resolveSpotify(clean)
 
                 // 3. Plain search query shared to app
-                clean.isNotBlank() -> resolveGenericQuery(clean)
+                clean.isNotBlank() && !clean.contains("://") -> resolveGenericQuery(clean)
 
                 else -> Unit
             }
@@ -78,23 +87,55 @@ class LinkPlaybackResolver @Inject constructor(
             // "running" and mask structured shutdown.
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to resolve link for playback: $clean", e)
+            Log.e(TAG, "Failed to resolve playback link")
         }
     }
 
-    private fun isYouTubeUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("music.youtube")
-    }
+    private fun isYouTubeUrl(url: String) = playbackHost(url) in setOf(
+        "youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com", "youtu.be",
+    )
 
-    private fun isSpotifyUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("spotify.com") || lower.contains("spotify.link")
-    }
+    private fun isSpotifyUrl(url: String) = playbackHost(url) in setOf(
+        "open.spotify.com", "spotify.com", "www.spotify.com", "spotify.link",
+    )
 
     private suspend fun resolveYouTube(url: String) {
+        val isGeneralWatchEnabled = runCatching {
+            settingsPreferences.settings.first().generalYouTubeVideosEnabled
+        }.getOrDefault(false)
+        val isMusicHost = playbackHost(url) == "music.youtube.com"
+        if (isGeneralWatchEnabled && !isMusicHost) {
+            val playlistId = WatchUrlAndTimeUtils.parseYouTubePlaylistId(url)
+            val watchLink = WatchUrlAndTimeUtils.parseYouTubeVideoLink(url)
+            // Explicit general-YouTube playlist link (not music.youtube) opens Watch Playlist screen
+            if (playlistId != null && watchLink == null) {
+                withContext(Dispatchers.Main) {
+                    appRouteNavigator.navigateTo(Screen.WatchPlaylist.createRoute(playlistId))
+                }
+                return
+            }
+            if (watchLink != null && !watchLink.isYouTubeMusicHost) {
+                val targetRoute = if (watchLink.isShortFormUrl) {
+                    Screen.WatchShorts.createRoute(watchLink.videoId)
+                } else {
+                    Screen.WatchPlayer.createRoute(watchLink.videoId)
+                }
+                withContext(Dispatchers.Main) {
+                    appRouteNavigator.navigateTo(targetRoute)
+                }
+                return
+            }
+            val channelTarget = WatchUrlAndTimeUtils.parseYouTubeChannelTarget(url)
+            if (channelTarget != null) {
+                withContext(Dispatchers.Main) {
+                    appRouteNavigator.navigateTo(Screen.WatchChannel.createRoute(channelTarget))
+                }
+                return
+            }
+        }
+
         // A) Playlist URL
-        if (url.contains("list=")) {
+        if (url.toHttpUrlOrNull()?.queryParameterValues("list")?.singleOrNull()?.matches(Regex("[A-Za-z0-9_-]{1,128}")) == true) {
             val playlist = innerTube.fetchPlaylist(url)
             if (playlist != null && playlist.tracks.isNotEmpty()) {
                 val playableList = playlist.tracks.map { it.toPlayable() }
@@ -105,8 +146,7 @@ class LinkPlaybackResolver @Inject constructor(
             }
         }
 
-        // B) Direct Song / Video URL
-        val videoId = extractYouTubeVideoId(url)
+        val videoId = WatchUrlAndTimeUtils.parseYouTubeVideoLink(url)?.videoId
         if (!videoId.isNullOrBlank()) {
             val songDetails = innerTube.fetchSongDetails(videoId)
             val playable = if (songDetails != null) {
@@ -132,23 +172,6 @@ class LinkPlaybackResolver @Inject constructor(
                 musicPlayer.play(playable, sourceLabel = "YouTube Music", startRadio = true)
             }
         }
-    }
-
-    private fun extractYouTubeVideoId(url: String): String? {
-        val clean = url.trim()
-        if (clean.contains("youtu.be/")) {
-            return clean.substringAfter("youtu.be/").substringBefore('?').substringBefore('&').substringBefore('/')
-        }
-        if (clean.contains("v=")) {
-            return clean.substringAfter("v=").substringBefore('&').substringBefore('#')
-        }
-        if (clean.contains("/watch/")) {
-            return clean.substringAfter("/watch/").substringBefore('?').substringBefore('&')
-        }
-        if (clean.contains("/shorts/")) {
-            return clean.substringAfter("/shorts/").substringBefore('?').substringBefore('&')
-        }
-        return null
     }
 
     private suspend fun resolveSpotify(url: String) {
@@ -232,3 +255,7 @@ class LinkPlaybackResolver @Inject constructor(
         durationMs = durationSeconds?.takeIf { it > 0 }?.times(1_000L),
     )
 }
+
+internal fun playbackHost(url: String): String? = url.toHttpUrlOrNull()?.takeIf {
+    it.username.isEmpty() && it.password.isEmpty() && it.port == if (it.isHttps) 443 else 80
+}?.host

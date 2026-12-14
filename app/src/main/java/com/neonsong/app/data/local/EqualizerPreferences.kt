@@ -5,8 +5,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -196,35 +198,62 @@ class EqualizerPreferences @Inject constructor(
         }
 
     suspend fun setEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.ENABLED] = enabled }
+        withContext(NonCancellable) {
+            dataStore.edit { it[Keys.ENABLED] = enabled }
+        }
     }
 
     suspend fun applyPreset(preset: EqPreset) {
-        dataStore.edit {
-            it[Keys.PRESET_NAME] = preset.name
-            it[Keys.GAINS_DB] = encodeGains(preset.gainsDb)
-            it[Keys.ENABLED] = true
+        withContext(NonCancellable) {
+            dataStore.edit {
+                it[Keys.PRESET_NAME] = preset.name
+                it[Keys.GAINS_DB] = encodeGains(preset.gainsDb)
+                it[Keys.ENABLED] = true
+            }
         }
     }
 
     suspend fun setBandGain(bandIndex: Int, gainDb: Float) {
         if (bandIndex !in EQ_BAND_FREQS_HZ.indices) return
-        dataStore.edit {
-            val current = it.readSafely(Keys.GAINS_DB)?.split(',')
-                ?.mapNotNull(String::toFloatOrNull)
-                ?.let { raw -> migrateGains(raw) }
-                ?: EqualizerPresets.FLAT.gainsDb
-            val safeGain = if (gainDb.isFinite()) gainDb.coerceIn(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB) else 0f
-            val next = current.toMutableList().also { list -> list[bandIndex] = safeGain }
-            it[Keys.PRESET_NAME] = EqualizerPresets.CUSTOM_NAME
-            it[Keys.GAINS_DB] = encodeGains(next)
+        withContext(NonCancellable) {
+            dataStore.edit {
+                val current = it.readSafely(Keys.GAINS_DB)?.split(',')
+                    ?.mapNotNull(String::toFloatOrNull)
+                    ?.let { raw -> migrateGains(raw) }
+                    ?: EqualizerPresets.FLAT.gainsDb
+                val safeGain = if (gainDb.isFinite()) gainDb.coerceIn(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB) else 0f
+                val next = current.toMutableList().also { list -> list[bandIndex] = safeGain }
+                it[Keys.PRESET_NAME] = EqualizerPresets.CUSTOM_NAME
+                it[Keys.GAINS_DB] = encodeGains(next)
+            }
         }
     }
 
     suspend fun setAllBands(gainsDb: List<Float>, presetName: String = EqualizerPresets.CUSTOM_NAME) {
-        dataStore.edit {
-            it[Keys.PRESET_NAME] = presetName
-            it[Keys.GAINS_DB] = encodeGains(migrateGains(gainsDb))
+        withContext(NonCancellable) {
+            dataStore.edit {
+                it[Keys.PRESET_NAME] = presetName
+                it[Keys.GAINS_DB] = encodeGains(migrateGains(gainsDb))
+            }
+        }
+    }
+
+    suspend fun setState(
+        enabled: Boolean,
+        presetName: String,
+        gainsDb: List<Float>,
+    ) {
+        val resolvedName = if (presetName == EqualizerPresets.CUSTOM_NAME) {
+            EqualizerPresets.CUSTOM_NAME
+        } else {
+            EqualizerPresets.byName(presetName)?.name ?: EqualizerPresets.CUSTOM_NAME
+        }
+        withContext(NonCancellable) {
+            dataStore.edit {
+                it[Keys.ENABLED] = enabled
+                it[Keys.PRESET_NAME] = resolvedName
+                it[Keys.GAINS_DB] = encodeGains(migrateGains(gainsDb))
+            }
         }
     }
 

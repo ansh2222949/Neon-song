@@ -27,6 +27,7 @@ class AuthRepository @Inject constructor(
     private val api: LastFmApiService,
     private val sessionPreferences: SessionPreferences,
     externalScope: kotlinx.coroutines.CoroutineScope,
+    private val callback: LastFmAuthCallbackCoordinator,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -68,7 +69,7 @@ class AuthRepository @Inject constructor(
         return Uri.parse("https://www.last.fm/api/auth/")
             .buildUpon()
             .appendQueryParameter("api_key", apiKey)
-            .appendQueryParameter("cb", LAST_FM_AUTH_CALLBACK_URI)
+            .appendQueryParameter("cb", callback.begin())
             .build()
             .toString()
     }

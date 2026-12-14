@@ -3,6 +3,5 @@
     <external-files-path name="documents" path="Documents/" />
     <cache-path name="shared" path="shared/" />
     <cache-path name="updates" path="updates/" />
-    <external-cache-path name="updates_ext" path="updates/" />
-    <files-path name="internal" path="." />
+    <files-path name="internal" path="exports/" />
 </paths>

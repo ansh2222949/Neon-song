@@ -55,8 +55,8 @@ object DiscordPresence {
 
     const val PROJECT_URL = "https://github.com/ansh2222949/Neon-song"
     const val RELEASES_URL = "$PROJECT_URL/releases"
-    const val DEFAULT_BUTTON_1 = "Listen On Neon Song"
-    const val DEFAULT_BUTTON_2 = "Get Neon Song"
+    const val DEFAULT_BUTTON_1 = "Listen on YouTube"
+    const val DEFAULT_BUTTON_2 = "Neon Song on GitHub"
 
     /** Discord truncates nothing for us: over-long fields are dropped. */
     const val MAX_FIELD = 120
@@ -80,6 +80,10 @@ object DiscordPresence {
     /** Asset key the desktop client uploads as the Neon Song logo. */
     const val FALLBACK_ASSET = "logo"
 
+    /** Public Neon Song icon URL used by Discord Mobile & Desktop RPC as the small app badge. */
+    const val NEON_LOGO_URL =
+        "https://raw.githubusercontent.com/ansh2222949/Neon-song/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
+
     /** 2 = "Listening to". */
     const val TYPE_LISTENING = 2
 
@@ -99,10 +103,43 @@ object DiscordPresence {
         return if (trimmed.length > limit) trimmed.substring(0, limit - 1) + "..." else trimmed
     }
 
-    /** The two-line status line: artist, then the measured quality. */
-    fun stateLine(artist: String, album: String?, title: String, quality: String): String {
+    /** Formats milliseconds into `m:ss` or `h:mm:ss` for Discord status & previews. */
+    fun formatClock(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val hours = totalSec / 3600L
+        val minutes = (totalSec % 3600L) / 60L
+        val seconds = totalSec % 60L
+        return if (hours > 0L) {
+            "$hours:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
+        } else {
+            "$minutes:${seconds.toString().padStart(2, '0')}"
+        }
+    }
+
+    /** Human-readable pause badge showing exact timestamp: `Paused at 1:24 / 3:47`. */
+    fun pauseBadge(positionMs: Long, durationMs: Long): String {
+        val safePos = if (durationMs > 0L) positionMs.coerceIn(0L, durationMs) else positionMs.coerceAtLeast(0L)
+        val posLabel = formatClock(safePos)
+        return if (durationMs > 0L) {
+            "Paused at $posLabel / ${formatClock(durationMs)}"
+        } else {
+            "Paused at $posLabel"
+        }
+    }
+
+    /** The two-line status line: artist, then pause timestamp (if paused) & measured quality. */
+    fun stateLine(
+        artist: String,
+        album: String?,
+        title: String,
+        quality: String,
+        pauseLabel: String = "",
+    ): String {
         val head = artist.trim().ifEmpty { album?.trim()?.takeIf { it.isNotEmpty() } ?: "Neon Song" }
-        val raw = if (quality.isEmpty()) clip(head) else clip(head) + "\n · " + quality
+        val meta = listOf(pauseLabel.trim(), quality.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" · ")
+        val raw = if (meta.isEmpty()) clip(head) else clip(head) + "\n" + meta
         return if (raw.length > MAX_STATE) raw.substring(0, MAX_STATE - 1) + "..." else raw
     }
 
@@ -167,6 +204,10 @@ object DiscordPresence {
             // instead of being deduped away as "unchanged".
             append(track.artworkUrl.orEmpty()).append('|')
             append("playing=").append(state.isPlaying)
+            if (!state.isPlaying) {
+                // Include paused second so seeking while paused pushes the exact paused timestamp.
+                append("|pSec=").append((state.positionMs / 1000L).coerceAtLeast(0L))
+            }
             append("|dur=").append(durationMs(state) / 1000L)
             append("|br=").append(state.bitrateKbps)
             append("|q=").append(qualityLine(state))
@@ -209,24 +250,25 @@ object DiscordPresence {
         val album = track.album?.trim().orEmpty()
         val videoId = track.videoId?.trim().orEmpty()
         val largeImage = largeImage(track.artworkUrl, track.videoId)
+        val pauseLabel = if (playing) "" else pauseBadge(state.positionMs, duration)
 
         return buildJsonObject {
             put("type", TYPE_LISTENING)
             put("name", "Neon Song")
             put("details", title)
-            put("state", stateLine(track.artist, track.album, track.title, qualityLine(state)))
+            put("state", stateLine(track.artist, track.album, track.title, qualityLine(state), pauseLabel))
             timestamps?.let { put("timestamps", it) }
             put("assets", buildJsonObject {
                 put("large_image", largeImage)
                 put("large_text", if (album.isEmpty()) title else clip(album))
-                put("small_image", if (playing) "play" else "pause")
-                put("small_text", if (playing) "Playing" else "Paused")
+                put("small_image", NEON_LOGO_URL)
+                put("small_text", if (playing) "Neon Song · Playing" else "Neon Song · $pauseLabel")
             })
             putJsonArray("buttons") {
                 // Buttons are plain URLs and cannot detect the app, so the
                 // first one opens the track itself rather than a search page.
                 add(buildJsonObject {
-                    put("label", DEFAULT_BUTTON_1)
+                    put("label", if (videoId.isEmpty()) "Download Neon Song" else DEFAULT_BUTTON_1)
                     put("url", if (videoId.isEmpty()) RELEASES_URL else "https://www.youtube.com/watch?v=$videoId")
                 })
                 add(buildJsonObject {

@@ -1,8 +1,9 @@
 package com.neonsong.app.features.settings.about
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.heightIn
+import com.neonsong.app.BuildConfig
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,38 +15,39 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.RestartAlt
-import com.neonsong.app.ui.theme.GlassActionButton as Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import com.neonsong.app.ui.theme.GlassCircularProgressIndicator as CircularProgressIndicator
-import com.neonsong.app.ui.theme.GlassTonalActionButton as FilledTonalButton
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import com.neonsong.app.ui.theme.GlassOutlinedActionButton as OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import com.neonsong.app.ui.theme.GlassTextActionButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.neonsong.app.data.update.UpdateInfo
 import com.neonsong.app.ui.common.NeonAppLogo
 import com.neonsong.app.ui.theme.ExpressivePillShape
 import com.neonsong.app.ui.theme.GlassLinearProgressIndicator
+import com.neonsong.app.ui.theme.LocalIsDarkTheme
 import com.neonsong.app.ui.theme.SquircleShape
 import com.neonsong.app.ui.theme.liquidGlassSurface
+import com.neonsong.app.ui.theme.neonSpecularRim
 import com.neonsong.app.util.LocalHapticManager
+import com.neonsong.app.ui.theme.GlassActionButton as Button
+import com.neonsong.app.ui.theme.GlassCircularProgressIndicator as CircularProgressIndicator
+import com.neonsong.app.ui.theme.GlassOutlinedActionButton as OutlinedButton
+import com.neonsong.app.ui.theme.GlassTextActionButton as TextButton
+import com.neonsong.app.ui.theme.GlassTonalActionButton as FilledTonalButton
 
 @Composable
 fun AboutCard(
@@ -55,228 +57,257 @@ fun AboutCard(
     onDownloadAndInstall: () -> Unit,
     onOpenReleaseUrl: () -> Unit,
     onConfigureSource: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val hapticManager = LocalHapticManager.current
+    val isDark = LocalIsDarkTheme.current
     val primaryColor = MaterialTheme.colorScheme.primary
-    val cardShape = remember { SquircleShape(24.dp) }
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val cardShape = remember { SquircleShape(26.dp) }
     val updateShape = remember { SquircleShape(20.dp) }
-
-    Box(
+    val notesShape = remember { SquircleShape(14.dp) }
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .liquidGlassSurface(
                 shape = cardShape,
                 borderWidth = 0.9.dp,
-                accentTint = if (updateInfo.isUpdateAvailable) primaryColor else androidx.compose.ui.graphics.Color.Unspecified,
-                alphaScale = 1.05f,
-            ),
+                accentTint = primaryColor,
+            )
+            .animateContentSize()
+            .padding(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(
-                Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
-                    .border(
-                        BorderStroke(
-                            2.dp,
-                            Brush.sweepGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.primary,
-                                    MaterialTheme.colorScheme.tertiary,
-                                    MaterialTheme.colorScheme.primary,
-                                )
-                            )
-                        ),
-                        CircleShape,
-                    ),
+                Modifier.size(88.dp).drawWithCache {
+                    val radius = size.minDimension / 2f
+                    val ring = Brush.sweepGradient(listOf(primaryColor, tertiaryColor, primaryColor))
+                    val stroke = Stroke(width = 1.dp.toPx())
+                    onDrawBehind {
+                        drawCircle(primaryColor.copy(alpha = 0.12f))
+                        drawCircle(ring, radius * 0.97f, alpha = 0.55f, style = stroke)
+                        drawCircle(ring, radius * 0.86f, alpha = 0.36f, style = stroke)
+                    }
+                },
                 contentAlignment = Alignment.Center,
             ) {
-                NeonAppLogo(size = 76.dp)
+                NeonAppLogo(size = 66.dp)
             }
-            Spacer(Modifier.height(16.dp))
-            Text("Neon Song", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                shape = ExpressivePillShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-            ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Version $versionName",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    "Neon Song",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "Music, lyrics and videos",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Neon Song Music Player",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BuildDetail("Version", versionName, Modifier.weight(1f))
+            BuildDetail(
+                if (BuildConfig.DEBUG) "Debug build" else "Build",
+                BuildConfig.VERSION_CODE.toString(),
+                Modifier.weight(1f),
             )
+        }
+        Spacer(Modifier.height(16.dp))
 
-            Spacer(Modifier.height(20.dp))
-
-            if (updateInfo.isUpdateAvailable) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassSurface(
-                            shape = updateShape,
-                            borderWidth = 1.1.dp,
-                            accentTint = primaryColor,
-                            alphaScale = 1.15f,
-                        ),
+        if (updateInfo.isUpdateAvailable) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = updateShape,
+                        borderWidth = 1.05.dp,
+                        accentTint = primaryColor,
+                        alphaScale = 1.12f,
+                    )
+                    .neonSpecularRim(
+                        cornerRadiusDp = 20.dp,
+                        topHighlightAlpha = if (isDark) 0.42f else 0.76f,
+                        accentGlow = primaryColor,
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = primaryColor,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                "New Version v${updateInfo.latestVersion} Available!",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = primaryColor,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Text(
+                            "Version ${updateInfo.latestVersion.removePrefix("v")} available",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
 
-                        if (updateInfo.releaseNotes.isNotBlank()) {
-                            Text(
-                                text = updateInfo.releaseNotes,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 4,
+                    if (updateInfo.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = updateInfo.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (updateInfo.releaseUrl.isBlank()) Int.MAX_VALUE else 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(notesShape)
+                                .background(
+                                    if (isDark) Color.White.copy(alpha = 0.055f)
+                                    else Color.Black.copy(alpha = 0.045f),
+                                )
+                                .padding(12.dp),
+                        )
+                    }
+
+                    if (updateInfo.isDownloading) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            GlassLinearProgressIndicator(
+                                progress = { updateInfo.downloadProgress },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(10.dp),
+                                    .height(8.dp)
+                                    .clip(CircleShape),
+                            )
+                            Text(
+                                text = "Downloading update... ${(updateInfo.downloadProgress * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = primaryColor,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
-
-                        if (updateInfo.isDownloading) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    hapticManager.click()
+                                    onDownloadAndInstall()
+                                },
+                                shape = ExpressivePillShape,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
-                                GlassLinearProgressIndicator(
-                                    progress = { updateInfo.downloadProgress },
-                                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                Icon(
+                                    Icons.Filled.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
                                 )
-                                Text(
-                                    text = "Downloading update... ${(updateInfo.downloadProgress * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Install Update", fontWeight = FontWeight.Bold)
                             }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
+
+                            if (updateInfo.releaseUrl.isNotBlank()) {
+                                OutlinedButton(
                                     onClick = {
                                         hapticManager.click()
-                                        onDownloadAndInstall()
+                                        onOpenReleaseUrl()
                                     },
                                     shape = ExpressivePillShape,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 ) {
-                                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Install Update", fontWeight = FontWeight.Bold)
-                                }
-
-                                if (updateInfo.releaseUrl.isNotBlank()) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            hapticManager.click()
-                                            onOpenReleaseUrl()
-                                        },
-                                        shape = ExpressivePillShape,
-                                    ) {
-                                        Text("Notes")
-                                    }
+                                    Text("Release notes")
                                 }
                             }
                         }
-
-                        if (!updateInfo.message.isNullOrBlank() && !updateInfo.message.startsWith("Version ")) {
-                            Text(
-                                text = updateInfo.message,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = {
-                        hapticManager.click()
-                        onCheckForUpdates()
-                    },
-                    enabled = !updateInfo.isChecking,
-                    shape = ExpressivePillShape,
-                    modifier = Modifier.fillMaxWidth(0.85f),
-                ) {
-                    if (updateInfo.isChecking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+
+                    if (!updateInfo.message.isNullOrBlank() && !updateInfo.message.startsWith("Version ")) {
+                        Text(
+                            text = updateInfo.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Checking for updates...")
-                    } else {
-                        Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Check for Updates")
                     }
-                }
-
-                if (!updateInfo.message.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = updateInfo.message,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
-
-            Spacer(Modifier.height(8.dp))
-            TextButton(
+        } else {
+            FilledTonalButton(
                 onClick = {
                     hapticManager.click()
-                    onConfigureSource()
+                    onCheckForUpdates()
                 },
+                enabled = !updateInfo.isChecking,
+                shape = ExpressivePillShape,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
+                if (updateInfo.isChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Checking for updates…")
+                } else {
+                    Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Check for updates", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (!updateInfo.message.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    "Configure Update Source URL",
+                    text = updateInfo.message,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        TextButton(
+            onClick = {
+                hapticManager.click()
+                onConfigureSource()
+            },
+        ) {
+            Icon(Icons.Filled.Tune, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Update source",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = primaryColor,
+            )
         }
     }
 }
 
+@Composable
+private fun BuildDetail(label: String, value: String, modifier: Modifier) {
+    Column(
+        modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), SquircleShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface)
+    }
+}

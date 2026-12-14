@@ -46,7 +46,7 @@ interface SpotifyApiService {
         @Query("offset") offset: Int = 0,
     ): Response<ResponseBody>
 
-    @GET("v1/playlists/{playlist_id}/tracks")
+    @GET("v1/playlists/{playlist_id}/items")
     suspend fun getPlaylistTracks(
         @Header("Authorization") authHeader: String,
         @Path("playlist_id") playlistId: String,
@@ -78,6 +78,8 @@ data class SpotifyPlaylistItemDto(
     val name: String,
     val description: String? = null,
     val images: List<SpotifyImageDto> = emptyList(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.json.JsonNames("items")
     val tracks: SpotifyTracksCountDto? = null,
 )
 
@@ -88,11 +90,14 @@ data class SpotifyTracksCountDto(
 
 @Serializable
 data class SpotifyTrackContainerDto(
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.json.JsonNames("item")
     val track: SpotifyTrackDto? = null,
 )
 
 @Serializable
 data class SpotifyTrackDto(
+    val type: String = "track",
     val id: String? = null,
     val name: String = "",
     val artists: List<SpotifyArtistDto> = emptyList(),
@@ -162,7 +167,7 @@ class SpotifyLibraryManager @Inject constructor(
     private val authManager: SpotifyAuthManager,
     okHttpClient: OkHttpClient,
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val cacheDirectory = File(context.cacheDir, "spotify_library_cache").apply { mkdirs() }
 
     private val api: SpotifyApiService by lazy {
@@ -186,11 +191,9 @@ class SpotifyLibraryManager @Inject constructor(
         val cacheFile = File(cacheDirectory, "playlists_summary.json")
 
         // 1. Emit cached playlists if available and not explicitly forced
-        if (!forceRefresh && cacheFile.exists()) {
-            readCache<List<SpotifyPlaylistItemDto>>(cacheFile)?.let { cachedItems ->
-                val cachedPlaylists = cachedItems.map { it.toSavedPlaylistSummary() }
-                emit(Result.success(cachedPlaylists))
-            }
+        val cached = if (forceRefresh) null else readCache<List<SpotifyPlaylistItemDto>>(cacheFile)
+        cached?.let { cachedItems ->
+            emit(Result.success(cachedItems.map { it.toSavedPlaylistSummary() }))
         }
 
         // 2. Fetch fresh playlists from network with pagination
@@ -201,7 +204,7 @@ class SpotifyLibraryManager @Inject constructor(
             emit(Result.success(freshItems.map { it.toSavedPlaylistSummary() }))
         } else {
             // If network failed but cache was not emitted earlier, emit failure
-            if (forceRefresh || !cacheFile.exists()) {
+            if (cached == null) {
                 emit(Result.failure(networkResult.exceptionOrNull() ?: IOException("Failed to fetch Spotify playlists")))
             }
         }
@@ -217,41 +220,23 @@ class SpotifyLibraryManager @Inject constructor(
     ): Flow<Result<SavedPlaylist>> = flow {
         val cacheFile = File(cacheDirectory, "playlist_$playlistId.json")
 
-        if (!forceRefresh && cacheFile.exists()) {
-            readCache<List<SpotifyTrackMetadata>>(cacheFile)?.let { cachedTracks ->
-                val playlist = SavedPlaylist(
-                    id = playlistId.hashCode().toLong(),
-                    title = playlistTitle,
-                    subtitle = "${cachedTracks.size} tracks • Spotify",
-                    mode = "spotify",
-                    tracks = cachedTracks.map { it.toGeneratedTrack() },
-                    createdAtMillis = System.currentTimeMillis(),
-                    remotePlaylistId = playlistId,
-                    remoteTrackCount = cachedTracks.size,
-                )
-                emit(Result.success(playlist))
-            }
-        }
-
         val networkResult = fetchPlaylistTracksFromNetwork(playlistId)
-        if (networkResult.isSuccess) {
-            val freshTracks = networkResult.getOrThrow()
-            writeCache(cacheFile, freshTracks)
-            val playlist = SavedPlaylist(
+        val tracks = networkResult.getOrNull()
+        if (tracks != null) writeCache(cacheFile, tracks)
+        val available = tracks ?: if (forceRefresh) null else readCache<List<SpotifyTrackMetadata>>(cacheFile)
+        if (available == null) {
+            emit(Result.failure(networkResult.exceptionOrNull() ?: IOException("Could not load playlist tracks")))
+        } else {
+            emit(Result.success(SavedPlaylist(
                 id = playlistId.hashCode().toLong(),
                 title = playlistTitle,
-                subtitle = "${freshTracks.size} tracks • Spotify",
+                subtitle = "${available.size} tracks • Spotify",
                 mode = "spotify",
-                tracks = freshTracks.map { it.toGeneratedTrack() },
+                tracks = available.map { it.toGeneratedTrack() },
                 createdAtMillis = System.currentTimeMillis(),
                 remotePlaylistId = playlistId,
-                remoteTrackCount = freshTracks.size,
-            )
-            emit(Result.success(playlist))
-        } else {
-            if (forceRefresh || !cacheFile.exists()) {
-                emit(Result.failure(networkResult.exceptionOrNull() ?: IOException("Failed to load tracks for playlist $playlistId")))
-            }
+                remoteTrackCount = available.size,
+            )))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -349,7 +334,7 @@ class SpotifyLibraryManager @Inject constructor(
                 json.decodeFromString<SpotifyPageDto<SpotifyTrackContainerDto>>(bodyString)
             }.getOrElse { return@withContext Result.failure(it) }
 
-            val mapped = pageDto.items.mapNotNull { it.track?.toMetadata() }
+            val mapped = pageDto.items.mapNotNull { it.track?.takeIf { track -> track.type == "track" && track.name.isNotBlank() }?.toMetadata() }
             tracks.addAll(mapped)
             offset += pageDto.items.size
             hasMore = pageDto.next != null && pageDto.items.isNotEmpty()
@@ -378,7 +363,7 @@ class SpotifyLibraryManager @Inject constructor(
                 json.decodeFromString<SpotifyPageDto<SpotifyTrackContainerDto>>(bodyString)
             }.getOrElse { return@withContext Result.failure(it) }
 
-            val mapped = pageDto.items.mapNotNull { it.track?.toMetadata() }
+            val mapped = pageDto.items.mapNotNull { it.track?.takeIf { track -> track.type == "track" && track.name.isNotBlank() }?.toMetadata() }
             tracks.addAll(mapped)
             offset += pageDto.items.size
             hasMore = pageDto.next != null && pageDto.items.isNotEmpty()

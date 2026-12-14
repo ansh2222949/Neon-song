@@ -18,7 +18,7 @@ enum class AccentMode(val storageValue: String) {
 
     companion object {
         fun fromStorage(value: String?): AccentMode =
-            entries.firstOrNull { it.storageValue == value } ?: MANUAL
+            entries.firstOrNull { it.storageValue == value } ?: DYNAMIC
     }
 }
 
@@ -30,20 +30,33 @@ enum class ThemeMode(val storageValue: String) {
 
     companion object {
         fun fromStorage(value: String?): ThemeMode =
-            entries.firstOrNull { it.storageValue == value } ?: SYSTEM
+            entries.firstOrNull { it.storageValue == value } ?: AMOLED
+    }
+}
+
+enum class PageBackgroundStyle(val storageValue: String, val label: String, val description: String) {
+    NORMAL("normal", "Normal", "Clean solid surfaces across pages"),
+    GRADIENT("gradient", "Gradient", "Smooth multi-stop theme gradient across pages"),
+    SONG_REACTIVE("song_reactive", "Now Playing", "Living backdrop adapting to the playing song");
+
+    companion object {
+        fun fromStorage(value: String?): PageBackgroundStyle =
+            entries.firstOrNull { it.storageValue == value } ?: GRADIENT
     }
 }
 
 data class ThemePrefs(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.AMOLED,
     val accentColor: String = "#00E5FF",
     val accentLight: String = "#80F4FF",
-    val accentMode: AccentMode = AccentMode.MANUAL,
-    val amoled: Boolean = false,
+    val accentMode: AccentMode = AccentMode.DYNAMIC,
+    val amoled: Boolean = true,
     /** iOS-style liquid-glass materials. Enabled by default for modern glass UI. */
     val liquidGlass: Boolean = true,
     /** Corner-radius scale multiplier (0.6x .. 1.4x) driving [NeonCornerTokens] and [Shapes]. */
-    val cornerScale: Float = 1.0f,
+    val cornerScale: Float = 1.4f,
+    val fullDarkAmoled: Boolean = true,
+    val pageBackgroundStyle: PageBackgroundStyle = PageBackgroundStyle.GRADIENT,
 )
 
 @Singleton
@@ -55,9 +68,11 @@ class ThemePreferences @Inject constructor(
         val ACCENT_COLOR = stringPreferencesKey("lw_accent")
         val ACCENT_LIGHT = stringPreferencesKey("lw_accentLight")
         val ACCENT_MODE = stringPreferencesKey("lw_accentMode")
+        val FULL_DARK_AMOLED = booleanPreferencesKey("lw_fullDarkAmoled")
         val AMOLED = booleanPreferencesKey("lw_amoled")
         val LIQUID_GLASS = booleanPreferencesKey("lw_liquidGlass")
         val CORNER_SCALE = floatPreferencesKey("lw_cornerScale")
+        val PAGE_BACKGROUND_STYLE = stringPreferencesKey("lw_pageBackgroundStyle")
     }
 
     val prefs: Flow<ThemePrefs> = dataStore.data
@@ -68,11 +83,13 @@ class ThemePreferences @Inject constructor(
                 accentColor = p.readSafely(Keys.ACCENT_COLOR) ?: "#00E5FF",
                 accentLight = p.readSafely(Keys.ACCENT_LIGHT) ?: "#80F4FF",
                 accentMode = AccentMode.fromStorage(p.readSafely(Keys.ACCENT_MODE)),
-                amoled = p.readSafely(Keys.AMOLED) ?: false,
+                fullDarkAmoled = p.readSafely(Keys.FULL_DARK_AMOLED) ?: true,
+                amoled = p.readSafely(Keys.AMOLED) ?: true,
                 liquidGlass = p.readSafely(Keys.LIQUID_GLASS) ?: true,
                 cornerScale = com.neonsong.app.ui.theme.clampCornerScale(
-                    p.readSafely(Keys.CORNER_SCALE) ?: 1.0f,
+                    p.readSafely(Keys.CORNER_SCALE) ?: 1.4f,
                 ),
+                pageBackgroundStyle = PageBackgroundStyle.fromStorage(p.readSafely(Keys.PAGE_BACKGROUND_STYLE)),
             )
         }
 
@@ -108,6 +125,10 @@ class ThemePreferences @Inject constructor(
         }
     }
 
+    suspend fun setFullDarkAmoled(enabled: Boolean) {
+        dataStore.edit { it[Keys.FULL_DARK_AMOLED] = enabled }
+    }
+
     suspend fun setLiquidGlass(enabled: Boolean) {
         dataStore.edit { it[Keys.LIQUID_GLASS] = enabled }
     }
@@ -116,5 +137,9 @@ class ThemePreferences @Inject constructor(
         dataStore.edit {
             it[Keys.CORNER_SCALE] = com.neonsong.app.ui.theme.clampCornerScale(scale)
         }
+    }
+
+    suspend fun setPageBackgroundStyle(style: PageBackgroundStyle) {
+        dataStore.edit { it[Keys.PAGE_BACKGROUND_STYLE] = style.storageValue }
     }
 }

@@ -88,9 +88,11 @@ def resolve_cert_sha256() -> str:
     # Try keystore file path
     if not der_bytes:
         store_file = resolve_env("RELEASE_STORE_FILE")
-        if store_file and os.path.isfile(store_file):
+        candidate_paths = [p for p in (store_file, os.path.join("app", store_file) if store_file else "") if p]
+        resolved_store = next((p for p in candidate_paths if os.path.isfile(p)), None)
+        if resolved_store:
             try:
-                with open(store_file, "rb") as f:
+                with open(resolved_store, "rb") as f:
                     der_bytes = f.read()
             except Exception:
                 der_bytes = None

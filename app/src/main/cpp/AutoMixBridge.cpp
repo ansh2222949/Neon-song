@@ -1,6 +1,7 @@
 #include "AutoMixEngine.h"
 
 #include <jni.h>
+#include "NativeHandles.h"
 #include <cstdint>
 #include <new>
 
@@ -9,8 +10,10 @@ namespace {
 using neonsong::audio::AutoMixEngine;
 using neonsong::audio::AutoMixState;
 
-AutoMixEngine* fromHandle(jlong handle) noexcept {
-    return reinterpret_cast<AutoMixEngine*>(static_cast<std::uintptr_t>(handle));
+neonsong::NativeHandles<AutoMixEngine, 2> handles;
+
+auto fromHandle(jlong handle) noexcept {
+    return handles.acquire(handle);
 }
 
 float* resolveStereoFloatBuffer(
@@ -38,8 +41,8 @@ JNIEXPORT jlong JNICALL
 Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeCreate(
     JNIEnv*,
     jclass) {
-    const auto ptr = reinterpret_cast<std::uintptr_t>(new (std::nothrow) AutoMixEngine());
-    return static_cast<jlong>(ptr);
+    // MusicPlayer owns the cue and supplies the tempo from its background analysis.
+    return handles.add(std::shared_ptr<AutoMixEngine>(new (std::nothrow) AutoMixEngine(true)));
 }
 
 JNIEXPORT void JNICALL
@@ -47,7 +50,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeDestroy(
     JNIEnv*,
     jclass,
     jlong handle) {
-    delete fromHandle(handle);
+    handles.erase(handle);
 }
 
 JNIEXPORT void JNICALL
@@ -56,7 +59,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeConfigure(
     jclass,
     jlong handle,
     jdouble sampleRate) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->configure(sampleRate);
     }
@@ -68,7 +71,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeSetEnabled(
     jclass,
     jlong handle,
     jboolean enabled) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->setEnabled(enabled == JNI_TRUE);
     }
@@ -80,7 +83,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeSetBarMode(
     jclass,
     jlong handle,
     jint bars) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->setBarMode(bars);
     }
@@ -92,9 +95,46 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeSetCurveType(
     jclass,
     jlong handle,
     jint curveType) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->setCurveType(static_cast<int>(curveType));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeSetEchoEnabled(
+    JNIEnv*,
+    jclass,
+    jlong handle,
+    jboolean enabled) {
+    auto engine = fromHandle(handle);
+    if (engine != nullptr) {
+        engine->setEchoEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeSetAnalyzedBpms(
+    JNIEnv*,
+    jclass,
+    jlong handle,
+    jfloat deckABpm,
+    jfloat deckBBpm) {
+    auto engine = fromHandle(handle);
+    if (engine != nullptr) {
+        engine->setAnalyzedBpms(static_cast<float>(deckABpm), static_cast<float>(deckBBpm));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeSetSkipLeadingSilenceTrim(
+    JNIEnv*,
+    jclass,
+    jlong handle,
+    jboolean skip) {
+    auto engine = fromHandle(handle);
+    if (engine != nullptr) {
+        engine->setSkipLeadingSilenceTrim(skip == JNI_TRUE);
     }
 }
 
@@ -103,7 +143,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeTriggerFadeNow(
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->triggerFadeNow();
     }
@@ -115,7 +155,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeTriggerFadeBars(
     jclass,
     jlong handle,
     jint bars) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->triggerFadeBars(static_cast<int>(bars));
     }
@@ -127,7 +167,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeTriggerFadeDurationMs(
     jclass,
     jlong handle,
     jlong durationMs) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->triggerFadeDurationMs(static_cast<std::int64_t>(durationMs));
     }
@@ -138,7 +178,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeReset(
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     if (engine != nullptr) {
         engine->reset();
     }
@@ -152,7 +192,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeWriteDeckBPcm(
     jobject directBuffer,
     jint offsetBytes,
     jint frameCount) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     const float* pcm = resolveStereoFloatBuffer(env, directBuffer, offsetBytes, frameCount);
     if (engine == nullptr || pcm == nullptr) return 0;
     return static_cast<jint>(engine->writeDeckBPcm(pcm, static_cast<std::size_t>(frameCount)));
@@ -166,7 +206,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeProcess(
     jobject directBuffer,
     jint offsetBytes,
     jint frameCount) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     float* pcm = resolveStereoFloatBuffer(env, directBuffer, offsetBytes, frameCount);
     if (engine == nullptr || pcm == nullptr) return;
     engine->process(pcm, static_cast<std::size_t>(frameCount));
@@ -177,7 +217,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeGetState(
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     return (engine != nullptr) ? static_cast<jint>(engine->getState()) : 0;
 }
 
@@ -186,7 +226,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeGetTransitionProgress(
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     return (engine != nullptr) ? engine->getTransitionProgress() : 0.0F;
 }
 
@@ -195,7 +235,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeGetDeckBLeadingTrimFram
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     return (engine != nullptr) ? static_cast<jlong>(engine->getDeckBLeadingTrimFrames()) : 0L;
 }
 
@@ -204,7 +244,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeGetDeckABpm(
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     return (engine != nullptr) ? engine->getDeckABpm() : 120.0F;
 }
 
@@ -213,7 +253,7 @@ Java_com_neonsong_app_playback_NativeAutoMixEngine_nativeGetDeckBBpm(
     JNIEnv*,
     jclass,
     jlong handle) {
-    auto* engine = fromHandle(handle);
+    auto engine = fromHandle(handle);
     return (engine != nullptr) ? engine->getDeckBBpm() : 120.0F;
 }
 

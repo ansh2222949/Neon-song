@@ -14,18 +14,37 @@ on:
   workflow_dispatch:
 
 jobs:
+  pull-request:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: gradle
+      - name: Prepare Rust media dependencies
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+          cargo fetch --locked --manifest-path media/neonsong-media/Cargo.toml
+
+      - name: Test and build without release credentials
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
   build:
     name: Build Release APKs
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-      ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
-      RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-      NEONSONG_LYRICS_TOKEN: ${{ secrets.NEONSONG_LYRICS_TOKEN }}
-      NEONSONG_LYRICS_URL: ${{ secrets.NEONSONG_LYRICS_URL }}
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -40,8 +59,14 @@ jobs:
       - name: Grant Gradle execute permission
         run: chmod +x gradlew
 
+      - name: Prepare Rust media dependencies
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+          cargo fetch --locked --manifest-path media/neonsong-media/Cargo.toml
+
       - name: Run unit tests (audio pipeline + regression)
-        run: ./gradlew :app:testDebugUnitTest --stacktrace || true
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Upload test reports
         if: always()
@@ -50,144 +75,40 @@ jobs:
           name: unit-test-reports
           path: app/build/reports/tests/testDebugUnitTest
 
-      - name: Ensure fallback signing keystore exists
-        run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -alias androiddebugkey -keypass android -keystore ~/.android/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
-          fi
-
-      - name: Require addon secret for release APK build
-        shell: bash
-        run: |
-          if [ -z "$ADDON_CLIENT_SECRET" ]; then
-            echo "::warning::ADDON_CLIENT_SECRET is not configured in GitHub Secrets. Using dummy secret for CI build."
-            echo "ADDON_CLIENT_SECRET=development_dummy_secret" >> $GITHUB_ENV
-          fi
-
-      - name: Set up Rust & cargo-ndk
-        continue-on-error: true
-        run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          cargo install cargo-ndk --locked || true
-
-      - name: Build Android 10 Release APKs (compressed + raw)
+      - name: Build Android 10 Release APKs (optimized)
         env:
-          ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET || env.ADDON_CLIENT_SECRET }}
-          NEONSONG_LYRICS_TOKEN: ${{ secrets.NEONSONG_LYRICS_TOKEN }}
-          NEONSONG_LYRICS_URL: ${{ secrets.NEONSONG_LYRICS_URL }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease assembleRawRelease --stacktrace
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Sign Release APK with Custom Key (Optional)
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
-
-      - name: Sign Raw APK with Custom Key (Optional)
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app_raw
-        with:
-          releaseDirectory: app/build/outputs/apk/rawRelease
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
-
-      - name: Stage Android 10 Final APKs
+      - name: Stage standard APK and release notes
         id: prep_apk
-        run: |
-          mkdir -p final_apk
-          VERSION=$(grep 'versionName = ' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          if [ -z "$VERSION" ]; then
-            VERSION="5.0.0"
-          fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
-          echo "Building APKs for Neon Song v$VERSION"
-          # Compressed release (Android 10+, R8 + ProGuard + shrinkResources)
-          if [ -f "app/build/outputs/apk/release/app-release-signed.apk" ]; then
-            cp "app/build/outputs/apk/release/app-release-signed.apk" "final_apk/Neon Song-v${VERSION}-release.apk"
-          else
-            cp "app/build/outputs/apk/release/app-release.apk" "final_apk/Neon Song-v${VERSION}-release.apk"
-          fi
-          cp "final_apk/Neon Song-v${VERSION}-release.apk" "final_apk/NeonSong.apk"
-          # Raw release (Android 10+, no minify, no shrink, no ProGuard)
-          if [ -f "app/build/outputs/apk/rawRelease/app-rawRelease-signed.apk" ]; then
-            cp "app/build/outputs/apk/rawRelease/app-rawRelease-signed.apk" "final_apk/Neon Song-v${VERSION}-raw.apk"
-          else
-            cp "app/build/outputs/apk/rawRelease/app-rawRelease.apk" "final_apk/Neon Song-v${VERSION}-raw.apk"
-          fi
-          rm -rf app/build/outputs/apk/release/*
+        run: python3 .github/scripts/stage_apk.py standard
 
       - name: Build Android 7.0 Legacy APK (compressed)
         env:
-          ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET || env.ADDON_CLIENT_SECRET }}
-          NEONSONG_LYRICS_TOKEN: ${{ secrets.NEONSONG_LYRICS_TOKEN }}
-          NEONSONG_LYRICS_URL: ${{ secrets.NEONSONG_LYRICS_URL }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease -PminSdk=24 --stacktrace
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -PminSdk=24 --stacktrace
 
-      - name: Sign Android 7 Legacy APK with Custom Key (Optional)
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app_legacy
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
+      - name: Stage Android 7 APK
+        run: python3 .github/scripts/stage_apk.py android7
 
-      - name: Stage Android 7 Final APK
+      - name: Verify release certificates and write checksums
         run: |
-          VERSION="${{ steps.prep_apk.outputs.version }}"
-          if [ -f "app/build/outputs/apk/release/app-release-signed.apk" ]; then
-            cp "app/build/outputs/apk/release/app-release-signed.apk" "final_apk/Neon Song-v${VERSION}-android7.apk"
-          else
-            cp "app/build/outputs/apk/release/app-release.apk" "final_apk/Neon Song-v${VERSION}-android7.apk"
-          fi
-          ls -lh final_apk/
-
-      - name: Verify APK signatures + publish checksums
-        run: |
-          # Never ship a package the installer will reject as invalid: every
-          # staged APK must carry a valid v1+v2 signature. Unsigned fallbacks
-          # fail here loudly instead of reaching users.
-          SDKROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          APKSIGNER=$(find "$SDKROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | head -n1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "::warning::apksigner not found under $SDKROOT, skipping signature verification"
-          else
-            for apk in final_apk/*.apk; do
-              echo "Verifying $apk ..."
-              "$APKSIGNER" verify --print-certs "$apk" > /dev/null || { echo "::error::APK failed signature verification: $apk"; exit 1; }
-            done
-            echo "All APK signatures valid."
-          fi
-          # Checksums so truncated downloads (the other classic cause of
-          # "package appears to be invalid") are detectable by users.
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n1)
+          test -x "$APKSIGNER"
+          for apk in final_apk/*.apk; do
+            CERT_INFO=$("$APKSIGNER" verify --print-certs "$apk")
+            grep -Fxq 'Signer #1 certificate SHA-256 digest: 78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65' <<< "$CERT_INFO"
+            if grep -Fq 'Signer #2 certificate' <<< "$CERT_INFO"; then exit 1; fi
+          done
           (cd final_apk && sha256sum *.apk > SHA256SUMS.txt)
-          cat final_apk/SHA256SUMS.txt
 
       - name: Upload Release APKs
         uses: actions/upload-artifact@v4
@@ -201,20 +122,18 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
           VERSION="${{ steps.prep_apk.outputs.version }}"
           GIT_TAG="v${VERSION}"
           echo "tag_name=${GIT_TAG}" >> "$GITHUB_OUTPUT"
           echo "publish_release=false" >> "$GITHUB_OUTPUT"
-          if [ -n "$SIGNING_KEY" ]; then
-            echo "release_body=Automated signed release for Neon Song ${GIT_TAG}." >> "$GITHUB_OUTPUT"
-          else
-            echo "release_body=Automated CI release for Neon Song ${GIT_TAG} (signed with CI fallback key; if upgrading over a differently signed build, export Backup first and reinstall cleanly)." >> "$GITHUB_OUTPUT"
-          fi
 
           if git ls-remote --exit-code --tags origin "refs/tags/${GIT_TAG}" >/dev/null 2>&1; then
-            echo "Git tag ${GIT_TAG} already exists on origin."
+            git fetch --no-tags origin "refs/tags/${GIT_TAG}"
+            if [ "$(git rev-parse FETCH_HEAD^{commit})" != "$GITHUB_SHA" ]; then
+              echo "The release tag belongs to another commit. Skipping publish."
+              exit 0
+            fi
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -230,8 +149,11 @@ jobs:
           echo "Release lookup status for ${GIT_TAG}: HTTP ${HTTP_CODE}"
           if [ "$HTTP_CODE" = "404" ]; then
             echo "publish_release=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HTTP_CODE" = "200" ]; then
+            echo "GitHub Release for ${GIT_TAG} already exists."
           else
-            echo "GitHub Release for ${GIT_TAG} already exists (HTTP ${HTTP_CODE}); skipping publish."
+            echo "GitHub release lookup failed (HTTP ${HTTP_CODE})."
+            exit 1
           fi
 
       - name: Auto-Publish GitHub Release
@@ -239,9 +161,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.auto_tag.outputs.tag_name }}
-          name: Neon Song ${{ steps.prep_apk.outputs.version }}
-          body: ${{ steps.auto_tag.outputs.release_body }}
-          generate_release_notes: true
+          name: Neon Song ${{ steps.prep_apk.outputs.version }} Update
+          body_path: release_body.md
           files: |
             final_apk/*.apk
             final_apk/SHA256SUMS.txt

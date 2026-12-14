@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -108,6 +109,7 @@ class SettingsViewModel @Inject constructor(
     private val fileExportHelper: FileExportHelper,
     private val scrobblerPreferences: ScrobblerPreferences,
     private val discordPresencePreferences: com.neonsong.app.presence.DiscordPresencePreferences,
+    private val discordPresenceManager: com.neonsong.app.presence.DiscordPresenceManager,
     private val equalizerPreferences: com.neonsong.app.data.local.EqualizerPreferences,
     private val loudnessPrefs: com.neonsong.app.playback.LoudnessPrefs,
     private val ytAuthManager: com.neonsong.app.data.ytmusic.YtMusicAuthManager,
@@ -122,6 +124,7 @@ class SettingsViewModel @Inject constructor(
     private val spotifyAuthManager: SpotifyAuthManager,
     private val spotifyLibraryManager: SpotifyLibraryManager,
     private val spotifyIsrcMatcher: SpotifyIsrcMatcher,
+    private val neonAudioGatewayClient: com.neonsong.app.data.gateway.NeonAudioGatewayClient,
     @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
 ) : ViewModel() {
 
@@ -174,10 +177,31 @@ class SettingsViewModel @Inject constructor(
     val discordPresenceEnabled: StateFlow<Boolean> = discordPresencePreferences.enabled
         .withSettingsFallback("Discord presence preference", true)
         .stateIn(viewModelScope, SettingsSharing, true)
+    val discordConnectionStatus: StateFlow<com.neonsong.app.presence.DiscordConnectionStatus> =
+        discordPresenceManager.status
+    val currentPlaybackState: StateFlow<com.neonsong.app.playback.MusicPlayerState> = musicPlayer.state
+    val playbackProgressState: StateFlow<com.neonsong.app.playback.PlaybackProgressState> =
+        musicPlayer.progressState
 
     fun setDiscordPresenceEnabled(enabled: Boolean) {
         launchSettingsAction("update Discord presence") {
             discordPresencePreferences.setEnabled(enabled)
+        }
+    }
+
+    fun reconnectDiscord() {
+        discordPresenceManager.start()
+        discordPresenceManager.reconnectNow()
+        showToast("Checking Discord Rich Presence…")
+    }
+
+    fun openDiscordApp(targetContext: android.content.Context) {
+        val intent = com.neonsong.app.presence.DiscordIpcTransport.findLaunchIntent(targetContext)
+        if (intent != null) {
+            runCatching { targetContext.startActivity(intent) }
+                .onFailure { showToast("Unable to open Discord") }
+        } else {
+            showToast("Discord app is not installed")
         }
     }
     val ytAccountPlaylists = ytMusicLibraryManager.accountPlaylists
@@ -402,7 +426,7 @@ class SettingsViewModel @Inject constructor(
             authCallback.pendingToken.collect { token ->
                 token ?: return@collect
                 if (_lastFmAuthUrl.value == null && !_lastFmConnecting.value) return@collect
-                authCallback.consume(token)
+                if (!authCallback.consume(token)) return@collect
                 _lastFmConnecting.value = true
                 try {
                     val result = authRepository.completeWebAuth(token)
@@ -433,6 +457,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun cancelLastFmConnect() {
+        authCallback.cancel()
         _lastFmAuthUrl.value = null
         _lastFmConnecting.value = false
     }
@@ -444,6 +469,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun disconnectLastFm() {
+        authCallback.cancel()
         launchSettingsAction("disconnect Last.fm") {
             authRepository.signOut()
             _lastFmAuthUrl.value = null
@@ -468,13 +494,28 @@ class SettingsViewModel @Inject constructor(
     // ── Appearance (§8.2 / §8.3 / §8.4) ──
 
     fun setThemeMode(mode: ThemeMode) = launchSettingsAction("update theme mode") { themeRepository.setThemeMode(mode) }
+    fun setPageBackgroundStyle(style: com.neonsong.app.data.local.PageBackgroundStyle) =
+        launchSettingsAction("update page background") { themeRepository.setPageBackgroundStyle(style) }
+    fun setFullDarkAmoled(enabled: Boolean) = launchSettingsAction("update Full Dark AMOLED") { themeRepository.setFullDarkAmoled(enabled) }
     fun setAmoled(enabled: Boolean) = launchSettingsAction("update AMOLED mode") { themeRepository.setAmoled(enabled) }
     fun setLiquidGlass(enabled: Boolean) = launchSettingsAction("update Liquid Glass") { themeRepository.setLiquidGlass(enabled) }
     fun setCornerScale(scale: Float) = launchSettingsAction("update corner radius scale") { themeRepository.setCornerScale(scale) }
     fun setAppIcon(@androidx.annotation.DrawableRes resId: Int) {
-        com.neonsong.app.ui.common.NeonBrand.AppIconRes = resId
+        com.neonsong.app.ui.common.NeonBrand.applyKey(com.neonsong.app.ui.common.NeonBrand.keyForRes(resId))
         launchSettingsAction("update app icon") {
             settingsPreferences.setAppIconKey(com.neonsong.app.ui.common.NeonBrand.keyForRes(resId))
+        }
+    }
+    fun setAppLogoPhoto(crop: android.graphics.Bitmap) = launchSettingsAction("save your logo") {
+        withContext(Dispatchers.IO) {
+            val photos = com.neonsong.app.data.local.LogoPhotos(context)
+            val key = photos.save(crop)
+            try {
+                settingsPreferences.setAppIconKey(key)
+            } catch (error: java.io.IOException) {
+                photos.remove(key)
+                throw error
+            }
         }
     }
     fun setAccentMode(mode: AccentMode) = launchSettingsAction("update accent mode") { themeRepository.setMode(mode) }
@@ -517,25 +558,29 @@ class SettingsViewModel @Inject constructor(
     fun setStudioMasterClarity(enabled: Boolean) {
         // Apply immediately across primary & standby engines; DataStore persists for future instances.
         launchSettingsAction("update Studio Master Clarity") {
-            withContext(Dispatchers.Default) { musicPlayer.syncStudioMasterClarity(enabled) }
-            settingsPreferences.setStudioMasterClarity(enabled)
-            if (enabled) {
-                // Enabling DSP clarity disables Bit-Perfect mode
-                settingsPreferences.setBitPerfectEnabled(false)
-                withContext(Dispatchers.Default) { musicPlayer.syncBitPerfectMode(false) }
-                com.neonsong.app.playback.usb.UsbExclusivePrefs.setEnabled(context, false)
+            withContext(NonCancellable) {
+                withContext(Dispatchers.Default) { musicPlayer.syncStudioMasterClarity(enabled) }
+                settingsPreferences.setStudioMasterClarity(enabled)
+                if (enabled) {
+                    // Enabling DSP clarity disables Bit-Perfect mode
+                    settingsPreferences.setBitPerfectEnabled(false)
+                    withContext(Dispatchers.Default) { musicPlayer.syncBitPerfectMode(false) }
+                    com.neonsong.app.playback.usb.UsbExclusivePrefs.setEnabled(context, false)
+                }
             }
         }
     }
     fun setBitPerfectEnabled(enabled: Boolean) {
         launchSettingsAction("update Bit-Perfect mode") {
-            withContext(Dispatchers.Default) { musicPlayer.syncBitPerfectMode(enabled) }
-            settingsPreferences.setBitPerfectEnabled(enabled)
-            com.neonsong.app.playback.usb.UsbExclusivePrefs.setEnabled(context, enabled)
-            if (enabled) {
-                // When Bit-Perfect is turned on, automatically turn off Studio Master Clarity
-                settingsPreferences.setStudioMasterClarity(false)
-                withContext(Dispatchers.Default) { musicPlayer.syncStudioMasterClarity(false) }
+            withContext(NonCancellable) {
+                withContext(Dispatchers.Default) { musicPlayer.syncBitPerfectMode(enabled) }
+                settingsPreferences.setBitPerfectEnabled(enabled)
+                com.neonsong.app.playback.usb.UsbExclusivePrefs.setEnabled(context, enabled)
+                if (enabled) {
+                    // When Bit-Perfect is turned on, automatically turn off Studio Master Clarity
+                    settingsPreferences.setStudioMasterClarity(false)
+                    withContext(Dispatchers.Default) { musicPlayer.syncStudioMasterClarity(false) }
+                }
             }
         }
     }
@@ -551,6 +596,14 @@ class SettingsViewModel @Inject constructor(
     /** Synced Music Video (Settings -> Experimental, default OFF). */
     fun setMusicVideoEnabled(enabled: Boolean) = launchSettingsAction("update music video setting") {
         settingsPreferences.setMusicVideoEnabled(enabled)
+    }
+
+    /** Isolated General YouTube Watch section & Watch Player (Settings -> Experimental, default OFF). */
+    fun setShareLegacyPlayback(enabled: Boolean) = launchSettingsAction("update playback sharing") {
+        settingsPreferences.setShareLegacyPlayback(enabled)
+    }
+    fun setGeneralYouTubeVideosEnabled(enabled: Boolean) = launchSettingsAction("update general YouTube Watch setting") {
+        settingsPreferences.setGeneralYouTubeVideosEnabled(enabled)
     }
 
     fun setButtonNowPlayingEnabled(enabled: Boolean) = launchSettingsAction("update button now playing setting") {
@@ -569,12 +622,18 @@ class SettingsViewModel @Inject constructor(
             _uiState.update { it.copy(toastMessage = "USB exclusive needs Android 10 or newer") }
             return@launchSettingsAction
         }
-        com.neonsong.app.playback.usb.UsbExclusivePrefs.setEnabled(context, enabled)
+        withContext(NonCancellable) {
+            if (enabled) {
+                // Persist Bit-Perfect before USB Exclusive so MusicPlayer's settings collector
+                // never sees (!bitPerfectEnabled) and clears USB Exclusive back to false.
+                withContext(Dispatchers.Default) { musicPlayer.syncBitPerfectMode(true) }
+                settingsPreferences.setBitPerfectEnabled(true)
+                settingsPreferences.setStudioMasterClarity(false)
+                withContext(Dispatchers.Default) { musicPlayer.syncStudioMasterClarity(false) }
+            }
+            com.neonsong.app.playback.usb.UsbExclusivePrefs.setEnabled(context, enabled)
+        }
         if (enabled) {
-            withContext(Dispatchers.Default) { musicPlayer.syncBitPerfectMode(true) }
-            settingsPreferences.setBitPerfectEnabled(true)
-            settingsPreferences.setStudioMasterClarity(false)
-            withContext(Dispatchers.Default) { musicPlayer.syncStudioMasterClarity(false) }
             _uiState.update { it.copy(toastMessage = "USB exclusive on — Bit-Perfect will use usbdevfs when a DAC is granted") }
         }
     }
@@ -583,15 +642,19 @@ class SettingsViewModel @Inject constructor(
 
     fun setClarityPreset(preset: Int) = launchSettingsAction("update clarity preset") {
         val safe = preset.coerceIn(0, 3)
-        withContext(Dispatchers.Default) {
-            musicPlayer.syncClarityPreset(com.neonsong.app.playback.ClarityPresets.fromIndex(safe))
+        withContext(NonCancellable) {
+            withContext(Dispatchers.Default) {
+                musicPlayer.syncClarityPreset(com.neonsong.app.playback.ClarityPresets.fromIndex(safe))
+            }
+            settingsPreferences.setClarityPreset(safe)
         }
-        settingsPreferences.setClarityPreset(safe)
     }
 
     fun setClarityAtmosBypass(enabled: Boolean) = launchSettingsAction("update clarity spatial bypass") {
-        withContext(Dispatchers.Default) { musicPlayer.syncClarityAtmosBypass(enabled) }
-        settingsPreferences.setClarityAtmosBypass(enabled)
+        withContext(NonCancellable) {
+            withContext(Dispatchers.Default) { musicPlayer.syncClarityAtmosBypass(enabled) }
+            settingsPreferences.setClarityAtmosBypass(enabled)
+        }
     }
 
     // ── Loudness normalization (ReplayGain, default OFF) ──
@@ -606,6 +669,7 @@ class SettingsViewModel @Inject constructor(
     fun setLoudnessPreamp(preampDb: Float) =
         launchSettingsAction("update loudness preamp") { loudnessPrefs.setPreampDb(preampDb) }
     fun setLyricsUiVersion(version: LyricsUiVersion) = launchSettingsAction("update lyrics UI version") { settingsPreferences.setLyricsUiVersion(version) }
+    fun setLyricsTextStyle(style: com.neonsong.app.data.local.LyricsTextStyle) = launchSettingsAction("update lyrics text style") { settingsPreferences.setLyricsTextStyle(style) }
     fun setWordByWordLyrics(enabled: Boolean) = launchSettingsAction("update word-by-word lyrics") { settingsPreferences.setWordByWordLyrics(enabled) }
     fun setLyricsAnimation(animation: com.neonsong.app.data.local.LyricsAnimation) = launchSettingsAction("update lyrics animation") { settingsPreferences.setLyricsAnimation(animation) }
     fun setLyricsProvider(provider: com.neonsong.app.data.local.LyricsProvider) = launchSettingsAction("update lyrics provider") { settingsPreferences.setLyricsProvider(provider) }
@@ -631,6 +695,8 @@ class SettingsViewModel @Inject constructor(
     fun setAnalogTubeWarmthEnabled(enabled: Boolean) = launchSettingsAction("update analog tube warmth") { settingsPreferences.setAnalogTubeWarmthEnabled(enabled) }
     fun setMonoBassEnabled(enabled: Boolean) = launchSettingsAction("update mono bass") { settingsPreferences.setMonoBassEnabled(enabled) }
     fun setSpatialImmersionEnabled(enabled: Boolean) = launchSettingsAction("update 3D spatial immersion") { settingsPreferences.setSpatialImmersionEnabled(enabled) }
+    fun setSpatialTone(tone: com.neonsong.app.data.local.SpatialTone) =
+        launchSettingsAction("update spatial tone") { settingsPreferences.setSpatialTone(tone) }
     fun setSpatialImmersionPreset(preset: com.neonsong.app.data.local.SpatialImmersionPreset) =
         launchSettingsAction("update spatial mix profile") {
             settingsPreferences.setSpatialImmersionPreset(preset)
@@ -640,6 +706,7 @@ class SettingsViewModel @Inject constructor(
     fun setMusicHapticsIntensity(intensity: String) = launchSettingsAction("update music haptics intensity") { settingsPreferences.setMusicHapticsIntensity(intensity) }
     fun setSmartRouteAutoSwitchEnabled(enabled: Boolean) = launchSettingsAction("update smart route auto switch") { settingsPreferences.setSmartRouteAutoSwitchEnabled(enabled) }
     fun setAutomixCurveType(curveType: Int) = launchSettingsAction("update automix curve") { settingsPreferences.setAutomixCurveType(curveType) }
+    fun setAutomixAdaptiveMode(enabled: Boolean) = launchSettingsAction("update adaptive automix") { settingsPreferences.setAutomixAdaptiveMode(enabled) }
     fun saveYtMusicSections(order: List<String>, hidden: Set<String>) = launchSettingsAction("save YouTube Music sections") {
         settingsPreferences.setYtMusicSections(order, hidden)
     }
@@ -666,6 +733,40 @@ class SettingsViewModel @Inject constructor(
     }
     fun setInlinePlayerLyricsEnabled(enabled: Boolean) = launchSettingsAction("update inline player lyrics") {
         settingsPreferences.setInlinePlayerLyricsEnabled(enabled)
+    }
+    fun setAutoHidePlayerControlsEnabled(enabled: Boolean) = launchSettingsAction("update auto-hide player controls") {
+        settingsPreferences.setAutoHidePlayerControlsEnabled(enabled)
+    }
+    fun setReactiveLyricsBounceEnabled(enabled: Boolean) = launchSettingsAction("update reactive lyrics bounce") {
+        settingsPreferences.setReactiveLyricsBounceEnabled(enabled)
+    }
+    fun setNeonGatewayEnabled(enabled: Boolean) = launchSettingsAction("update Neon Audio Gateway") {
+        settingsPreferences.setNeonGatewayEnabled(enabled)
+        if (enabled) neonAudioGatewayClient.resetCooldown()
+    }
+    fun setNeonGatewayQuality(qualityKbps: Int) = launchSettingsAction("update Neon Gateway quality") {
+        settingsPreferences.setNeonGatewayQuality(qualityKbps)
+        neonAudioGatewayClient.clearCache()
+    }
+    fun setNeonGatewayCustomUrl(url: String?) = launchSettingsAction("update Neon Gateway URL") {
+        settingsPreferences.setNeonGatewayCustomUrl(url)
+        neonAudioGatewayClient.clearCache()
+        neonAudioGatewayClient.resetCooldown()
+    }
+    fun testNeonGateway() = launchSettingsAction("test Neon Audio Gateway") {
+        val result = neonAudioGatewayClient.testConnection()
+        _uiState.update {
+            it.copy(toastMessage = result.getOrElse { err -> "Gateway check failed: ${err.message}" })
+        }
+    }
+    fun setCastTvLyricsEnabled(enabled: Boolean) = launchSettingsAction("update cast TV lyrics setting") {
+        settingsPreferences.setCastTvLyricsEnabled(enabled)
+    }
+    fun setCastVideoModeEnabled(enabled: Boolean) = launchSettingsAction("update cast video mode setting") {
+        settingsPreferences.setCastVideoModeEnabled(enabled)
+    }
+    fun setCastCompanionDisplayOnly(enabled: Boolean) = launchSettingsAction("update cast companion display setting") {
+        settingsPreferences.setCastCompanionDisplayOnly(enabled)
     }
     fun setCanvasEnabled(enabled: Boolean) = launchSettingsAction("update canvas enabled setting") {
         settingsPreferences.setCanvasEnabled(enabled)
@@ -752,6 +853,9 @@ class SettingsViewModel @Inject constructor(
             downloadManager.clearAllDownloads()
             discoverRepository.clearRecommendationExclusions()
             playlistRepository.clearAll()
+            if (com.neonsong.app.ui.common.NeonBrand.isPhoto(settingsPreferences.readAppIconKeySync())) {
+                settingsPreferences.setAppIconKey(com.neonsong.app.ui.common.NeonBrand.KEY_BERU_3D)
+            }
             // Session last: clearing it navigates to login and can cancel this
             // scope, which used to interrupt the reset halfway through.
             sessionPreferences.clearAll()
@@ -1316,6 +1420,7 @@ class SettingsViewModel @Inject constructor(
                                         subtitle = "${validTracks.size} tracks • Imported from Spotify",
                                         mode = "custom",
                                         tracks = validTracks,
+                                        coverUri = playlistSummary.remoteArtworkUrl,
                                     )
                                     _uiState.update { it.copy(toastMessage = "Playlist '${playlistSummary.title}' imported (${validTracks.size} tracks)!") }
                                 } else {
@@ -1328,6 +1433,7 @@ class SettingsViewModel @Inject constructor(
                     } else {
                         val err = result.exceptionOrNull()
                         _spotifyLoading.value = false
+                        _spotifyError.value = err?.message
                         _uiState.update { it.copy(toastMessage = "Failed to fetch playlist tracks: ${err?.message}") }
                     }
                 }

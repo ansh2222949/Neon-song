@@ -1,8 +1,8 @@
 {
-  "version": "5.0.0",
-  "versionCode": 26,
-  "changelog": "• Added Spotify-style (9:16 Full-Bleed) & Apple Music Animated Canvas switcher with motion toggle\n• Hardened Lossless/Atmos matching for bilingual CJK/Latin tracks, strict artist/version validation & request deduplication\n• Fixed fullscreen Canvas track-skip freezes, cleared stale lyrics immediately on skip, and upgraded MV Canvas to 720p–1080p HW-decoded streams\n• Reduced thermal/GPU load by pausing obscured ambient shaders/waves and improved AutoMix/AutoDJ & reactive settings reliability",
-  "downloadUrl": "https://github.com/ansh2222949/Neon-song/releases/latest/download/NeonSong.apk",
-  "releaseUrl": "https://github.com/ansh2222949/Neon-song/releases/latest",
+  "version": "5.0.3",
+  "versionCode": 29,
+  "changelog": "• Try Mix Studio with Familiar, Balanced and Explore mixes. Suggestions adapt to your listening time, repeat plays and skips.\n• Random Auto DJ can mix mid-song when the beats line up.\n• Explore the updated Home, profile and album screens with smoother transitions.\n• Open full soundtrack listings from the player and expand the mini-player more reliably.",
+  "downloadUrl": "https://github.com/ansh2222949/Neon-song/releases/download/v5.0.3/NeonSong.apk",
+  "releaseUrl": "https://github.com/ansh2222949/Neon-song/releases/tag/v5.0.3",
   "isMandatory": false
 }

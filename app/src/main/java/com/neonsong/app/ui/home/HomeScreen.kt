@@ -12,7 +12,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -121,7 +120,9 @@ import com.neonsong.app.data.repository.HomeTrack
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.ui.common.ArtworkImage
 import com.neonsong.app.ui.common.DpCropDialog
-import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
+import com.neonsong.app.ui.common.MediaLoadingRows
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.neonsong.app.ui.common.NeonPopupCardSheet
 import com.neonsong.app.ui.common.OverflowMenuButton
 import com.neonsong.app.ui.common.TrackContextMenuSheet
@@ -171,13 +172,15 @@ fun HomeScreen(
     onOpenDownloads: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
     artistAlbumNavigator: ArtistAlbumNavigator = hiltViewModel<ArtistAlbumNavBridgeHome>().navigator,
+    isVisible: Boolean = true,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val selected by rememberUpdatedState(isVisible)
     LaunchedEffect(viewModel, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            viewModel.pollWhileActive()
+            viewModel.pollWhileVisible(snapshotFlow { selected })
         }
     }
 
@@ -231,7 +234,7 @@ fun HomeScreen(
         snapshotFlowNearEnd(listState) { onLoadNextPage() }
     }
 
-    LaunchedEffect(uiState.sortMode, activeUsername) {
+    LaunchedEffect(activeUsername) {
         if (isInitialComposition) {
             isInitialComposition = false
         } else {
@@ -275,7 +278,7 @@ fun HomeScreen(
                     .safeHorizontalContentPadding(),
                 contentAlignment = Alignment.Center,
             ) {
-                ExpressiveLoadingIndicator(message = "Loading your listening history")
+                MediaLoadingRows("Loading your listening history", Modifier.padding(horizontal = 24.dp))
             }
             return@Scaffold
         }
@@ -306,6 +309,19 @@ fun HomeScreen(
 
                 val bottomPadding = LocalBottomChromePadding.current
                 val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp
+
+                val scope = rememberCoroutineScope()
+                val openRanking: (HomeSortMode) -> Unit = { mode ->
+                    viewModel.setSortMode(mode)
+                    // Profile and shortcuts are always present above the sticky rankings.
+                    val headerIndex = 2 + listOf(
+                        uiState.error != null,
+                        uiState.stats != null,
+                        uiState.isLocalStatsMode && !uiState.isViewingFriend,
+                        heavyRotationTracks.isNotEmpty(),
+                    ).count { it }
+                    scope.launch { listState.animateScrollToItem(headerIndex) }
+                }
 
                 LazyColumn(
                     state = listState,
@@ -381,29 +397,11 @@ fun HomeScreen(
                         }
                     }
 
-                    // 2. Quick Actions Row (Apple Liquid Glass Pills)
-                    item(key = "quick_actions", contentType = "actions") {
-                        QuickActionsRow(
-                            onOpenDiscover = onOpenDiscover,
-                            onOpenFriends = onOpenFriends,
-                            onOpenDownloads = onOpenDownloads,
-                            isViewingFriend = uiState.isViewingFriend,
-                        )
-                    }
-
-                    // 3. Optional Local Mode Banner
-                    if (uiState.isLocalStatsMode && !uiState.isViewingFriend) {
-                        item(key = "local_stats_banner", contentType = "banner") {
-                            LocalStatsBanner(
-                                onOpenSettings = onOpenSettings,
-                            )
-                        }
-                    }
-
-                    // 4. Bento Hero Stats Card (Smooth Non-Bouncy Counter + Liquid Glass)
                     uiState.stats?.let { stats ->
                         item(key = "stats_bento_card", contentType = "stats") {
                             StatsCard(
+                                sortMode = uiState.sortMode,
+                                onOpenRanking = openRanking,
                                 scrobbles = stats.scrobbles,
                                 trackCount = stats.trackCount,
                                 artistCount = stats.artistCount,
@@ -417,6 +415,23 @@ fun HomeScreen(
                                     "Total Scrobbles"
                                 },
                                 onOpenGenres = onOpenGenres,
+                            )
+                        }
+                    }
+
+                    item(key = "quick_actions", contentType = "actions") {
+                        QuickActionsRow(
+                            onOpenDiscover = onOpenDiscover,
+                            onOpenFriends = onOpenFriends,
+                            onOpenDownloads = onOpenDownloads,
+                            isViewingFriend = uiState.isViewingFriend,
+                        )
+                    }
+
+                    if (uiState.isLocalStatsMode && !uiState.isViewingFriend) {
+                        item(key = "local_stats_banner", contentType = "banner") {
+                            LocalStatsBanner(
+                                onOpenSettings = onOpenSettings,
                             )
                         }
                     }
@@ -475,16 +490,14 @@ fun HomeScreen(
                     stickyHeader(key = "sticky_mix_header", contentType = "sticky_header") {
                         MixHeader(
                             sortMode = uiState.sortMode,
-                            onSortModeChange = viewModel::setSortMode,
-                            onPlayAll = {
-                                if (latestPlaybackQueue.isNotEmpty()) {
-                                    musicPlayer.playQueue(
-                                        tracks = latestPlaybackQueue,
-                                        startIndex = 0,
-                                        sourceLabel = "Home",
-                                    )
-                                }
-                            },
+                            onSortModeChange = openRanking,
+                            onPlayAll = if (playbackQueue.isEmpty()) null else ({
+                                musicPlayer.playQueue(
+                                    tracks = playbackQueue,
+                                    startIndex = 0,
+                                    sourceLabel = "Stats",
+                                )
+                            }),
                         )
                     }
 
@@ -628,7 +641,7 @@ fun HomeScreen(
         }
     }
 
-    menuTrack?.let { track ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = menuTrack, exitDurationMs = 240L) { track ->
         TrackContextMenuSheet(
             target = TrackMenuTarget.Track(track.name, track.artist, track.artworkUrl.orEmpty()),
             capabilities = TrackMenuCapabilities(
@@ -640,7 +653,7 @@ fun HomeScreen(
         )
     }
 
-    if (showProfileSheet) {
+    com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = showProfileSheet, exitDurationMs = 240L) {
         NeonPopupCardSheet(
             onDismissRequest = { showProfileSheet = false },
         ) {
@@ -846,7 +859,7 @@ private fun AppleHomeHeader(
     val isAvatarPressed by avatarInteraction.collectIsPressedAsState()
     val avatarScaleState = animateFloatAsState(
         targetValue = if (isAvatarPressed) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 700f),
+        animationSpec = com.neonsong.app.ui.common.ExpressiveMotion.FloatReleaseSpring,
         label = "avatarScale",
     )
 
@@ -1029,7 +1042,11 @@ private fun AppleRecentlyPlayedCarousel(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(horizontal = 4.dp),
     ) {
-        items(tracks, key = { "recent_${it.key}" }) { track ->
+        items(
+            tracks,
+            key = { "recent_${it.key}" },
+            contentType = { "recent_track" },
+        ) { track ->
             AppleRecentlyPlayedCard(
                 track = track,
                 onClick = { onTrackClick(track) },
@@ -1220,7 +1237,7 @@ private fun QuickActionsRow(
     val hapticManager = LocalHapticManager.current
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         QuickActionChip(
             icon = Icons.Filled.Explore,
@@ -1265,7 +1282,7 @@ private fun QuickActionChip(
 ) {
     Box(
         modifier = modifier
-            .height(62.dp)
+            .heightIn(min = 56.dp)
             .liquidGlassSurface(
                 shape = ActionCardShape,
                 borderWidth = 0.8.dp,
@@ -1275,12 +1292,10 @@ private fun QuickActionChip(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -1290,19 +1305,17 @@ private fun QuickActionChip(
             ) {
                 Icon(
                     icon,
-                    contentDescription = label,
+                    contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = accent,
                 )
             }
-            Spacer(Modifier.width(8.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelLarge,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1310,6 +1323,8 @@ private fun QuickActionChip(
 
 @Composable
 private fun StatsCard(
+    sortMode: HomeSortMode,
+    onOpenRanking: (HomeSortMode) -> Unit,
     scrobbles: Long,
     trackCount: Long,
     artistCount: Long,
@@ -1332,7 +1347,7 @@ private fun StatsCard(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(320)) + expandVertically(animationSpec = tween(320)),
+        enter = fadeIn(animationSpec = tween(320)),
         modifier = modifier,
     ) {
         Box(
@@ -1437,9 +1452,15 @@ private fun StatsCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    StatPill("Tracks", trackCount, shouldAnimate = !hasAnimatedStats, modifier = Modifier.weight(1f))
-                    StatPill("Artists", artistCount, shouldAnimate = !hasAnimatedStats, modifier = Modifier.weight(1f))
-                    StatPill("Albums", albumCount, shouldAnimate = !hasAnimatedStats, modifier = Modifier.weight(1f))
+                    listOf(
+                        Triple(HomeSortMode.MOST_PLAYED, "Tracks", trackCount),
+                        Triple(HomeSortMode.TOP_ARTISTS, "Artists", artistCount),
+                        Triple(HomeSortMode.TOP_ALBUMS, "Albums", albumCount),
+                    ).forEach { (mode, label, count) ->
+                        RankingTile(label, count, mode, sortMode == mode, !hasAnimatedStats, Modifier.weight(1f)) {
+                            onOpenRanking(mode)
+                        }
+                    }
                 }
             }
         }
@@ -1488,17 +1509,28 @@ private fun AnimatedStatText(
 }
 
 @Composable
-private fun StatPill(label: String, value: Long, shouldAnimate: Boolean = true, modifier: Modifier = Modifier) {
+private fun RankingTile(
+    label: String,
+    value: Long,
+    mode: HomeSortMode,
+    selected: Boolean,
+    shouldAnimate: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
+        onClick = onClick,
         modifier = modifier,
         shape = RowShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.40f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.60f),
     ) {
         Column(
             Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Icon(iconForSortMode(mode), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(6.dp))
             AnimatedStatText(
                 target = value,
                 shouldAnimate = shouldAnimate,
@@ -1547,6 +1579,7 @@ private fun MixHeader(
             ) {
                 Text(
                     text = sortSectionHeading(sortMode),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -1573,13 +1606,16 @@ private fun MixHeader(
 
             Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            val filters = rememberLazyListState(initialFirstVisibleItemIndex = sortMode.ordinal)
+            LaunchedEffect(sortMode) {
+                filters.animateScrollToItem(sortMode.ordinal)
+            }
+            LazyRow(
+                state = filters,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HomeSortMode.entries.forEach { mode ->
+                items(HomeSortMode.entries, key = { it.name }) { mode ->
                     val isSelected = sortMode == mode
                     val bgColor by animateColorAsState(
                         targetValue = if (isSelected) primary else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),

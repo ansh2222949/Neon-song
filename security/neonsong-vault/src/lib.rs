@@ -107,14 +107,11 @@ fn verify_caller_signature(
         return Err(());
     }
 
-    let is_placeholder = secrets_generated::EXPECTED_CERT_PREFIX.starts_with("PLACEHOLDER");
-    if !is_placeholder {
-        if is_debuggable(env, context) || is_being_debugged() {
-            return Err(());
-        }
-    } else {
-        const DEV_FALLBACK: &[u8] = b"NEONSONG_DEV_FALLBACK_KEY";
-        return Ok(sha256_digest(DEV_FALLBACK));
+    if secrets_generated::EXPECTED_CERT_PREFIX.starts_with("PLACEHOLDER")
+        || is_debuggable(env, context)
+        || is_being_debugged()
+    {
+        return Err(());
     }
 
     // Production cert verification
@@ -312,7 +309,10 @@ pub extern "system" fn Java_com_neonsong_app_data_lossless_NativeSecrets_nativeS
     url_str: JString,
     method_str: JString,
 ) -> jstring {
-    let empty_str = env.new_string("").unwrap().into_raw();
+    let Ok(empty) = env.new_string("") else {
+        return std::ptr::null_mut();
+    };
+    let empty_str = empty.into_raw();
 
     let Ok(cert_hash) = verify_caller_signature(&mut env, &context) else {
         return empty_str;

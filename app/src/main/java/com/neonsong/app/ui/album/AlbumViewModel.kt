@@ -75,7 +75,7 @@ class AlbumViewModel @Inject constructor(
         loadJob = viewModelScope.launch {
             _uiState.value = AlbumUiState.Loading
             try {
-                val data = repository.getAlbumDetails(albumTitle, artistName, browseId) { initialData ->
+                val data = repository.getAlbumDetails(albumTitle, artistName, browseId, musicPlayer.state.value.current) { initialData ->
                     coroutineContext.ensureActive()
                     _uiState.value = AlbumUiState.Success(initialData)
                     savedStateJob?.cancel()

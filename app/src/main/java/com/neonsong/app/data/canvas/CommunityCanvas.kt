@@ -1,6 +1,9 @@
 package com.neonsong.app.data.canvas
 
 import android.util.Log
+import android.os.SystemClock
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -18,7 +21,6 @@ object CommunityCanvas {
 
     private const val TAG = "CommunityCanvas"
     private const val MANIFEST = "https://vivimusicanvas.mkmdevilmi.workers.dev/canvas.json"
-    private const val TTL_MS = 30L * 60 * 1000
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -29,8 +31,7 @@ object CommunityCanvas {
         val url: String,
     )
 
-    @Volatile private var entries: List<Entry> = emptyList()
-    @Volatile private var fetchedAtMs = 0L
+    private val manifestCache = CommunityManifestCache<Entry>()
 
     fun search(client: OkHttpClient, title: String, artist: String, album: String?): CanvasArtwork? {
         val index = manifest(client).ifEmpty { return null }
@@ -65,17 +66,8 @@ object CommunityCanvas {
         )
     }
 
-    @Synchronized
-    private fun manifest(client: OkHttpClient): List<Entry> {
-        val now = System.currentTimeMillis()
-        if (entries.isNotEmpty() && now - fetchedAtMs < TTL_MS) return entries
-
-        val body = canvasGet(client, MANIFEST, mapOf("User-Agent" to CANVAS_UA))
-        if (body == null) {
-            fetchedAtMs = now
-            return entries
-        }
-
+    private fun manifest(client: OkHttpClient): List<Entry> = manifestCache.get {
+        val body = canvasGet(client, MANIFEST, mapOf("User-Agent" to CANVAS_UA)) ?: return@get null
         val parsed = runCatching {
             json.parseToJsonElement(body).jsonObject["items"]?.jsonArray
                 ?.mapNotNull { item ->
@@ -89,11 +81,36 @@ object CommunityCanvas {
                 }
         }.getOrNull().orEmpty()
 
-        if (parsed.isNotEmpty()) {
-            Log.d(TAG, "manifest holds ${parsed.size} entries")
-            entries = parsed
+        parsed.takeIf { it.isNotEmpty() }?.also { Log.d(TAG, "manifest holds ${it.size} entries") }
+    }
+}
+
+internal class CommunityManifestCache<T>(private val now: () -> Long = SystemClock::elapsedRealtime) {
+    private var entries: List<T> = emptyList()
+    private var retryAt = 0L
+    private var pending: FutureTask<List<T>>? = null
+
+    fun get(fetch: () -> List<T>?): List<T> {
+        val task = synchronized(this) {
+            if (now() < retryAt) return entries
+            pending ?: FutureTask {
+                try {
+                    val fresh = fetch()
+                    synchronized(this) {
+                        if (fresh != null) entries = fresh
+                        retryAt = now() + if (fresh != null) 30 * 60_000L else 30_000L
+                        entries
+                    }
+                } finally {
+                    synchronized(this) { pending = null }
+                }
+            }.also { pending = it }
         }
-        fetchedAtMs = now
-        return entries
+        task.run() // Exactly one caller performs the fetch, outside the cache lock.
+        return try {
+            task.get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
     }
 }

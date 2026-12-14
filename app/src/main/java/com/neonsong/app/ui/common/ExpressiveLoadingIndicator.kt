@@ -1,192 +1,119 @@
 package com.neonsong.app.ui.common
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neonsong.app.R
 import com.neonsong.app.ui.theme.GlassCircularProgressIndicator
 import com.neonsong.app.ui.theme.SquircleShape
 import com.neonsong.app.ui.theme.liquidGlassSurface
+import kotlin.math.abs
 
-private val OneUiSmoothEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-private val LoaderCardShape = SquircleShape(28.dp)
-private val NeonWordmarkShadow = Shadow(
-    color = Color.White.copy(alpha = 0.42f),
-    offset = Offset.Zero,
-    blurRadius = 22f,
-)
+private val LoaderCardShape = SquircleShape(NeonTokens.SectionRadius)
+private val WaveHeights = floatArrayOf(.24f, .4f, .66f, .38f, .86f, .52f, 1f, .52f, .86f, .38f, .66f, .4f, .24f)
 
 @Composable
 fun ExpressiveLoadingIndicator(
     modifier: Modifier = Modifier,
     message: String? = null,
 ) {
-    val transition = rememberInfiniteTransition(label = "neonOneUiLoader")
-
-    // Zero-recomposition State<Float> objects (read strictly inside draw phase)
-    val sheenProgress = transition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "neonSheenSweep",
-    )
-    val barProgress = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1350, easing = OneUiSmoothEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "oneUiPillBar",
-    )
-    val breatheScale = transition.animateFloat(
-        initialValue = 0.985f,
-        targetValue = 1.015f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = OneUiSmoothEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "neonBreathe",
-    )
-
-    // One UI structured frosted glass pill container
-    Box(
+    val colors = MaterialTheme.colorScheme
+    val ink = remember(colors.onSurface, colors.primary) {
+        Brush.horizontalGradient(listOf(colors.onSurface, colors.primary))
+    }
+    Column(
         modifier = modifier
-            .liquidGlassSurface(
-                shape = LoaderCardShape,
-                borderWidth = 0.9.dp,
-                alphaScale = 1.05f,
-            )
-            .padding(horizontal = 32.dp, vertical = 24.dp),
-        contentAlignment = Alignment.Center,
+            .liquidGlassSurface(shape = LoaderCardShape, borderWidth = 0.8.dp)
+            .padding(horizontal = 26.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            // Stylish pure-white "NEON" wordmark with soft pearlescent sweep
+        Text(
+            text = "NEON",
+            style = MaterialTheme.typography.headlineMedium.copy(
+                brush = ink,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 6.sp,
+            ),
+            maxLines = 1,
+            modifier = Modifier.padding(start = 6.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        NeonLoadingWave(Modifier.width(100.dp).height(20.dp))
+        if (!message.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
             Text(
-                text = "NEON",
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 10.sp,
-                    shadow = NeonWordmarkShadow,
-                ),
-                color = Color.White,
-                maxLines = 1,
-                modifier = Modifier
-                    .padding(start = 10.dp) // optical balance for trailing letterSpacing
-                    .graphicsLayer {
-                        val s = breatheScale.value
-                        scaleX = s
-                        scaleY = s
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        val cx = size.width * sheenProgress.value
-                        val band = size.width * 0.42f
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.0f to Color.White.copy(alpha = 0.72f),
-                                0.5f to Color.White,
-                                1.0f to Color.White.copy(alpha = 0.72f),
-                                startX = cx - band,
-                                endX = cx + band,
-                            ),
-                            blendMode = BlendMode.Modulate,
-                        )
-                    },
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-
-            Spacer(Modifier.height(16.dp))
-
-            // Sleek One UI smooth gliding pill track (pure white)
-            Spacer(
-                modifier = Modifier
-                    .width(116.dp)
-                    .height(3.5.dp)
-                    .drawWithCache {
-                        val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
-                        val trackColor = Color.White.copy(alpha = 0.16f)
-                        val capsuleBrush = Brush.horizontalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.35f),
-                                Color.White,
-                                Color.White.copy(alpha = 0.35f),
-                            ),
-                        )
-                        onDrawBehind {
-                            drawRoundRect(color = trackColor, cornerRadius = corner)
-                            val p = barProgress.value
-                            val segWidth = size.width * (0.28f + 0.18f * kotlin.math.sin(p * Math.PI.toFloat()))
-                            val travel = size.width + segWidth
-                            val left = (p * travel - segWidth).coerceIn(0f, size.width)
-                            val right = (p * travel).coerceIn(0f, size.width)
-                            val w = (right - left).coerceAtLeast(0f)
-                            if (w > 0.5f) {
-                                drawRoundRect(
-                                    brush = capsuleBrush,
-                                    topLeft = Offset(left, 0f),
-                                    size = Size(w, size.height),
-                                    cornerRadius = corner,
-                                )
-                            }
-                        }
-                    },
-            )
-
-            if (!message.isNullOrBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        letterSpacing = 0.3.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = Color.White.copy(alpha = 0.72f),
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                )
-            }
         }
     }
+}
+
+/** A single draw-phase pulse. The wordmark and surrounding card stay still. */
+@Composable
+internal fun NeonLoadingWave(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    val loading = stringResource(R.string.neon_loading)
+    val pulse = rememberInfiniteTransition(label = "Loading wave").animateFloat(
+        initialValue = -0.3f,
+        targetValue = 1.3f,
+        animationSpec = infiniteRepeatable(tween(1450, easing = LinearEasing)),
+        label = "Wave position",
+    )
+    Spacer(
+        modifier.progressSemantics().semantics { contentDescription = loading }
+            .drawWithCache {
+                val step = size.width / WaveHeights.size
+                val stroke = minOf(step * 0.58f, 4.dp.toPx(), size.height)
+                val amplitude = (size.height - stroke) / 2f
+                onDrawBehind {
+                    val position = pulse.value
+                    for (i in WaveHeights.indices) {
+                        val x = (i + 0.5f) * step
+                        val proximity = (1f - abs(i.toFloat() / WaveHeights.lastIndex - position) / 0.3f).coerceAtLeast(0f)
+                        val gain = proximity * proximity * (3f - 2f * proximity)
+                        val half = amplitude * WaveHeights[i] * (0.38f + 0.62f * gain)
+                        drawLine(color, Offset(x, center.y - half), Offset(x, center.y + half),
+                            strokeWidth = stroke, cap = StrokeCap.Round, alpha = 0.45f + 0.55f * gain)
+                    }
+                }
+            },
+    )
 }
 
 /** Compact shared loader for pagination, buttons and row-level work. */

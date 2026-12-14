@@ -1,7 +1,5 @@
 package com.neonsong.app.data.addon
 
-import android.util.Log
-import com.neonsong.app.data.lossless.NativeSecrets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -9,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
@@ -24,14 +23,16 @@ import java.util.concurrent.TimeUnit
  */
 class AddonClient(
     rawBaseUrl: String,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build(),
+    client: OkHttpClient = defaultTransport,
     private val clientSecret: String? = null,
-    private val nativeSecrets: NativeSecrets? = null,
 ) {
-    val baseUrl: String = normalizeBase(rawBaseUrl)
+    // Token-bearing paths and signatures must never follow redirects or enter the disk cache.
+    private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).cache(null).build()
+    val baseUrl: String = normalizeBase(rawBaseUrl).takeIf {
+        val parsed = it.toHttpUrlOrNull()
+        parsed != null && parsed.isHttps && parsed.username.isBlank() && parsed.password.isBlank() &&
+            parsed.query == null && parsed.fragment == null
+    }.orEmpty()
 
     private val json = Json {
         isLenient = true
@@ -44,7 +45,7 @@ class AddonClient(
         // Only sign if explicit client secret is configured manually by user in Settings
         val explicitSecret = clientSecret?.takeIf { it.isNotBlank() }
         if (explicitSecret != null) {
-            signWithSecret(urlStr, method, explicitSecret, reqBuilder, "explicitSecret")
+            signWithSecret(urlStr, method, explicitSecret, reqBuilder)
         }
     }
 
@@ -53,21 +54,16 @@ class AddonClient(
         method: String,
         secret: String,
         reqBuilder: Request.Builder,
-        source: String,
     ) {
         val uri = try {
             java.net.URI(urlStr)
         } catch (e: Exception) {
-            Log.w(TAG, "Could not parse addon request URL for signing", e)
             throw IllegalStateException("Could not sign addon request", e)
         }
         val path = uri.path ?: "/"
         val tokenMatch = Regex("""/a/([^/]+)""").find(path)
         val token = tokenMatch?.groupValues?.get(1)
-        if (token == null) {
-            Log.w(TAG, "signRequest: NO /a/<token> found in path '$path' for URL '$urlStr'! Request will be sent unsigned!")
-            return
-        }
+        requireNotNull(token) { "A signed add-on requires a token in its URL." }
 
         try {
             val ts = (System.currentTimeMillis() / 1000L).toString()
@@ -75,11 +71,9 @@ class AddonClient(
             val mac = javax.crypto.Mac.getInstance("HmacSHA256")
             mac.init(javax.crypto.spec.SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
             val sign = mac.doFinal(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-            Log.i(TAG, "signRequest: $source signed! ts=$ts, sign=$sign, secretPrefix=${secret.take(8)} for $path")
             reqBuilder.header("X-LW-TS", ts)
             reqBuilder.header("X-LW-Sign", sign)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to sign addon request", e)
             throw IllegalStateException("Could not sign addon request", e)
         }
     }
@@ -101,7 +95,7 @@ class AddonClient(
                 Result.success(manifest)
             }
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(java.io.IOException("Add-on request failed"))
         }
     }
 
@@ -142,8 +136,7 @@ class AddonClient(
                 Result.success(tracks)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Search request failed for '$query': ${e.message}")
-            Result.failure(e)
+            Result.failure(java.io.IOException("Add-on request failed"))
         }
     }
 
@@ -172,10 +165,8 @@ class AddonClient(
             }
             signRequest(url, "GET", reqBuilder)
             val req = reqBuilder.build()
-            Log.i(TAG, "stream executing: url=$url, headers=${req.headers.names().associateWith { req.header(it) }}")
             client.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                Log.i(TAG, "stream response: code=${res.code}, bodyPreview=${body.take(250)}")
                 if (!res.isSuccessful) {
                     return@withContext Result.failure(Exception("Stream failed (HTTP ${res.code})"))
                 }
@@ -202,8 +193,7 @@ class AddonClient(
                 Result.success(finalStream)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Stream request failed for '$trackId': ${e.message}")
-            Result.failure(e)
+            Result.failure(java.io.IOException("Add-on request failed"))
         }
     }
 
@@ -215,7 +205,7 @@ class AddonClient(
                     m.displayName.takeIf { it.isNotBlank() },
                     m.version.takeIf { it.isNotBlank() }?.let { "v$it" }
                 ).joinToString(" ").ifBlank { null }
-                AddonHealth.Ok(info)
+                AddonHealth.Ok(info, m.displayName)
             },
             onFailure = { err ->
                 if (probeSearch().isSuccess) {
@@ -228,7 +218,15 @@ class AddonClient(
     }
 
     companion object {
-        private const val TAG = "AddonClient"
+        private val defaultTransport by lazy { probeTransport(OkHttpClient.Builder()) }
+        internal fun probeTransport(builder: OkHttpClient.Builder): OkHttpClient = builder
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cache(null)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+
 
         fun normalizeBase(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')

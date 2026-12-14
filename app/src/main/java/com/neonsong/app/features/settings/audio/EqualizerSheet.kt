@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -105,12 +105,24 @@ fun EqualizerSheet(
             }
         }
     }
+    var draggingBandIndex by remember { mutableStateOf<Int?>(null) }
+    val pendingBandGains = remember { mutableStateMapOf<Int, Float>() }
+
     LaunchedEffect(eq.gainsDb) {
         EQ_BAND_FREQS_HZ.indices.forEach { index ->
             val v = eq.gainsDb.getOrNull(index)
                 ?.takeIf { it.isFinite() }
                 ?.coerceIn(-EQ_MAX_DB, EQ_MAX_DB)
                 ?: 0f
+            if (draggingBandIndex == index) return@forEach
+            val pending = pendingBandGains[index]
+            if (pending != null) {
+                if (abs(pending - v) < 0.05f) {
+                    pendingBandGains.remove(index)
+                    if (gains[index] != v) gains[index] = v
+                }
+                return@forEach
+            }
             if (gains[index] != v) gains[index] = v
         }
     }
@@ -126,6 +138,8 @@ fun EqualizerSheet(
             TextButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    draggingBandIndex = null
+                    pendingBandGains.clear()
                     onPickPreset(EqualizerPresets.FLAT.name)
                 },
                 enabled = eq.enabled,
@@ -197,6 +211,8 @@ fun EqualizerSheet(
                             selected = isSelected && eq.enabled,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggingBandIndex = null
+                                pendingBandGains.clear()
                                 onPickPreset(preset.name)
                             },
                             shape = CircleShape,
@@ -244,13 +260,17 @@ fun EqualizerSheet(
                 }
             }
 
-            val boardAlpha = if (eq.enabled) 1f else 0.40f
+            val boardAlphaState = animateFloatAsState(
+                targetValue = if (eq.enabled) 1f else 0.40f,
+                animationSpec = ExpressiveMotion.FloatFluidSpring,
+                label = "eqBoardAlpha",
+            )
             SettingsGlassSection(title = "Band controls", subtitle = "Drag a slider or double-tap it to reset that band") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
-                        .alpha(boardAlpha),
+                        .graphicsLayer { alpha = boardAlphaState.value },
                 ) {
                     Row(
                         modifier = Modifier
@@ -289,8 +309,18 @@ fun EqualizerSheet(
                                 hz = hz,
                                 enabled = eq.enabled,
                                 gains = gains,
+                                onBandDragStateChange = { dragging ->
+                                    if (dragging) {
+                                        draggingBandIndex = index
+                                    } else if (draggingBandIndex == index) {
+                                        draggingBandIndex = null
+                                    }
+                                },
                                 onBandPreview = onBandPreview,
-                                onBandChange = onBandChange,
+                                onBandChange = { bandIdx, value ->
+                                    pendingBandGains[bandIdx] = value
+                                    onBandChange(bandIdx, value)
+                                },
                             )
                         }
                     }
@@ -320,6 +350,7 @@ private fun EqBandSlot(
     hz: Int,
     enabled: Boolean,
     gains: SnapshotStateList<Float>,
+    onBandDragStateChange: (Boolean) -> Unit,
     onBandPreview: (Int, Float) -> Unit,
     onBandChange: (Int, Float) -> Unit,
 ) {
@@ -327,6 +358,7 @@ private fun EqBandSlot(
         gainDb = gains[index],
         hz = hz,
         enabled = enabled,
+        onDragStateChange = onBandDragStateChange,
         onGainChange = { value ->
             gains[index] = value
             onBandPreview(index, value)
@@ -343,6 +375,7 @@ fun EqNativeSlider(
     hz: Int,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    onDragStateChange: (Boolean) -> Unit = {},
     onGainChange: (Float) -> Unit,
     onChangeFinished: () -> Unit,
 ) {
@@ -366,6 +399,7 @@ fun EqNativeSlider(
     val draggingShadowPx = with(density) { 6.dp.toPx() }
     val idleShadowPx = with(density) { 2.dp.toPx() }
     val currentGain by rememberUpdatedState(gainDb)
+    val currentOnDragStateChange by rememberUpdatedState(onDragStateChange)
     val currentOnGainChange by rememberUpdatedState(onGainChange)
     val currentOnChangeFinished by rememberUpdatedState(onChangeFinished)
 
@@ -438,13 +472,18 @@ fun EqNativeSlider(
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectVerticalDragGestures(
-                        onDragStart = { isDragging = true },
+                        onDragStart = {
+                            isDragging = true
+                            currentOnDragStateChange(true)
+                        },
                         onDragEnd = {
                             isDragging = false
+                            currentOnDragStateChange(false)
                             currentOnChangeFinished()
                         },
                         onDragCancel = {
                             isDragging = false
+                            currentOnDragStateChange(false)
                             currentOnChangeFinished()
                         },
                     ) { change, dragAmount ->

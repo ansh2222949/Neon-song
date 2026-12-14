@@ -99,11 +99,12 @@ void test15BandGainAccuracy() {
             const double outRms = computeRms(audio.data(), warmupFrames, totalFrames);
             const double measuredGainDb = linearToDb(outRms / inRms);
 
-            // Dynamic Headroom Compensation applies -5.0 dB preamp on +6.0 dB boost (kEqualizerPreLimiterBoostDb = 1.0 dB).
-            // DC blocker (fc ~7.6 Hz) adds subtle sub-bass rolloff for bands 0 (25Hz) and 1 (40Hz).
-            const double expectedNetGain = (band == 0) ? +0.421 :
-                                           (band == 1) ? +0.858 :
-                                           (band == 2) ? +0.950 : +1.009;
+            // The output DC blocker has a 5 Hz corner. Headroom compensation
+            // weights the band response at the low and high frequency extremes.
+            const double dcGain = -10.0 * std::log10(1.0 + 25.0 / (freq * freq));
+            const double weight = freq < 45.0 ? 0.85 + 0.15 * (freq - 20.0) / 25.0 :
+                freq > 12000.0 ? 1.0 - 0.18 * (freq - 12000.0) / 8000.0 : 1.0;
+            const double expectedNetGain = 6.0 - (6.0 * weight - 1.0) + dcGain;
             TEST_ASSERT(std::abs(measuredGainDb - expectedNetGain) < 0.15, "Band +6dB net gain mismatch");
             std::printf(" +6dB net: %+.3f dB (expected %+.3f dB)", measuredGainDb, expectedNetGain);
         }
@@ -130,9 +131,7 @@ void test15BandGainAccuracy() {
             const double outRms = computeRms(audio.data(), warmupFrames, totalFrames);
             const double measuredGainDb = linearToDb(outRms / inRms);
 
-            const double expectedCutGain = (band == 0) ? -6.639 :
-                                           (band == 1) ? -6.258 :
-                                           (band == 2) ? -6.102 : -5.995;
+            const double expectedCutGain = -6.0 - 10.0 * std::log10(1.0 + 25.0 / (freq * freq));
             TEST_ASSERT(std::abs(measuredGainDb - expectedCutGain) < 0.15, "Band -6dB cut mismatch");
             std::printf(", -6dB cut: %+.3f dB (expected %+.3f dB) -> PASSED\n", measuredGainDb, expectedCutGain);
         }
@@ -397,6 +396,67 @@ void testSampleRates() {
     }
 }
 
+void testSpatialTone() {
+    constexpr double rate = 48000.0;
+    auto rms = [&](double hz, float bass, float treble) {
+        DspProcessor dsp;
+        dsp.setStudioMasterClarity(false);
+        dsp.setSpatialImmersionEnabled(true);
+        dsp.configure(rate);
+        dsp.setSpatialTone(bass, treble);
+        auto audio = generateSineWave(rate, hz, 0.05F, 0.5);
+        dsp.process(audio.data(), static_cast<int>(audio.size() / 2), 2);
+        return computeRms(audio.data(), 12000, audio.size() / 2);
+    };
+    const double flatBass = rms(60, 0.0F, 0.0F);
+    const double flatTreble = rms(10000, 0.0F, 0.0F);
+    TEST_ASSERT(rms(60, 0.36F, 0.0F) > flatBass * 1.20, "Deep bass must lift low frequencies");
+    TEST_ASSERT(rms(10000, 0.0F, -0.42F) < flatTreble * 0.85, "Soft treble must attenuate highs");
+    TEST_ASSERT(rms(10000, -0.08F, 0.30F) > flatTreble * 1.12, "Air must lift highs");
+
+    DspProcessor dsp;
+    dsp.configure(rate);
+    dsp.setSpatialImmersionEnabled(true);
+    dsp.setSpatialTone(0.36F, 0.30F);
+    dsp.setBitPerfect(true);
+    auto audio = generateSineWave(rate, 80, 0.25F, 0.1);
+    const auto dry = audio;
+    dsp.process(audio.data(), static_cast<int>(audio.size() / 2), 2);
+    TEST_ASSERT(audio == dry, "Bit-perfect must bypass spatial tone");
+    std::printf("Spatial tone response and bypass passed\n");
+}
+
+void testSpatialRoomReflections() {
+    constexpr int frames = 4096;
+    auto reflectionCentroid = [&](float strength) {
+        DspProcessor dsp;
+        dsp.setStudioMasterClarity(false);
+        dsp.setSpatialImmersionEnabled(true);
+        dsp.setSpatialImmersionStrength(strength);
+        dsp.configure(48000.0);
+        std::vector<float> impulse(frames * 2, 0.0F);
+        dsp.process(impulse.data(), frames, 2);
+        impulse[0] = 0.3F;
+        impulse[1] = -0.3F;
+        dsp.process(impulse.data(), frames, 2);
+        double energy = 0.0, weighted = 0.0;
+        // Exclude the direct interaural arrival in the first millisecond.
+        for (int i = 48; i < frames; ++i) {
+            const double l = impulse[2 * i], r = impulse[2 * i + 1];
+            const double e = l * l + r * r;
+            energy += e;
+            weighted += i * e;
+        }
+        TEST_ASSERT(energy > 1e-8, "The stereo impulse must produce a room response");
+        return weighted / energy / 48.0;
+    };
+    const double nearMs = reflectionCentroid(0.52F);
+    const double hallMs = reflectionCentroid(0.74F);
+    const double domeMs = reflectionCentroid(0.94F);
+    std::printf("Room reflection energy centroids: %.2f, %.2f, %.2f ms\n", nearMs, hallMs, domeMs);
+    TEST_ASSERT(hallMs > nearMs * 1.15 && domeMs > hallMs * 1.15, "Larger rooms must move reflected energy later");
+}
+
 int main() {
     std::printf("================================================================\n");
     std::printf(" NEON SONG NATIVE DSP & EQUALIZER COMPREHENSIVE VERIFICATION   \n");
@@ -407,6 +467,8 @@ int main() {
     testPeakLimiterCeiling();
     testParametricEqPcmFormats();
     testSampleRates();
+    testSpatialTone();
+    testSpatialRoomReflections();
 
     std::printf("================================================================\n");
     std::printf(" ALL DSP & EQUALIZER TESTS PASSED PERFECTLY ON TARGET HARDWARE! \n");

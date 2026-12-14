@@ -18,3 +18,9 @@ data class HomePage(
     val chips: List<HomeChip> = emptyList(),
     val continuationToken: String? = null,
 )
+
+data class HomeBrowseBundle(
+    val page: HomePage = HomePage(),
+    val mixes: List<YouTubePlaylistSummary> = emptyList(),
+    val songs: List<YouTubeMusicTrack> = emptyList(),
+)

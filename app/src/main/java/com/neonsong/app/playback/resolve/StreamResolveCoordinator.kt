@@ -14,11 +14,12 @@ class StreamResolveCoordinator(
     private val scope: CoroutineScope,
     private val extract: suspend (youtubeVideoId: String) -> YouTubeAudioStream,
     private val logger: ResolverLogger = AndroidResolverLogger,
+    extractPrefetch: suspend (youtubeVideoId: String) -> YouTubeAudioStream = extract,
 ) {
     val cache = PlaybackStreamCache(cacheDir, scope = scope)
     val playback = PlaybackResolver(cache, logger)
     val prefetch = PrefetchResolver(cache, logger)
-    private val extraction = StreamExtraction(scope, cache, extract)
+    private val extraction = StreamExtraction(scope, cache, extract, extractPrefetch)
 
     fun cancelAll(reason: String) {
         val previous = playback.requested
@@ -50,7 +51,7 @@ class StreamResolveCoordinator(
             identity = identity,
             durationMs = durationMs,
             activePlayback = playback::requested,
-            extract = extraction::await,
+            extract = extraction::awaitPrefetch,
             onReady = onReady,
         )
     }

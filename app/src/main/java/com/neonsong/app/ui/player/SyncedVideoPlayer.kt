@@ -132,7 +132,7 @@ import com.neonsong.app.data.video.SyncedVideoRepository
 import com.neonsong.app.playback.MusicPlayer
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.ui.common.EdgeToEdgeDialogWindow
-import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
+import com.neonsong.app.ui.common.NeonLoadingWave
 import com.neonsong.app.ui.common.adaptiveContentWidth
 import com.neonsong.app.ui.theme.LiquidGlassPreset
 import com.neonsong.app.ui.theme.LocalLiquidGlassOverlayBackdrop
@@ -385,9 +385,12 @@ fun SyncedVideoPlayerDialog(
 
         val dynamicDataSourceFactory = DataSource.Factory {
             val mergedHeaders = buildMap {
-                put("Origin", "https://www.youtube.com")
-                put("Referer", "https://www.youtube.com/")
-                putAll(activeRequestHeaders)
+                if (activeRequestHeaders.isEmpty()) {
+                    put("Origin", "https://www.youtube.com")
+                    put("Referer", "https://www.youtube.com/")
+                } else {
+                    putAll(activeRequestHeaders)
+                }
             }
             val ua = mergedHeaders["User-Agent"] ?: YOUTUBE_WEB_USER_AGENT
             val httpFactory = DefaultHttpDataSource.Factory()
@@ -979,7 +982,7 @@ fun SyncedVideoPlayerDialog(
                                         verticalArrangement = Arrangement.Center,
                                         modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
                                     ) {
-                                        ExpressiveLoadingIndicator(modifier = Modifier.size(38.dp))
+                                        NeonLoadingWave(Modifier.size(56.dp, 24.dp), color = androidx.compose.ui.graphics.Color.White)
                                         Spacer(Modifier.height(8.dp))
                                         Text(
                                             text = when {
@@ -1711,7 +1714,11 @@ internal fun VideoQualityDialog(
                     modifier = Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(heights) { h ->
+                    items(
+                        heights,
+                        key = { it },
+                        contentType = { "video_quality_option" },
+                    ) { h ->
                         val isSelected = !isAutoSelected && selectedHeight == h
                         val stream = bundle.availableStreams
                             .filter { it.height == h }

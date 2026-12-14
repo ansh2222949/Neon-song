@@ -1,6 +1,8 @@
 package com.neonsong.app.data.canvas
 
 import android.util.Log
+import com.neonsong.app.data.music.YouTubeVideoStream
+import com.neonsong.app.data.video.VideoTitleMatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.text.Normalizer
@@ -13,7 +15,14 @@ enum class CanvasSource {
     APPLE,
     TIDAL,
     COMMUNITY,
+    YOUTUBE_SHORTS,
     YOUTUBE_MV,
+}
+
+/** A muted artwork loop can use the standard-frame-rate HD rendition on every pass. */
+internal fun List<YouTubeVideoStream>.standardHdCanvasStream(): YouTubeVideoStream? = firstOrNull { stream ->
+    val shortSide = minOf(stream.width ?: Int.MAX_VALUE, stream.height ?: Int.MAX_VALUE)
+    shortSide == 720 && (stream.fps?.let { it in 1..30 } ?: !stream.is60Fps)
 }
 
 /**
@@ -40,17 +49,28 @@ data class CanvasArtwork(
      * credits do not falsely reject valid motion artwork.
      */
     fun matches(wantTitle: String, wantArtist: String, wantAlbum: String?): Boolean {
-        val cleanWantTitle = wantTitle.cleanCanvasTitle().normalizeForMatch()
-        val cleanGotTitle = title?.cleanCanvasTitle()?.normalizeForMatch().orEmpty()
+        val wantDecomp = VideoTitleMatcher.decomposeTitle(wantTitle, wantArtist)
+        val gotTitleRaw = title
+        val cleanWantTitle = wantDecomp.normCoreTitle
+        val gotDecomp = gotTitleRaw?.let { VideoTitleMatcher.decomposeTitle(it, wantArtist, wantDecomp.coreTitle) }
+        val cleanGotTitle = gotDecomp?.normCoreTitle.orEmpty()
 
-        val titleOk = title.isNullOrBlank() || cleanWantTitle.isBlank() ||
+        val wantTokens = VideoTitleMatcher.tokenize(wantDecomp.coreTitle, stripVideoFiller = false).toSet()
+        val gotTokens = gotDecomp?.let { VideoTitleMatcher.tokenize(it.coreTitle, stripVideoFiller = false).toSet() }.orEmpty()
+        val gotExpanded = gotTokens.flatMap(VideoTitleMatcher::expandTokenForms).toSet()
+
+        val titleOk = gotTitleRaw.isNullOrBlank() || cleanWantTitle.isBlank() ||
             cleanGotTitle == cleanWantTitle ||
-            cleanGotTitle.contains(cleanWantTitle) ||
-            cleanWantTitle.contains(cleanGotTitle)
+            (wantTokens.isNotEmpty() && wantTokens.all { tok ->
+                VideoTitleMatcher.expandTokenForms(tok).any { it in gotExpanded }
+            } && (wantTokens.size > 1 || gotTokens.size <= 2)) ||
+            (cleanWantTitle.length >= 3 && cleanGotTitle.contains(cleanWantTitle)) ||
+            (cleanGotTitle.length >= 3 && cleanWantTitle.contains(cleanGotTitle))
 
         val wantArtists = splitArtists(wantArtist.cleanCanvasArtist())
         val gotArtists = splitArtists(artist.orEmpty().cleanCanvasArtist())
         val artistOk = artist.isNullOrBlank() || wantArtists.isEmpty() || gotArtists.isEmpty() ||
+            gotDecomp?.artistConfirmedInTitle == true ||
             wantArtists.any { want ->
                 gotArtists.any { got -> got == want || got.contains(want) || want.contains(got) }
             }
@@ -60,7 +80,7 @@ data class CanvasArtwork(
 }
 
 private val YT_TITLE_NOISE_REGEX = Regex(
-    """[\(\[\{]\s*(?:official\s*(?:music\s*)?(?:audio|video|lyric\s*video|visualizer|hd|4k)|audio|lyrics?|visualizer|full\s*(?:audio|video|song)|from\s+["']?.*?["']?|feat\.?\s+.*?|ft\.?\s+.*?|with\s+.*?|prod\.?\s+.*?)\s*[\)\]\}]""",
+    """[\(\[\{【]\s*(?:official\s*(?:music\s*)?(?:audio|video|lyric\s*video|visualizer|hd|4k)|audio|lyrics?|visualizer|full\s*(?:audio|video|song)|from\s+["']?.*?["']?|feat\.?\s+.*?|ft\.?\s+.*?|with\s+.*?|prod\.?\s+.*?)\s*[\)\]\}】]""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -76,6 +96,10 @@ private val ARTIST_NOISE_REGEX = Regex(
 internal fun String.cleanCanvasTitle(): String =
     this.replace(YT_TITLE_NOISE_REGEX, "")
         .replace(YT_TRAILING_NOISE_REGEX, "")
+        .replace('「', ' ')
+        .replace('」', ' ')
+        .replace('『', ' ')
+        .replace('』', ' ')
         .trim()
         .ifBlank { this.trim() }
 
@@ -136,7 +160,7 @@ internal fun canvasGet(client: OkHttpClient, url: String, headers: Map<String, S
             }
         }
     } catch (e: Exception) {
-        Log.w("CanvasArtwork", "GET $url failed: ${e.message}")
+        Log.w("CanvasArtwork", "Canvas request failed")
         null
     }
 }

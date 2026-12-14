@@ -63,6 +63,9 @@ object Fmp4IndexBuilder {
      */
     fun isFragmentedMp4(file: File): Boolean = runCatching {
         if (!file.isFile || file.length() < 32) return false
+        if (NativeMediaBridge.isLoaded) {
+            return NativeMediaBridge.isFragmentedMp4(file.absolutePath)
+        }
         RandomAccessFile(file, "r").use { raf ->
             val length = raf.length()
             var pos = 0L
@@ -94,6 +97,9 @@ object Fmp4IndexBuilder {
      */
     fun hasMfraBox(file: File): Boolean = runCatching {
         if (!file.isFile || file.length() < MFRO_BOX_SIZE) return false
+        if (NativeMediaBridge.isLoaded) {
+            return NativeMediaBridge.hasMfraBox(file.absolutePath)
+        }
         RandomAccessFile(file, "r").use { raf ->
             val length = raf.length()
             raf.seek(length - MFRO_BOX_SIZE)
@@ -147,6 +153,9 @@ object Fmp4IndexBuilder {
     }
 
     private fun finalizeFmp4Internal(file: File, knownDurationMs: Long = 0L): Boolean = runCatching {
+        if (NativeMediaBridge.isLoaded) {
+            return@runCatching NativeMediaBridge.finalizeFmp4(file.absolutePath, knownDurationMs)
+        }
         recoverFileBackupIfNeeded(file)
         file.parentFile?.let { runCatching { recoverOrphanedBackups(it) } }
         if (!file.isFile || file.length() < 32) return false
@@ -634,6 +643,17 @@ object Fmp4IndexBuilder {
         earliestPresentationTime: Long,
         fragments: List<FragmentInfo>,
     ): ByteArray {
+        if (NativeMediaBridge.isLoaded) {
+            NativeMediaBridge.buildSidxBox(
+                trackId = trackId,
+                timescale = timescale,
+                earliestPts = earliestPresentationTime,
+                times = LongArray(fragments.size) { fragments[it].time },
+                durations = LongArray(fragments.size) { fragments[it].duration },
+                moofOffsets = LongArray(fragments.size) { fragments[it].moofOffset },
+                totalSizes = LongArray(fragments.size) { fragments[it].totalSize },
+            )?.let { return it }
+        }
         val referenceCount = fragments.size
         val totalBoxSize = 32 + referenceCount * 12
         val out = ByteArrayOutputStream(totalBoxSize)
@@ -691,6 +711,15 @@ object Fmp4IndexBuilder {
      * and a terminal `mfro` box.
      */
     fun buildMfraBox(trackId: Long, entries: List<FragmentInfo>): ByteArray {
+        if (NativeMediaBridge.isLoaded) {
+            NativeMediaBridge.buildMfraBox(
+                trackId = trackId,
+                times = LongArray(entries.size) { entries[it].time },
+                durations = LongArray(entries.size) { entries[it].duration },
+                moofOffsets = LongArray(entries.size) { entries[it].moofOffset },
+                totalSizes = LongArray(entries.size) { entries[it].totalSize },
+            )?.let { return it }
+        }
         val tfraStream = ByteArrayOutputStream()
         tfraStream.write(1) // version 1
         tfraStream.write(0)
@@ -877,6 +906,9 @@ object Fmp4IndexBuilder {
      * primary file is missing or zero bytes.
      */
     fun recoverFileBackupIfNeeded(file: File): Boolean {
+        if (NativeMediaBridge.isLoaded) {
+            return NativeMediaBridge.recoverFileBackup(file.absolutePath)
+        }
         val parentDir = file.parentFile ?: file.canonicalFile.parentFile ?: return false
         val backupFile = File(parentDir, "${file.name}.bak")
         if (backupFile.exists() && backupFile.length() > 0L) {
@@ -898,6 +930,9 @@ object Fmp4IndexBuilder {
      */
     fun isValidFmp4(file: File, requireSidx: Boolean = false): Boolean = runCatching {
         if (!file.isFile || file.length() < 32) return false
+        if (NativeMediaBridge.isLoaded) {
+            return@runCatching NativeMediaBridge.isValidFmp4(file.absolutePath, requireSidx)
+        }
         RandomAccessFile(file, "r").use { raf ->
             val length = raf.length()
             var pos = 0L
@@ -1250,6 +1285,10 @@ object Fmp4IndexBuilder {
      */
     fun recoverOrphanedBackups(directory: File) {
         if (!directory.isDirectory) return
+        if (NativeMediaBridge.isLoaded) {
+            NativeMediaBridge.recoverOrphanedBackups(directory.absolutePath)
+            return
+        }
         val backups = directory.listFiles { _, name -> name.endsWith(".bak") } ?: return
         for (backup in backups) {
             val originalName = backup.name.removeSuffix(".bak")

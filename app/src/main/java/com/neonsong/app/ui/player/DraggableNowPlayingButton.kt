@@ -71,6 +71,7 @@ fun DraggableNowPlayingButton(
     progressState: StateFlow<PlaybackProgressState>?,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
+    deferArtworkResolve: Boolean = false,
     onExpand: () -> Unit,
 ) {
     AnimatedVisibility(
@@ -107,7 +108,7 @@ fun DraggableNowPlayingButton(
 
             val dragScaleState = animateFloatAsState(
                 targetValue = if (isDragging) 1.08f else 1.0f,
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
                 label = "nowPlayingDragScale",
             )
 
@@ -156,8 +157,8 @@ fun DraggableNowPlayingButton(
                                     offsetX.animateTo(
                                         targetValue = targetX,
                                         animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioLowBouncy,
-                                            stiffness = Spring.StiffnessMediumLow,
+                                            dampingRatio = 0.88f,
+                                            stiffness = 440f,
                                         ),
                                     )
                                 }
@@ -217,6 +218,7 @@ fun DraggableNowPlayingButton(
                                 artist = track.artist,
                                 embeddedUrl = track.artworkUrl,
                                 fallbackIcon = Icons.Filled.MusicNote,
+                                deferResolve = deferArtworkResolve,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -246,7 +248,7 @@ private fun NowPlayingProgressRing(
         progress = { progressFraction },
         modifier = modifier,
         color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-        strokeWidth = 3.5.dp,
+        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+        strokeWidth = 2.6.dp,
     )
 }

@@ -815,7 +815,11 @@ class GenerateRepository @Inject constructor(
 
     // ── My Mix — exact port of fetchMix(): 3-tier weighted blend ──
 
-    suspend fun fetchMix(total: Int, onProgress: (String) -> Unit = {}): List<GeneratedTrack> {
+    suspend fun fetchMix(
+        total: Int,
+        onProgress: (String) -> Unit = {},
+        balance: MixBalance = MixBalance.BALANCED,
+    ): List<GeneratedTrack> {
         onProgress("Discovering tracks for you\u2026")
         data class Weighted(val track: GeneratedTrack, val weight: Int)
         val weighted = mutableListOf<Weighted>()
@@ -1000,14 +1004,16 @@ class GenerateRepository @Inject constructor(
             }
         }
 
-        // Sort by weight tier descending, shuffled within tier (4 = YT primary first)
+        val pattern = songPlayStatsDao.listeningPattern()
+        val saved = if (balance == MixBalance.BALANCED) emptySet() else savedPlaylistTrackKeys()
+        // Preserve each source's priority before applying this listener's history.
         val merged = listOf(4, 3, 2, 1).flatMap { w ->
             bestWeight.entries.filter { it.value == w }.map { trackOf[it.key]!! }.shuffled()
         }
 
         // Artist diversity: max 3 per artist
         val artistCount = mutableMapOf<String, Int>()
-        val diverse = merged.filter {
+        val diverse = pattern.mix(merged, balance, saved).filter {
             val key = it.artist.lowercase()
             val count = (artistCount[key] ?: 0) + 1
             artistCount[key] = count
@@ -1054,7 +1060,8 @@ class GenerateRepository @Inject constructor(
             pool = pool + charts.filter { it.key !in known }
         }
 
-        return filterPlayable(deduplicate(filterRecommendationExclusions(pool))).take(total)
+        val eligible = deduplicate(filterRecommendationExclusions(pool))
+        return filterPlayable(pattern.mix(eligible, balance, saved)).take(total)
     }
 
     /**
@@ -1370,11 +1377,14 @@ class GenerateRepository @Inject constructor(
             } else emptyList()
             deduplicate(tasteSuggestions + youtubeFresh + fallback)
         }
-        val result = filterPlayable(filterRecommendationExclusions(blended)).take(total)
+        val pattern = songPlayStatsDao.listeningPattern()
+        val ranked = pattern.mix(filterRecommendationExclusions(blended))
+        val result = filterPlayable(ranked).take(total)
         if (result.size < total) {
             val pad = fetchLocalFallbackMix(total * 2)
                 .filterNot { it.key in blacklist || result.any { r -> r.key == it.key } }
-            (result + pad).take(total)
+            val playable = filterPlayable(filterRecommendationExclusions(pattern.mix(pad)))
+            pattern.mix(result + playable).take(total)
         } else result
     }
 

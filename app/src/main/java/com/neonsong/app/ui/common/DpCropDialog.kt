@@ -1,8 +1,9 @@
 package com.neonsong.app.ui.common
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import androidx.compose.ui.graphics.drawscope.rotate
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -99,6 +100,24 @@ fun DpCropDialog(
     onCropSuccess: (File) -> Unit,
 ) {
     val context = LocalContext.current
+    PhotoCropDialog(sourceUri, "Crop Profile Picture", onDismiss) { cropped ->
+        val file = withContext(Dispatchers.IO) {
+            File(context.filesDir, "custom_profile_dp.jpg").also { file ->
+                FileOutputStream(file).use { check(cropped.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
+            }
+        }
+        onCropSuccess(file)
+    }
+}
+
+@Composable
+internal fun PhotoCropDialog(
+    sourceUri: Uri,
+    title: String,
+    onDismiss: () -> Unit,
+    onSave: suspend (Bitmap) -> Unit,
+) {
+    val context = LocalContext.current
     val hapticManager = LocalHapticManager.current
     val scope = rememberCoroutineScope()
 
@@ -110,36 +129,24 @@ fun DpCropDialog(
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var rotationDegrees by remember { mutableIntStateOf(0) }
 
-    // Load and downsample image safely from content resolver
+    var saveFailed by remember { mutableStateOf(false) }
     LaunchedEffect(sourceUri) {
-        withContext(Dispatchers.IO) {
+        sourceBitmap = withContext(Dispatchers.IO) {
             try {
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(sourceUri)?.use {
-                    BitmapFactory.decodeStream(it, null, options)
+                require(sourceUri.scheme == "content")
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, sourceUri)) { decoder, info, _ ->
+                    val largest = max(info.size.width, info.size.height)
+                    require(largest > 0)
+                    if (largest > 1600) decoder.setTargetSampleSize((largest - 1) / 1600 + 1)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
-
-                val maxDimension = max(options.outWidth, options.outHeight)
-                var sampleSize = 1
-                while (maxDimension / sampleSize > 2048) {
-                    sampleSize *= 2
-                }
-
-                val decodeOptions = BitmapFactory.Options().apply {
-                    inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-
-                val loaded = context.contentResolver.openInputStream(sourceUri)?.use {
-                    BitmapFactory.decodeStream(it, null, decodeOptions)
-                }
-                sourceBitmap = loaded
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
-                sourceBitmap = null
-            } finally {
-                isLoading = false
+                null
             }
         }
+        isLoading = false
     }
 
     Dialog(
@@ -180,7 +187,10 @@ fun DpCropDialog(
                     }
 
                     Text(
-                        text = "Crop Profile Picture",
+                        text = title,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -192,25 +202,20 @@ fun DpCropDialog(
                             if (isSaving) return@Button
                             isSaving = true
                             hapticManager.click()
-                            scope.launch(Dispatchers.IO) {
+                            val offset = panOffset
+                            val zoom = scale
+                            val angle = rotationDegrees
+                            scope.launch {
                                 try {
-                                    val cropped = performCrop(
-                                        src = bitmap,
-                                        scale = scale,
-                                        pan = panOffset,
-                                        rotation = rotationDegrees,
-                                    )
-                                    val destFile = File(context.filesDir, "custom_profile_dp.jpg")
-                                    FileOutputStream(destFile).use { out ->
-                                        cropped.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                    val cropped = withContext(Dispatchers.Default) {
+                                        performCrop(bitmap, zoom, offset, angle)
                                     }
-                                    withContext(Dispatchers.Main) {
-                                        onCropSuccess(destFile)
-                                    }
+                                    onSave(cropped)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
                                 } catch (_: Exception) {
-                                    withContext(Dispatchers.Main) {
-                                        isSaving = false
-                                    }
+                                    saveFailed = true
+                                    isSaving = false
                                 }
                             }
                         },
@@ -226,7 +231,7 @@ fun DpCropDialog(
                         } else {
                             Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Save DP", fontWeight = FontWeight.SemiBold)
+                            Text("Save", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -234,6 +239,7 @@ fun DpCropDialog(
                 Spacer(Modifier.height(16.dp))
 
                 // ── Interactive Crop Canvas ──
+                if (saveFailed) Text("Could not save photo. Try again.", color = Color.White)
                 val frameShape = remember { SquircleShape(26.dp) }
                 BoxWithConstraints(
                     modifier = Modifier
@@ -253,30 +259,20 @@ fun DpCropDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(Unit) {
+                                .pointerInput(viewportSizePx) {
                                     detectTransformGestures { _, pan, zoom, _ ->
-                                        scale = (scale * zoom).coerceIn(0.8f, 4.0f)
-                                        panOffset = Offset(
-                                            x = panOffset.x + pan.x,
-                                            y = panOffset.y + pan.y,
-                                        )
+                                        scale = (scale * zoom).coerceIn(1f, 4f)
+                                        if (viewportSizePx > 0f) {
+                                            panOffset = cropOffset(
+                                                panOffset + pan / viewportSizePx, currentBitmap.width, currentBitmap.height,
+                                                scale, rotationDegrees,
+                                            )
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            val imageBitmap = remember(currentBitmap, rotationDegrees) {
-                                if (rotationDegrees == 0) {
-                                    currentBitmap.asImageBitmap()
-                                } else {
-                                    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-                                    Bitmap.createBitmap(
-                                        currentBitmap, 0, 0,
-                                        currentBitmap.width, currentBitmap.height,
-                                        matrix, true
-                                    ).asImageBitmap()
-                                }
-                            }
-
+                            val imageBitmap = remember(currentBitmap) { currentBitmap.asImageBitmap() }
                             val circlePath = remember { Path() }
 
                             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -291,17 +287,20 @@ fun DpCropDialog(
                                 val dstWidth = (imageBitmap.width * effectiveScale).roundToInt()
                                 val dstHeight = (imageBitmap.height * effectiveScale).roundToInt()
 
-                                val dstLeft = (canvasCenter.x - dstWidth / 2f + panOffset.x).roundToInt()
-                                val dstTop = (canvasCenter.y - dstHeight / 2f + panOffset.y).roundToInt()
-
-                                drawImage(
-                                    image = imageBitmap,
-                                    dstOffset = IntOffset(dstLeft, dstTop),
-                                    dstSize = IntSize(dstWidth, dstHeight),
-                                )
+                                val imageCenter = canvasCenter + panOffset * viewportSizePx
+                                rotate(rotationDegrees.toFloat(), imageCenter) {
+                                    drawImage(
+                                        image = imageBitmap,
+                                        dstOffset = IntOffset(
+                                            (imageCenter.x - dstWidth / 2f).roundToInt(),
+                                            (imageCenter.y - dstHeight / 2f).roundToInt(),
+                                        ),
+                                        dstSize = IntSize(dstWidth, dstHeight),
+                                    )
+                                }
 
                                 // 2. Darkened Mask around circular viewport
-                                circlePath.reset()
+                                circlePath.rewind()
                                 circlePath.addOval(
                                     Rect(
                                         center = canvasCenter,
@@ -363,8 +362,13 @@ fun DpCropDialog(
                             )
                             Slider(
                                 value = scale,
-                                onValueChange = { scale = it },
-                                valueRange = 0.8f..3.5f,
+                                onValueChange = { zoom ->
+                                    scale = zoom
+                                    sourceBitmap?.let {
+                                        panOffset = cropOffset(panOffset, it.width, it.height, zoom, rotationDegrees)
+                                    }
+                                },
+                                valueRange = 1f..4f,
                                 modifier = Modifier.weight(1f),
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.primary,
@@ -391,8 +395,9 @@ fun DpCropDialog(
                                 onClick = {
                                     hapticManager.click()
                                     rotationDegrees = (rotationDegrees + 90) % 360
+                                    panOffset = Offset(-panOffset.y, panOffset.x)
                                 },
-                                modifier = Modifier.size(46.dp),
+                                modifier = Modifier.size(48.dp),
                                 shape = CircleShape,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = Color.White.copy(alpha = 0.12f),
@@ -411,7 +416,7 @@ fun DpCropDialog(
                                     panOffset = Offset.Zero
                                     rotationDegrees = 0
                                 },
-                                modifier = Modifier.size(46.dp),
+                                modifier = Modifier.size(48.dp),
                                 shape = CircleShape,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = Color.White.copy(alpha = 0.12f),
@@ -426,6 +431,18 @@ fun DpCropDialog(
             }
         }
     }
+}
+
+/** Pan is measured in crop diameters so the preview survives density and orientation changes. */
+internal fun cropOffset(pan: Offset, width: Int, height: Int, scale: Float, rotation: Int): Offset {
+    val side = min(width, height).coerceAtLeast(1)
+    val turned = rotation % 180 != 0
+    val x = (((if (turned) height else width) * scale / side - 1f) / 2f).coerceAtLeast(0f)
+    val y = (((if (turned) width else height) * scale / side - 1f) / 2f).coerceAtLeast(0f)
+    return Offset(
+        if (x == 0f) 0f else pan.x.coerceIn(-x, x),
+        if (y == 0f) 0f else pan.y.coerceIn(-y, y),
+    )
 }
 
 /**
@@ -456,10 +473,9 @@ private fun performCrop(
 
     val matrix = Matrix().apply {
         postScale(finalScale, finalScale)
-        // Adjust for pan relative to target size scale
-        val panRatio = targetSize / 300f // Normalized viewport ratio
-        val dx = (targetSize - rotatedSrc.width * finalScale) / 2f + pan.x * panRatio
-        val dy = (targetSize - rotatedSrc.height * finalScale) / 2f + pan.y * panRatio
+        // Pan is a fraction of the actual on-screen crop circle, independent of density.
+        val dx = (targetSize - rotatedSrc.width * finalScale) / 2f + pan.x * targetSize
+        val dy = (targetSize - rotatedSrc.height * finalScale) / 2f + pan.y * targetSize
         postTranslate(dx, dy)
     }
 

@@ -7,6 +7,7 @@ import com.neonsong.app.data.generate.GenerateRepository
 import com.neonsong.app.data.generate.GeneratedTrack
 import com.neonsong.app.data.generate.GenerationStatus
 import com.neonsong.app.data.generate.RECOMMENDATION_TRACK_COUNT
+import com.neonsong.app.data.generate.MixBalance
 import com.neonsong.app.data.generate.youtubeVideoIdOrNull
 import com.neonsong.app.data.naming.PlaylistNamer
 import com.neonsong.app.data.playlist.PlaylistRepository
@@ -33,8 +34,8 @@ enum class GenerateMode(val label: String, val description: String, val storageV
     SIMILAR_TRACKS("Song Radio", "YouTube Music radio from any song", "similar-tracks"),
     SIMILAR_ARTISTS("Similar Artists", "YouTube-first artist discovery", "similar-artists"),
     TAG("By Tag / Genre", "YouTube-first genre picks", "tag"),
-    MIX("My Mix", "Your taste, mixes & local favorites", "mix"),
-    RECOMMENDATIONS("YouTube Picks", "Fresh tracks from your music taste", "recommendations"),
+    MIX("My Mix", "Favourites and discoveries for this time of day", "mix"),
+    RECOMMENDATIONS("Fresh Picks", "New songs based on the artists you return to", "recommendations"),
     NEVER_HEARD("Never Heard", "Fresh discoveries you've never listened to before", "never-heard"),
     LIBRARY("My Library", "Re-discover the sounds of your past", "library"),
 }
@@ -55,6 +56,7 @@ val GENRE_QUICK_CHIPS = listOf("pop", "rock", "hip-hop", "electronic", "jazz", "
 @Immutable
 data class GenerateUiState(
     val selectedMode: GenerateMode? = null,
+    val balance: MixBalance = MixBalance.BALANCED,
     val trackCount: Int = 25,
     val period: String = "overall",
     val seedTrackName: String = "",
@@ -126,6 +128,7 @@ class GenerateViewModel @Inject constructor(
 
     fun setTrackCount(value: Int) { if (!_uiState.value.isGenerating) _uiState.update { it.copy(trackCount = value.coerceIn(5, 35)) } }
     fun setPeriod(value: String) = _uiState.update { it.copy(period = value) }
+    fun setBalance(value: MixBalance) = _uiState.update { it.copy(balance = value) }
     fun setTagInput(value: String) = _uiState.update { it.copy(tagInput = value) }
     fun setSeedArtistQuery(value: String) = _uiState.update { it.copy(seedArtistQuery = value) }
     fun setSeedTrackName(value: String) = _uiState.update { it.copy(seedTrackName = value, seedVideoId = null) }
@@ -255,7 +258,7 @@ class GenerateViewModel @Inject constructor(
                         )
                         GenerateMode.SIMILAR_ARTISTS -> repository.fetchSimilarArtistTracks(state.seedArtistQuery, candidateCount)
                         GenerateMode.TAG -> repository.fetchTagTracks(state.tagInput, candidateCount)
-                        GenerateMode.MIX -> repository.fetchMix(candidateCount, onProgress)
+                        GenerateMode.MIX -> repository.fetchMix(candidateCount, onProgress, state.balance)
                         GenerateMode.RECOMMENDATIONS -> repository.fetchRecommendations(targetCount, onProgress)
                         GenerateMode.NEVER_HEARD -> repository.fetchNeverHeardTracks(candidateCount, onProgress)
                     }
@@ -270,7 +273,9 @@ class GenerateViewModel @Inject constructor(
                 } else {
                     repository.precheck(raw)
                 }
-                val finalTracks = if (mode == GenerateMode.NEVER_HEARD) {
+                val finalTracks = if (mode == GenerateMode.NEVER_HEARD ||
+                    (mode == GenerateMode.MIX && state.balance != MixBalance.BALANCED)
+                ) {
                     preparedTracks.take(targetCount)
                 } else {
                     repository.preferPlaylistFreshness(

@@ -9,6 +9,8 @@ import com.neonsong.app.data.model.AuthState
 import com.neonsong.app.data.repository.LastFmAuthCallbackCoordinator
 import com.neonsong.app.data.repository.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,33 +102,20 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Onboarding restore path for the YouTube Music-first flow: restores the
-     * backup immediately without requiring Last.fm web auth. The LaunchGate
-     * then routes based on whatever session the backup itself contained
-     * (YouTube cookies, Last.fm session, or guest flag).
-     */
+    /** Restore the library without importing account credentials from the file. */
     fun restoreBackupOnly(content: String) {
-        when (backupRepository.checkBackup(content)) {
-            BackupCheck.UnsupportedSchema -> {
-                _webAuthState.value = WebAuthState.Error("This backup was created by a newer Neon Song version")
-                return
-            }
-            BackupCheck.Invalid -> {
-                _webAuthState.value = WebAuthState.Error("That file is not a valid Neon Song backup")
-                return
-            }
-            is BackupCheck.Valid -> Unit
-        }
+        if (_webAuthState.value == WebAuthState.RestoringBackup) return
         _webAuthState.value = WebAuthState.RestoringBackup
         viewModelScope.launch {
-            _webAuthState.value = when (
-                val restoreResult = backupRepository.restore(
-                    content = content,
-                    preserveSignedInSession = false,
-                )
-            ) {
-                is RestoreResult.Success -> WebAuthState.Idle
+            // restore validates the file type and schema before applying any changes.
+            val restoreResult = withContext(Dispatchers.IO) {
+                backupRepository.restore(content = content, preserveSignedInSession = false)
+            }
+            _webAuthState.value = when (restoreResult) {
+                is RestoreResult.Success -> {
+                    if (!sessionPreferences.session.value.isAuthenticated) sessionPreferences.enterGuestMode()
+                    WebAuthState.Idle
+                }
                 RestoreResult.UnsupportedSchema -> WebAuthState.Error(
                     "This backup was created by a newer Neon Song version",
                 )
@@ -146,8 +135,8 @@ class AuthViewModel @Inject constructor(
     }
 
     private fun completeSignIn(token: String) {
-        authCallback.consume(token)
         if (completingToken != null || authState.value is AuthState.SignedIn) return
+        if (!authCallback.consume(token)) return
         completingToken = token
         _webAuthState.value = WebAuthState.CompletingSignIn
         viewModelScope.launch {
@@ -185,6 +174,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun cancelSignIn() {
+        authCallback.cancel()
         pendingRestoreContent = null
         _webAuthState.value = WebAuthState.Idle
     }

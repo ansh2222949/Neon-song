@@ -1,10 +1,7 @@
 package com.neonsong.app.core.designsystem.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -13,13 +10,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.neonsong.app.ui.theme.SquircleShape
 import kotlinx.coroutines.delay
+
+private val HighlightEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
 fun Modifier.settingHighlightGlow(
@@ -28,40 +27,37 @@ fun Modifier.settingHighlightGlow(
 ): Modifier {
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val primaryColor = MaterialTheme.colorScheme.primary
+    val glowAlpha = remember { Animatable(0f) }
 
     LaunchedEffect(isHighlighted) {
         if (isHighlighted) {
-            delay(160L)
+            delay(140L)
             bringIntoViewRequester.bringIntoView()
+            glowAlpha.animateTo(0.85f, animationSpec = tween(220, easing = HighlightEase))
+            glowAlpha.animateTo(0.32f, animationSpec = tween(420, easing = HighlightEase))
+            glowAlpha.animateTo(0.75f, animationSpec = tween(360, easing = HighlightEase))
+            glowAlpha.animateTo(0.28f, animationSpec = tween(520, easing = HighlightEase))
+        } else if (glowAlpha.value > 0.005f) {
+            glowAlpha.animateTo(0f, animationSpec = tween(260, easing = HighlightEase))
         }
     }
 
-    if (!isHighlighted) {
-        return this.bringIntoViewRequester(bringIntoViewRequester)
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "settingHighlightGlow")
-    val glowProgressState = infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "glowProgress",
-    )
-
     return this
         .bringIntoViewRequester(bringIntoViewRequester)
-        .drawWithContent {
-            drawContent()
-            val strokePx = 2.dp.toPx()
+        .drawWithCache {
+            val stroke = Stroke(width = 1.8.dp.toPx())
             val outline = shape.createOutline(size, layoutDirection, this)
-            drawOutline(
-                outline = outline,
-                color = primaryColor.copy(alpha = glowProgressState.value),
-                style = Stroke(width = strokePx),
-            )
+            onDrawWithContent {
+                drawContent()
+                val alpha = glowAlpha.value
+                if (alpha > 0.01f) {
+                    drawOutline(
+                        outline = outline,
+                        color = primaryColor.copy(alpha = alpha),
+                        style = stroke,
+                    )
+                }
+            }
         }
 }
 

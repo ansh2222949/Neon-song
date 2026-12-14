@@ -1,8 +1,24 @@
 package com.neonsong.app.playback
 
 import android.app.Application
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.google.common.truth.Truth.assertThat
+import com.neonsong.app.data.local.MiscSettings
+import com.neonsong.app.playback.autodj.AudioWindowAnalysis
+import com.neonsong.app.playback.autodj.AutoDJController
+import com.neonsong.app.playback.autodj.AutoDJEngine
+import com.neonsong.app.playback.autodj.BeatGrid
+import com.neonsong.app.playback.autodj.EndingStyle
+import com.neonsong.app.playback.autodj.IntroStyle
+import com.neonsong.app.playback.autodj.SongAcousticRepository
+import com.neonsong.app.playback.autodj.SongAcousticSignature
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,6 +41,8 @@ import kotlin.random.Random
 class MusicPlayerSelectionSyncTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
+    private val testJob = SupervisorJob()
+    private val players = mutableListOf<MusicPlayer>()
 
     @Before
     fun setUp() {
@@ -33,7 +51,19 @@ class MusicPlayerSelectionSyncTest {
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
+        try {
+            testJob.cancel()
+            // Release initialized decks before Robolectric destroys the Android context.
+            // Reading player directly would create a real ExoPlayer in mock-only tests.
+            players.forEach { player ->
+                listOf("activePlayer", "secondaryPlayer", "outgoingPlayer").mapNotNull { name ->
+                    val field = MusicPlayer::class.java.getDeclaredField(name).apply { isAccessible = true }
+                    field.get(player) as? ExoPlayer
+                }.distinct().forEach { it.release() }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     private fun sampleTrack(
@@ -51,10 +81,15 @@ class MusicPlayerSelectionSyncTest {
         videoId = videoId,
     )
 
-    private fun createTestPlayer(): MusicPlayer {
+    private fun createTestPlayer(
+        mixer: NativeAutoMixEngine = mockk(relaxed = true),
+        dj: AutoDJController? = null,
+    ): MusicPlayer {
         val context = RuntimeEnvironment.getApplication()
         val dacMonitor = mockk<UsbDacMonitor>(relaxed = true)
         io.mockk.every { dacMonitor.state } returns kotlinx.coroutines.flow.MutableStateFlow(UsbDacMonitor.State())
+        val discoverRepo = mockk<com.neonsong.app.data.discover.DiscoverRepository>(relaxed = true)
+        io.mockk.every { discoverRepo.feed } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList())
 
         return MusicPlayer(
             context = context,
@@ -66,20 +101,21 @@ class MusicPlayerSelectionSyncTest {
             segBridge = mockk(relaxed = true),
             settingsPreferences = mockk(relaxed = true),
             equalizerPreferences = mockk(relaxed = true),
-            discoverRepository = mockk(relaxed = true),
+            discoverRepository = discoverRepo,
             nativeAudioEngine = dagger.Lazy { mockk(relaxed = true) },
             audioEffectsEngine = mockk(relaxed = true),
-            applicationScope = CoroutineScope(SupervisorJob() + testDispatcher),
+            applicationScope = CoroutineScope(testJob + testDispatcher),
             downloadedTrackDao = dagger.Lazy { mockk(relaxed = true) },
             usbDacMonitor = dacMonitor,
             exclusiveUsbOutput = mockk(relaxed = true),
             songPlayStatsRepository = dagger.Lazy { mockk(relaxed = true) },
-            nativeAutoMixEngine = dagger.Lazy { mockk(relaxed = true) },
-            autoDJController = dagger.Lazy { mockk(relaxed = true) },
+            nativeAutoMixEngine = dagger.Lazy { mixer },
+            autoDJController = dagger.Lazy { dj ?: mockk(relaxed = true) },
             autoEqController = mockk(relaxed = true),
             networkMonitor = mockk(relaxed = true),
             loudnessPrefs = mockk(relaxed = true),
-        )
+            neonAudioGatewayClient = mockk(relaxed = true),
+        ).also { players.add(it) }
     }
 
     // Mandatory Case 1: Tap Song A once: only Song A should play.
@@ -249,6 +285,121 @@ class MusicPlayerSelectionSyncTest {
         player.play(trackB, sourceLabel = "Test")
 
         assertThat(player.state.value.current?.title).isEqualTo(trackB.title)
+    }
+
+    @Test
+    fun cancellingPendingMixKeepsCurrentPlaybackAndScheduledMixEnabled() {
+        val music = createTestPlayer()
+        val target = MusicPlayer::class.java.getDeclaredField("manualMixTarget").apply { isAccessible = true }
+        target.set(music, "next")
+        @Suppress("UNCHECKED_CAST")
+        val state = MusicPlayer::class.java.getDeclaredField("_state").apply { isAccessible = true }
+            .get(music) as kotlinx.coroutines.flow.MutableStateFlow<MusicPlayerState>
+        val playing = state.value.copy(current = sampleTrack("A"), isPlaying = true, isAutoMixEnabled = true)
+        state.value = playing.copy(manualMixPending = true)
+        music.cancelPendingMix()
+        assertThat(target.get(music)).isNull()
+        assertThat(state.value).isEqualTo(playing)
+    }
+
+    @Test
+    fun randomPreviewReschedulesAMissedBeatAndSwitchingToSmartCancelsTheEarlyCue() {
+        val dj = mockk<AutoDJController>(relaxed = true)
+        val repo = mockk<SongAcousticRepository>(relaxed = true)
+        every { dj.acousticRepository } returns repo
+        every { dj.autoDJEngine } returns AutoDJEngine()
+        fun section(start: Long) = AudioWindowAnalysis(
+            start, start + 28_000, BeatGrid(120f, start.toDouble(), 0.95f, 0.9f),
+            null, 0f, start, start + 28_000, EndingStyle.NATURAL, null, IntroStyle.COLD,
+        )
+        val middle = section(48_000)
+        val first = SongAcousticSignature(cacheKey = "a", durationMs = 180_000, intro = section(0), outro = null)
+        every { repo.signature("a") } returns first
+        every { repo.signature("b") } returns first.copy(cacheKey = "b")
+        every { repo.randomWindow("a", any(), any(), any()) } returns middle
+        every { repo.randomWindow("b", any(), null, any()) } returns null
+        val music = createTestPlayer(dj = dj)
+        val deck = mockk<ExoPlayer>(relaxed = true)
+        fun item(id: String) = MediaItem.Builder().setMediaId(id).setUri("file:///$id.mp3").setCustomCacheKey(id).build()
+        every { deck.currentMediaItem } returns item("a")
+        every { deck.currentMediaItemIndex } returns 0
+        every { deck.nextMediaItemIndex } returns 1
+        every { deck.mediaItemCount } returns 2
+        every { deck.getMediaItemAt(1) } returns item("b")
+        every { deck.isPlaying } returns true
+        every { deck.duration } returns 180_000L
+        every { deck.audioFormat } returns null
+        every { deck.playbackParameters } returns PlaybackParameters.DEFAULT
+        every { deck.repeatMode } returns Player.REPEAT_MODE_OFF
+        fun field(name: String) = MusicPlayer::class.java.getDeclaredField(name).apply { isAccessible = true }
+        field("activePlayer").set(music, deck)
+        field("automixEnabled").set(music, true)
+        val settings = MiscSettings(automixEnabled = true, automixRandom = true)
+        field("cachedMiscSettings").set(music, settings)
+        val tick = MusicPlayer::class.java.getDeclaredMethod("updateCrossfade", Long::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        fun preview(position: Long): AutoMixPreview {
+            every { deck.currentPosition } returns position
+            assertThat(tick.invoke(music, position)).isEqualTo(false)
+            val job = field("adaptivePlanJob").get(music) as kotlinx.coroutines.Job
+            kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(5_000) { job.join() } }
+            return requireNotNull(music.state.value.autoMixPreview)
+        }
+        val planned = preview(50_000)
+        assertThat(planned.randomBeat).isTrue()
+        assertThat(planned.outgoingStartMs).isEqualTo(48_000L)
+        assertThat(planned.cueOutMs).isEqualTo(54_000L)
+        val late = preview(55_000)
+        assertThat(late.cueOutMs).isEqualTo(58_000L)
+        field("cachedMiscSettings").set(music, settings.copy(automixRandom = false))
+        val smart = preview(55_100)
+        assertThat(smart.randomBeat).isFalse()
+        assertThat(smart.cueOutMs).isGreaterThan(150_000L)
+        verify(exactly = 0) { deck.seekTo(any<Long>()) }
+    }
+
+    @Test
+    fun fadeCompletionUnmutesIncomingBeforeResetAndStopsOnlyOutgoingOnce() {
+        val mixer = mockk<NativeAutoMixEngine>(relaxed = true)
+        val music = createTestPlayer(mixer)
+        val outgoing = mockk<ExoPlayer>(relaxed = true)
+        val incoming = mockk<ExoPlayer>(relaxed = true)
+        fun setField(name: String, value: Any) {
+            MusicPlayer::class.java.getDeclaredField(name).apply { isAccessible = true }.set(music, value)
+        }
+        setField("playerDelegate", lazyOf(outgoing))
+        setField("secondaryPlayer", incoming)
+        setField("activePlayer", incoming)
+        setField("outgoingPlayer", outgoing)
+
+        music.cancelCrossfadeForTesting()
+
+        verifyOrder {
+            incoming.volume = 1f
+            outgoing.volume = 0f
+            mixer.reset()
+            outgoing.stop()
+            outgoing.clearMediaItems()
+        }
+        verify(exactly = 1) { outgoing.stop() }
+        verify(exactly = 1) { outgoing.clearMediaItems() }
+        verify(exactly = 0) { incoming.stop() }
+        verify(exactly = 0) { incoming.pause() }
+        verify(exactly = 0) { incoming.seekTo(any<Long>()) }
+    }
+
+    @Test
+    fun incomingRebufferDoesNotPauseOutgoingDeck() {
+        val music = createTestPlayer()
+        val outgoing = mockk<ExoPlayer>(relaxed = true)
+        val type = MusicPlayer::class.java
+        type.getDeclaredField("outgoingPlayer").apply { isAccessible = true }.set(music, outgoing)
+        val listener = type.getDeclaredField("listener").apply { isAccessible = true }
+            .get(music) as androidx.media3.common.Player.Listener
+
+        listener.onIsPlayingChanged(false)
+
+        verify(exactly = 0) { outgoing.playWhenReady = false }
     }
 
     // Mandatory Case 11: Previous/next during media preparation.

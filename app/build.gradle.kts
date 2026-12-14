@@ -1,6 +1,7 @@
-// Neon Song v1.0.0 official build release
 import java.io.File
 import java.util.Base64
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -63,17 +64,14 @@ android {
         applicationId = "com.neonsong.app"
         minSdk = (project.findProperty("minSdk") as? String)?.toIntOrNull() ?: 29
         targetSdk = 35
-        versionCode = 26
-        versionName = "5.0.0"
+        versionCode = 29
+        versionName = "5.0.3"
 
-        val neonSongLyricsToken = resolveSecret("NEONSONG_LYRICS_TOKEN")
-        val neonSongLyricsUrl = resolveSecret("NEONSONG_LYRICS_URL")
-        buildConfigField("String", "NEONSONG_LYRICS_TOKEN", "\"$neonSongLyricsToken\"")
-        buildConfigField("String", "NEONSONG_LYRICS_URL", "\"$neonSongLyricsUrl\"")
-
-        // Native secrets (addon client lock) live strictly in native .so via
-        // Rust vault secrets_generated.rs (tools/generate_native_secrets.py).
-        // No secret fields are exposed in DEX / BuildConfig.
+        val castReceiverId = resolveSecret("NEONSONG_CAST_RECEIVER_ID")
+        require(castReceiverId.isEmpty() || castReceiverId.matches(Regex("[0-9a-fA-F]{8}"))) {
+            "NEONSONG_CAST_RECEIVER_ID must be an eight-digit hexadecimal Cast application ID"
+        }
+        buildConfigField("String", "CAST_RECEIVER_ID", "\"$castReceiverId\"")
 
         externalNativeBuild {
             cmake {
@@ -110,7 +108,11 @@ android {
                         null
                     }
                 }
-                storeFilePath.isNotBlank() -> file(storeFilePath)
+                storeFilePath.isNotBlank() -> {
+                    val rootCandidate = rootProject.file(storeFilePath)
+                    val appCandidate = file(storeFilePath)
+                    if (rootCandidate.exists()) rootCandidate else appCandidate
+                }
                 else -> null
             }
 
@@ -122,40 +124,28 @@ android {
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
-            } else {
-                val debugConfig = getByName("debug")
-                val debugFile = debugConfig.storeFile ?: File(System.getProperty("user.home"), ".android/debug.keystore")
-                if (!debugFile.exists() || debugFile.length() == 0L) {
-                    try {
-                        debugFile.parentFile?.mkdirs()
-                        val javaHome = System.getProperty("java.home")
-                        val isWin = org.gradle.internal.os.OperatingSystem.current().isWindows
-                        val keytoolPath = File(javaHome, if (isWin) "bin/keytool.exe" else "bin/keytool")
-                        val keytoolExec = if (keytoolPath.exists()) keytoolPath.absolutePath else "keytool"
-                        ProcessBuilder(
-                            keytoolExec,
-                            "-genkeypair",
-                            "-noprompt",
-                            "-keystore", debugFile.absolutePath,
-                            "-storepass", "android",
-                            "-alias", "androiddebugkey",
-                            "-keypass", "android",
-                            "-keyalg", "RSA",
-                            "-keysize", "2048",
-                            "-validity", "10000",
-                            "-dname", "CN=Android Debug,O=Android,C=US"
-                        ).start().waitFor()
-                    } catch (_: Exception) {}
-                }
-                initWith(debugConfig)
-                if (debugFile.exists()) {
-                    storeFile = debugFile
-                }
-                enableV1Signing = true
-                enableV2Signing = true
-                enableV3Signing = true
             }
         }
+    }
+
+    val releaseKeys = signingConfigs.getByName("release_config")
+    val keyFile = releaseKeys.storeFile
+    val keyAliasName = releaseKeys.keyAlias
+    val keyStorePassword = releaseKeys.storePassword
+    val verifyReleaseSigner = tasks.register("verifyReleaseSigner") {
+        doLast {
+            val file = requireNotNull(keyFile) { "Configure the Neon Song release keystore before packaging a release." }
+            val store = KeyStore.getInstance(file, requireNotNull(keyStorePassword).toCharArray())
+            val cert = requireNotNull(store.getCertificate(keyAliasName)) { "Missing release certificate" }
+            val fingerprint = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                .joinToString("") { "%02x".format(it) }
+            check(fingerprint == "78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65") {
+                "Unexpected release signing certificate. Check the configured keystore."
+            }
+        }
+    }
+    tasks.matching { it.name == "preReleaseBuild" || it.name == "preRawReleaseBuild" }.configureEach {
+        dependsOn(verifyReleaseSigner)
     }
 
     buildTypes {
@@ -165,16 +155,14 @@ android {
             signingConfig = signingConfigs.getByName("release_config")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // Preserve the legacy local task name without a less protected release artifact.
         create("rawRelease") {
             initWith(getByName("release"))
-            isMinifyEnabled = false
-            isShrinkResources = false
-            // Raw variant — no code/resource shrinking, no ProGuard/R8
-            signingConfig = signingConfigs.getByName("release_config")
-            // proguardFiles from initWith are ignored when minify is off
         }
         debug {
             isDebuggable = true
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -203,13 +191,13 @@ android {
         }
         jniLibs {
             useLegacyPackaging = false
+            excludes += "**/libneonsong_vault.so"
         }
     }
 
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
-        ignoreWarnings = true
+        checkReleaseBuilds = true
+        abortOnError = true
     }
 
     testOptions {
@@ -283,11 +271,11 @@ dependencies {
 
     // Native in-app audio playback, background service, system media
     // controls, Bluetooth/headset controls and a MediaController-backed UI.
-    implementation("androidx.media3:media3-exoplayer:1.2.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.2.1")
+    implementation("androidx.media3:media3-exoplayer:1.9.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.0")
     // Segmented provider-module path: DASH chunk source + CDM decryption.
-    // Pinned to the same 1.2.1 line as exoplayer/hls to avoid binary mismatch.
-    implementation("androidx.media3:media3-exoplayer-dash:1.2.1")
+    // Pinned to the same 1.9.0 line as exoplayer/hls/ffmpeg to avoid binary mismatch.
+    implementation("androidx.media3:media3-exoplayer-dash:1.9.0")
     // MediaBrowserServiceCompat/MediaSessionCompat bridge used by Android
     // Auto to browse the Neon Song library and control the same player.
     implementation("androidx.media:media:1.7.0")
@@ -296,7 +284,7 @@ dependencies {
     // The renderer factory prefers FFmpeg for every codec it supports so all
     // devices decode through one deterministic, OEM-bug-free path; platform
     // decoders remain as automatic fallbacks.
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.2.1+1")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 
     // Core library desugaring required by the FFmpeg decoder AAR metadata.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
@@ -346,64 +334,53 @@ tasks.withType<Test> {
 }
 
 // ============================================================================
-// STAGE 7.1.3: RUST VAULT NATIVE RELEASE PIPELINE (Kotlin + Rust + Python)
-// ============================================================================
-
-val isReleaseTarget = gradle.startParameter.taskNames.any {
-    it.contains("Release", ignoreCase = true)
-}
-val isStrictSecrets = isReleaseTarget || project.hasProperty("strictSecrets") || (System.getenv("STRICT_SECRETS") == "true")
-
-val pyExec = org.gradle.internal.os.OperatingSystem.current().let {
-    if (it.isWindows) "python" else "python3"
-}
-
-// 1. Generate native secrets via Python (preBuild)
-val generateNativeSecrets = tasks.register<Exec>("generateNativeSecrets") {
-    workingDir = rootProject.projectDir
-    val scriptArgs = mutableListOf(pyExec, "tools/generate_native_secrets.py")
-    if (isStrictSecrets) {
-        scriptArgs.add("--strict")
-    }
-    commandLine(scriptArgs)
-    isIgnoreExitValue = false
-}
-tasks.matching { it.name.startsWith("preBuild") || it.name.startsWith("configureCMake") }.configureEach {
-    dependsOn(generateNativeSecrets)
-}
-
+// Native media parsers. No shared credentials are generated or linked.
 // Resolve NDK directory path outside task execution
 val resolvedNdkPath: String? = System.getenv("ANDROID_NDK_HOME")
     ?: System.getenv("ANDROID_NDK_ROOT")
     ?: run {
-        val sdkDir = File(System.getenv("ANDROID_HOME") ?: "C:/Users/anshs/AppData/Local/Android/Sdk")
+        val sdkDir = androidComponents.sdkComponents.sdkDirectory.get().asFile
         val ndkParent = File(sdkDir, "ndk")
         if (ndkParent.exists() && ndkParent.isDirectory) {
             ndkParent.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }?.absolutePath
         } else null
     }
 
-// 2. Compile Rust native vault (security/neonsong-vault) using cargo-ndk
 val appProjectDir = project.projectDir
 val appRootProjectDir = rootProject.projectDir
 val jniLibsDirectory = File(appProjectDir, "src/main/jniLibs")
-val vaultWorkingDir = File(appRootProjectDir, "security/neonsong-vault")
-val vaultSrcDir = File(vaultWorkingDir, "src")
-val vaultCargoToml = File(vaultWorkingDir, "Cargo.toml")
-
 val hasCargoNdk = try {
     ProcessBuilder("cargo", "ndk", "--version").start().waitFor() == 0
 } catch (_: Exception) {
     false
 }
 
-val buildRustVault = tasks.register<Exec>("buildRustVault") {
-    enabled = hasCargoNdk
-    dependsOn(generateNativeSecrets)
-    workingDir = vaultWorkingDir
+// 3. Compile Rust native media parsers (media/neonsong-media: fMP4 + AudioTagWriter)
+val mediaWorkingDir = File(appRootProjectDir, "media/neonsong-media")
+val mediaSrcDir = File(mediaWorkingDir, "src")
+val mediaCargoToml = File(mediaWorkingDir, "Cargo.toml")
 
-    inputs.dir(vaultSrcDir)
-    inputs.file(vaultCargoToml)
+val hasCargo = try {
+    ProcessBuilder("cargo", "--version").start().waitFor() == 0
+} catch (_: Exception) {
+    false
+}
+
+val hostMediaLibFile: File = org.gradle.internal.os.OperatingSystem.current().let { os ->
+    val libName = when {
+        os.isWindows -> "neonsong_media.dll"
+        os.isMacOsX -> "libneonsong_media.dylib"
+        else -> "libneonsong_media.so"
+    }
+    File(mediaWorkingDir, "target/release/$libName")
+}
+
+val buildRustMedia = tasks.register<Exec>("buildRustMedia") {
+    enabled = hasCargoNdk
+    workingDir = mediaWorkingDir
+
+    inputs.dir(mediaSrcDir)
+    inputs.files(mediaCargoToml, mediaWorkingDir.resolve("Cargo.lock"), mediaWorkingDir.resolve(".cargo/config.toml"))
     outputs.dir(jniLibsDirectory)
 
     if (resolvedNdkPath != null) {
@@ -416,15 +393,34 @@ val buildRustVault = tasks.register<Exec>("buildRustVault") {
         "-t", "armeabi-v7a",
         "-t", "x86_64",
         "-o", jniLibsDirectory.absolutePath,
-        "build", "--release"
+        "build", "--release", "--frozen"
     )
     isIgnoreExitValue = false
 }
 
-// Ensure Rust vault is built before AGP gathers/merges JNI folders and native libraries
+val buildRustMediaHost = tasks.register<Exec>("buildRustMediaHost") {
+    enabled = hasCargo
+    workingDir = mediaWorkingDir
+
+    inputs.dir(mediaSrcDir)
+    inputs.files(mediaCargoToml, mediaWorkingDir.resolve("Cargo.lock"), mediaWorkingDir.resolve(".cargo/config.toml"))
+    outputs.file(hostMediaLibFile)
+
+    commandLine("cargo", "build", "--release", "--frozen")
+    isIgnoreExitValue = false
+}
+
+tasks.withType<Test>().configureEach {
+    if (hasCargo) {
+        dependsOn(buildRustMediaHost)
+        systemProperty("neonsong.media.native.lib", hostMediaLibFile.absolutePath)
+    }
+}
+
+// Ensure Rust crates are built before AGP gathers/merges JNI folders and native libraries
 tasks.matching {
     it.name.contains("JniLibFolders", ignoreCase = true) ||
     it.name.contains("NativeLibs", ignoreCase = true)
 }.configureEach {
-    dependsOn(buildRustVault)
+    dependsOn(buildRustMedia)
 }

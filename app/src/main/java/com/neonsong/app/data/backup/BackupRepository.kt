@@ -12,7 +12,7 @@ import com.neonsong.app.data.local.db.SavedPlaylistDao
 import com.neonsong.app.data.local.db.SavedPlaylistEntity
 import com.neonsong.app.data.local.db.RecommendationExclusionDao
 import com.neonsong.app.data.local.db.RecommendationExclusionEntity
-import com.neonsong.app.data.local.readSafely
+import androidx.datastore.preferences.core.floatPreferencesKey
 import com.neonsong.app.data.playlist.PlaylistPublicMirror
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
@@ -25,23 +25,12 @@ import javax.inject.Singleton
 private const val SCHEMA_VERSION = 8
 private const val BACKUP_TYPE = "neonsong-backup"
 
-/**
- * Preference keys whose on-disk type is Long. Backup schema <= 7 incorrectly
- * narrowed every Long to Int and restored it with an Int key. Preferences keys
- * are name-based, so reading one of those values through a Long key then throws
- * ClassCastException. Keep the names here both to repair old backups and to
- * normalise already-damaged preferences when they are backed up again.
- */
-private val LONG_PREFERENCE_NAMES = setOf(
-    "ytm_connected_at",
-    "ytm_last_sync_at",
-)
-
 @Serializable
 data class BackupPrefsSnapshot(
     val strings: Map<String, String> = emptyMap(),
     val booleans: Map<String, Boolean> = emptyMap(),
     val integers: Map<String, Int> = emptyMap(),
+    val floats: Map<String, Float> = emptyMap(),
     val longs: Map<String, Long> = emptyMap(),
     val stringSets: Map<String, Set<String>> = emptyMap(),
 )
@@ -92,16 +81,7 @@ sealed interface BackupCheck {
     data object Invalid : BackupCheck
 }
 
-/**
- * Faithful port of settings.js's Backup & Restore (§8.6): serializes the
- * entire local storage (all DataStore prefs, saved playlists, and explicit
- * recommendation exclusions) into one JSON file, and restores it with a
- * pre-restore snapshot so any failure mid-apply rolls back automatically
- * rather than leaving a half-restored state.
- *
- * Older backups remain compatible; their former automatic history is
- * intentionally ignored and never converted into explicit dislikes.
- */
+/** Exports only portable settings. Device credentials stay on the original device. */
 @Singleton
 class BackupRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
@@ -124,16 +104,17 @@ class BackupRepository @Inject constructor(
         val strings = mutableMapOf<String, String>()
         val booleans = mutableMapOf<String, Boolean>()
         val integers = mutableMapOf<String, Int>()
+        val floats = mutableMapOf<String, Float>()
         val longs = mutableMapOf<String, Long>()
         val stringSets = mutableMapOf<String, Set<String>>()
         for (entry in prefs.asMap()) {
             val key = entry.key.name
+            if (key !in portableKeys) continue
             when (val value = entry.value) {
                 is String -> strings[key] = value
                 is Boolean -> booleans[key] = value
-                // A timestamp found as Int has already been truncated by the
-                // old schema and cannot be reconstructed; reset it safely.
-                is Int -> if (key in LONG_PREFERENCE_NAMES) longs[key] = 0L else integers[key] = value
+                is Int -> integers[key] = value
+                is Float -> floats[key] = value
                 is Long -> longs[key] = value
                 is Set<*> -> stringSets[key] = value.mapNotNull { it as? String }.toSet()
                 else -> Unit
@@ -168,6 +149,7 @@ class BackupRepository @Inject constructor(
                 booleans = booleans,
                 integers = integers,
                 longs = longs,
+                floats = floats,
                 stringSets = stringSets,
             ),
             playlists = playlists,
@@ -188,45 +170,23 @@ class BackupRepository @Inject constructor(
         if (backup.type != BACKUP_TYPE && backup.type != "neonsong-backup") return RestoreResult.InvalidFile
         if (backup.schemaVersion > SCHEMA_VERSION) return RestoreResult.UnsupportedSchema
 
-        val currentPrefs = try {
-            dataStore.data.first()
-        } catch (error: Exception) {
-            return RestoreResult.Failed(error.message ?: "Could not read current settings")
+        val previousPrefs = try { dataStore.data.first() } catch (error: Exception) {
+            return RestoreResult.Failed("Could not read current settings")
         }
-        val preservedAuthStrings = if (preserveSignedInSession) {
-            AUTH_PREFERENCE_NAMES.mapNotNull { name ->
-                currentPrefs.readSafely(stringPreferencesKey(name))?.let { value -> name to value }
-            }.toMap()
-        } else {
-            emptyMap()
-        }
-
-        val previousPrefsSnapshot = try { buildBackup("rollback") } catch (e: Exception) { null }
-        val previousPlaylists = try { playlistDao.getAll() } catch (e: Exception) { emptyList() }
-        val previousExclusions = try { recommendationExclusionDao.getAll() } catch (e: Exception) { emptyList() }
+        val previousPlaylists = try { playlistDao.getAll() } catch (error: Exception) { return RestoreResult.Failed("Could not read playlists") }
+        val previousExclusions = try { recommendationExclusionDao.getAll() } catch (error: Exception) { return RestoreResult.Failed("Could not read exclusions") }
 
         return try {
-            dataStore.edit { mutablePrefs ->
-                mutablePrefs.clear()
-                backup.prefs.strings.forEach { (k, v) -> mutablePrefs[stringPreferencesKey(k)] = v }
-                backup.prefs.booleans.forEach { (k, v) -> mutablePrefs[booleanPreferencesKey(k)] = v }
-                backup.prefs.integers.forEach { (k, v) ->
-                    // Repair v7-and-older backups that wrote Long preferences
-                    // into the integer bucket.
-                    if (k in LONG_PREFERENCE_NAMES) {
-                        mutablePrefs[longPreferencesKey(k)] = 0L
-                    } else {
-                        mutablePrefs[intPreferencesKey(k)] = v
-                    }
-                }
-                backup.prefs.longs.forEach { (k, v) -> mutablePrefs[longPreferencesKey(k)] = v }
-                backup.prefs.stringSets.forEach { (k, v) -> mutablePrefs[stringSetPreferencesKey(k)] = v }
-                if (preserveSignedInSession) {
-                    preservedAuthStrings.forEach { (name, value) ->
-                        mutablePrefs[stringPreferencesKey(name)] = value
-                    }
-                    mutablePrefs[booleanPreferencesKey(GUEST_MODE_PREFERENCE)] = false
-                }
+            dataStore.edit { prefs ->
+                // Merge only recognized keys with the expected type, including for old JSON.
+                val values = backup.prefs
+                values.strings.forEach { (k, v) -> if (k in portableStrings) prefs[stringPreferencesKey(k)] = v }
+                values.booleans.forEach { (k, v) -> if (k in portableBooleans) prefs[booleanPreferencesKey(k)] = v }
+                values.integers.forEach { (k, v) -> if (k in portableIntegers) prefs[intPreferencesKey(k)] = v }
+                values.longs.forEach { (k, v) -> if (k in portableLongs) prefs[longPreferencesKey(k)] = v }
+                values.floats.forEach { (k, v) -> if (k in portableFloats) prefs[floatPreferencesKey(k)] = v }
+                values.stringSets.forEach { (k, v) -> if (k in portableSets) prefs[stringSetPreferencesKey(k)] = v }
+                if (preserveSignedInSession) prefs[booleanPreferencesKey("lw_guest_mode")] = false
             }
             playlistDao.replaceAll(backup.playlists.map { p ->
                 SavedPlaylistEntity(
@@ -258,7 +218,20 @@ class BackupRepository @Inject constructor(
             RestoreResult.Success(backup.playlists.size, backup.recommendationExclusions.size)
         } catch (e: Exception) {
             try {
-                previousPrefsSnapshot?.let { rollback(it) }
+                // Restore portable settings only. A concurrent sign-out must remain in effect.
+                dataStore.edit { prefs ->
+                    fun <T> restoreKey(key: Preferences.Key<T>) {
+                        val value = previousPrefs[key]
+                        if (value == null) prefs.remove(key) else prefs[key] = value
+                    }
+                    portableStrings.forEach { restoreKey(stringPreferencesKey(it)) }
+                    portableBooleans.forEach { restoreKey(booleanPreferencesKey(it)) }
+                    portableIntegers.forEach { restoreKey(intPreferencesKey(it)) }
+                    portableLongs.forEach { restoreKey(longPreferencesKey(it)) }
+                    portableFloats.forEach { restoreKey(floatPreferencesKey(it)) }
+                    portableSets.forEach { restoreKey(stringSetPreferencesKey(it)) }
+                    if (preserveSignedInSession) restoreKey(booleanPreferencesKey("lw_guest_mode"))
+                }
                 playlistDao.replaceAll(previousPlaylists)
                 recommendationExclusionDao.clear()
                 recommendationExclusionDao.upsertAll(previousExclusions)
@@ -269,31 +242,49 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private suspend fun rollback(snapshotJson: String) {
-        val snapshot = json.decodeFromString<BackupFile>(snapshotJson)
-        dataStore.edit { mutablePrefs ->
-            mutablePrefs.clear()
-            snapshot.prefs.strings.forEach { (k, v) -> mutablePrefs[stringPreferencesKey(k)] = v }
-            snapshot.prefs.booleans.forEach { (k, v) -> mutablePrefs[booleanPreferencesKey(k)] = v }
-            snapshot.prefs.integers.forEach { (k, v) ->
-                if (k in LONG_PREFERENCE_NAMES) {
-                    mutablePrefs[longPreferencesKey(k)] = 0L
-                } else {
-                    mutablePrefs[intPreferencesKey(k)] = v
-                }
-            }
-            snapshot.prefs.longs.forEach { (k, v) -> mutablePrefs[longPreferencesKey(k)] = v }
-            snapshot.prefs.stringSets.forEach { (k, v) -> mutablePrefs[stringSetPreferencesKey(k)] = v }
-        }
-    }
-
-    private companion object {
-        const val GUEST_MODE_PREFERENCE = "lw_guest_mode"
-        val AUTH_PREFERENCE_NAMES = listOf(
-            "lw_apikey",
-            "lw_apisecret",
-            "lw_sessionkey",
-            "lw_username",
-        )
-    }
 }
+
+private val portableStrings = setOf(
+    "lw_dolby_atmos_mode", "lw_lyrics_ui_version", "lw_lyrics_text_style",
+    "lw_lyrics_animation", "lw_player_face_style", "lw_app_language",
+    "lw_download_structure", "lw_yt_music_sections_order", "lw_canvas_style",
+    "lw_spatial_immersion_preset", "spatial_tone", "lw_music_haptics_mode",
+    "lw_music_haptics_intensity", "lw_lyrics_translation_target_lang", "lw_themeMode",
+    "lw_accent", "lw_accentLight", "lw_accentMode",
+    "lw_pageBackgroundStyle", "lw_eq_preset", "lw_eq_gains",
+)
+private val portableBooleans = setOf(
+    "lw_dynamic_now_playing", "lw_use_custom_font", "lw_prefer_lossless_streaming",
+    "lw_prefer_provider_modules", "lw_music_enhancer", "lw_clarity_atmos_bypass",
+    "lw_bit_perfect_enabled", "lw_word_by_word_lyrics", "lw_crossfade_enabled",
+    "lw_automix_enabled", "lw_autodj_enabled", "lw_wavy_seekbar_enabled",
+    "lw_rotating_background_enabled", "lw_inline_player_lyrics_enabled", "lw_auto_hide_top_bar_4s",
+    "lw_reactive_lyrics_bounce_enabled", "lw_neon_gateway_enabled", "lw_download_lyrics",
+    "lw_system_effects_mode", "lw_button_now_playing_enabled", "lw_music_video_enabled",
+    "lw_general_youtube_videos_enabled", "lw_primary_artist_only", "lw_canvas_enabled",
+    "lw_canvas_full_bleed", "lw_canvas_over_cellular", "lw_bauer_crossfeed_enabled",
+    "lw_analog_tube_warmth_enabled", "lw_mono_bass_enabled", "lw_automix_adaptive_mode",
+    "lw_automix_recovery", "lw_bluetooth_headroom_enabled", "lw_spatial_immersion_enabled",
+    "lw_music_haptics_enabled", "lw_smart_route_auto_switch_enabled", "lw_cast_tv_lyrics_enabled",
+    "lw_cast_video_mode_enabled", "lw_cast_companion_display_only", "lw_lyrics_translation_enabled",
+    "lw_lyrics_pronunciation_enabled", "lw_fullDarkAmoled", "lw_amoled",
+    "lw_liquidGlass", "lw_scrobbler_enabled", "lw_scrobbler_now_playing",
+    "lw_eq_enabled", "lw_discord_rich_presence",
+)
+private val portableIntegers = setOf(
+    "lw_lossless_quality", "lw_cellular_streaming_quality", "lw_wifi_streaming_quality",
+    "lw_download_quality", "lw_clarity_preset", "lw_crossfade_seconds",
+    "lw_automix_bars", "lw_automix_duration_seconds", "lw_neon_gateway_quality",
+    "lw_automix_curve_type", "lw_scrobbler_percent",
+)
+private val portableLongs = setOf(
+    "lw_lyrics_offset_ms",
+)
+private val portableFloats = setOf(
+    "lw_lyrics_font_scale", "lw_hrtf_head_scale", "lw_vocal_instrument_separation",
+    "lw_cornerScale",
+)
+private val portableSets = setOf(
+    "lw_hidden_home_sections", "lw_yt_music_hidden_sections",
+)
+private val portableKeys = portableStrings + portableBooleans + portableIntegers + portableLongs + portableFloats + portableSets

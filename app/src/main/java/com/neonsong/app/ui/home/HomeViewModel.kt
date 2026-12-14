@@ -15,6 +15,7 @@ import com.neonsong.app.data.repository.ThemeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -394,13 +395,6 @@ class HomeViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            scrobbleRepository.scrobbleEvents.collect {
-                // Instantly update recent tracks list and scrobble count when a track scrobbles
-                delay(1200L)
-                refreshSilently()
-            }
-        }
-        viewModelScope.launch {
             uiState
                 .map {
                     RowsKey(
@@ -497,6 +491,7 @@ class HomeViewModel @Inject constructor(
             val result = homeRepository.fetchInitialData()
             result.fold(
                 onSuccess = { data ->
+                    lastRecentFetchTimeMs = System.currentTimeMillis()
                     cachedTopTracks = data.topTracks
                     val (nowPlaying, merged) = mergeRecentWithTop(data.recent.nowPlaying, data.recent.tracks, data.topTracks)
                     notifyNowPlayingArtwork(nowPlaying)
@@ -870,6 +865,7 @@ class HomeViewModel @Inject constructor(
                 result.fold(
                     onSuccess = { data ->
                         if (_uiState.value.viewingUsername != username) return@fold
+                        lastRecentFetchTimeMs = System.currentTimeMillis()
                         cachedTopTracks = data.topTracks
                         val (nowPlaying, merged) = mergeRecentWithTop(data.recent.nowPlaying, data.recent.tracks, data.topTracks)
                         notifyNowPlayingArtwork(nowPlaying)
@@ -942,10 +938,14 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refreshSilently() {
-        lastRecentFetchTimeMs = System.currentTimeMillis()
+        viewModelScope.launch { refreshStatsSilently() }
+    }
+
+    private suspend fun refreshStatsSilently() {
         // Local mode: refresh Room aggregates (cheap) instead of polling Last.fm.
         if (_uiState.value.isLocalStatsMode && !_uiState.value.isViewingFriend) {
-            viewModelScope.launch(Dispatchers.IO) {
+            lastRecentFetchTimeMs = System.currentTimeMillis()
+            withContext(Dispatchers.IO) {
                 try {
                     val local = localStatsRepository.load()
                     cachedTopTracks = local.topTracks
@@ -976,11 +976,12 @@ class HomeViewModel @Inject constructor(
         }
         val target = _uiState.value.viewingUsername
         if (target.isBlank() || target.equals("Guest User", ignoreCase = true)) return
-        viewModelScope.launch(Dispatchers.IO) {
+        lastRecentFetchTimeMs = System.currentTimeMillis()
+        withContext(Dispatchers.IO) {
             try {
                 var recentTotalScrobbles = 0L
                 val recent = homeRepository.fetchRecentTracks(username = target, forceRefresh = true)
-                if (_uiState.value.viewingUsername != target) return@launch
+                if (_uiState.value.viewingUsername != target) return@withContext
                 recent.onSuccess { page ->
                     recentTotalScrobbles = page.totalScrobbles
                     val (nowPlaying, merged) = mergeRecentWithTop(page.nowPlaying, page.tracks, cachedTopTracks)
@@ -1009,7 +1010,7 @@ class HomeViewModel @Inject constructor(
                     }
                 }
                 val statsResult = homeRepository.fetchStats(username = target, forceRefresh = true)
-                if (_uiState.value.viewingUsername != target) return@launch
+                if (_uiState.value.viewingUsername != target) return@withContext
                 statsResult.onSuccess { freshStats ->
                     _uiState.update { state ->
                         if (state.viewingUsername != target) return@update state
@@ -1037,9 +1038,19 @@ class HomeViewModel @Inject constructor(
      *  Call from a lifecycle-aware LaunchedEffect(repeatOnLifecycle(STARTED))
      *  so polling stops the moment the screen backgrounds. Polls whichever
      *  account is currently being viewed (yours, or a friend's). */
+    internal suspend fun pollWhileVisible(visibility: Flow<Boolean>) =
+        visibility.pollSelectedStats(::pollWhileActive)
+
     suspend fun pollWhileActive() = coroutineScope {
+        launch {
+            scrobbleRepository.scrobbleEvents.collect {
+                // Instantly update recent tracks list and scrobble count when a track scrobbles
+                delay(1200L)
+                refreshStatsSilently()
+            }
+        }
         // Immediately fetch newest tracks and stats on opening/returning to Home screen
-        refreshSilently()
+        launch { refreshStatsSilently() }
 
         launch {
             while (true) {
@@ -1058,7 +1069,7 @@ class HomeViewModel @Inject constructor(
                     val now = System.currentTimeMillis()
                     val needsFullRefresh = (now - lastRecentFetchTimeMs >= RECENT_TRACKS_POLL_MS)
                     if (needsFullRefresh) {
-                        refreshSilently()
+                        refreshStatsSilently()
                     } else {
                         try {
                             val result = homeRepository.fetchRecentTracks(limit = 2, username = target, forceRefresh = true)
@@ -1076,7 +1087,7 @@ class HomeViewModel @Inject constructor(
                                 }
                                 // When a track finishes or changes, auto-refresh recent tracks list immediately
                                 if (trackEnded || (trackChanged && previousNp != null)) {
-                                    refreshSilently()
+                                    refreshStatsSilently()
                                 }
                             }.onFailure {
                                 delay(15_000L)
@@ -1094,3 +1105,6 @@ class HomeViewModel @Inject constructor(
 
     fun dismissError() = _uiState.update { it.copy(error = null) }
 }
+
+internal suspend fun Flow<Boolean>.pollSelectedStats(poll: suspend () -> Unit) =
+    distinctUntilChanged().collectLatest { selected -> if (selected) poll() }

@@ -23,6 +23,26 @@ class KaraokeLineSplitterTest {
     }
 
     @Test
+    fun inlineWordFillHoldsForLateSamplesAndFollowsLargeSeeks() {
+        assertThat(advanceInlineWordFill(1000.0, 995.0, 16.0)).isEqualTo(1000.0)
+        assertThat(advanceInlineWordFill(1000.0, 1030.0, 16.0)).isWithin(0.01).of(1019.92)
+        assertThat(advanceInlineWordFill(1000.0, 200.0, 16.0)).isEqualTo(200.0)
+        assertThat(advanceInlineWordFill(1000.0, 8000.0, 16.0)).isEqualTo(8000.0)
+    }
+
+    @Test
+    fun inlineWordFillNeedsFramesOnlyWhileASyllableIsMoving() {
+        val line = wordLine("First second", startMs = 100)
+        for (position in listOf(99L, 500L, 599L, 1_000L, 4_000L)) {
+            assertThat(line.hasMovingInlineSyllable(position)).isFalse()
+        }
+        for (position in listOf(100L, 499L, 600L, 999L)) {
+            assertThat(line.hasMovingInlineSyllable(position)).isTrue()
+        }
+        assertThat(line.copy(syllables = emptyList()).hasMovingInlineSyllable(150L)).isFalse()
+    }
+
+    @Test
     fun renderedSyllableContents_separatesWordsButNotLast() {
         val syllables = listOf(
             LyricSyllable(timeMs = 0L, durationMs = 100L, text = "Where"),

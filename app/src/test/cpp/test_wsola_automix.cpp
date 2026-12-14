@@ -46,7 +46,7 @@ void testInvalidChannelConfigurations() {
     std::fflush(stdout);
     WsolaTimeStretcher stretcher;
 
-    // Channels = 0: Should default to 2
+    // Zero channels clamps to mono.
     stretcher.configure(48000.0, 0);
     std::vector<float> in2(1024 * 2, 0.1F);
     std::vector<float> out2(1024 * 2, 0.0F);
@@ -58,13 +58,13 @@ void testInvalidChannelConfigurations() {
     std::vector<float> out1(1024, 0.0F);
     stretcher.process(in1.data(), 512, out1.data(), 512);
 
-    // Channels = 3 (Odd, unsupported): Should clamp to 2
-    stretcher.configure(48000.0, 3);
-    stretcher.process(in2.data(), 512, out2.data(), 512);
-
-    // Channels = 7 (Invalid surround): Should clamp to 2
-    stretcher.configure(48000.0, 7);
-    stretcher.process(in2.data(), 512, out2.data(), 512);
+    for (std::size_t channels : {3U, 7U, 12U}) {
+        stretcher.configure(48000.0, channels);
+        std::vector<float> input(2048 * channels, 0.1F);
+        std::vector<float> output(1024 * channels);
+        TEST_ASSERT(stretcher.process(input.data(), 2048, output.data(), 1024) > 0,
+                    "Multichannel input should produce frames");
+    }
 
     // Negative sample rate: Should default to 48000.0
     stretcher.configure(-96000.0, 2);
@@ -180,11 +180,11 @@ void testAutoMixEngineCapacityAndBounds() {
     TEST_ASSERT(writtenB > 0, "Deck B prebuffering failed");
 
     engine.triggerFadeNow();
-    TEST_ASSERT(engine.getState() == AutoMixState::FadingFast, "Engine should transition to FadingFast");
 
     std::vector<float> deckA(16384 * 2, 0.3F);
     engine.process(deckA.data(), 0);
     engine.process(deckA.data(), 512);
+    TEST_ASSERT(engine.getState() == AutoMixState::FadingFast, "Engine should transition to FadingFast");
     engine.process(deckA.data(), 8192);
     engine.process(deckA.data(), 12000);
 
@@ -215,7 +215,7 @@ void testAudioQualityAndContinuity() {
         sineIn[f * 2 + 1] = sample;
     }
 
-    std::vector<float> sineOut(kAudioFrames * 2, 0.0F);
+    std::vector<float> sineOut((kAudioFrames + 4096) * 2, 0.0F);
     std::size_t framesWritten = 0;
     std::size_t inPos = 0;
     constexpr std::size_t kChunkSize = 512;
@@ -231,7 +231,7 @@ void testAudioQualityAndContinuity() {
         framesWritten += out;
         inPos += chunk;
     }
-    framesWritten += stretcher.flush(sineOut.data() + framesWritten * 2, 4096);
+    framesWritten += stretcher.flush(sineOut.data() + framesWritten * 2, sineOut.size() / 2 - framesWritten);
 
     // Skip the pre-roll ramp-up and measure steady-state RMS (from frame 3000 to frame 40000)
     TEST_ASSERT(framesWritten > 40000, "Output frames should be >= 40000");
@@ -280,7 +280,7 @@ void testWsolaSpeedRatioProportionalDuration() {
         stretcher.configure(48000.0, 2);
         stretcher.setTimeRatio(speed);
 
-        std::vector<float> output(inFrames * 4, 0.0F);
+        std::vector<float> output((inFrames * 2 + 4096) * 2, 0.0F);
         std::size_t framesWritten = 0;
         std::size_t inPos = 0;
         constexpr std::size_t kChunk = 512;
@@ -296,7 +296,7 @@ void testWsolaSpeedRatioProportionalDuration() {
             framesWritten += out;
             inPos += chunk;
         }
-        framesWritten += stretcher.flush(output.data() + framesWritten * 2, 4096);
+        framesWritten += stretcher.flush(output.data() + framesWritten * 2, output.size() / 2 - framesWritten);
         outFramesList.push_back(framesWritten);
 
         // Verify expected relationship: Output frames ~ inFrames / speed (+/- 5% margin due to OLA window tail)
@@ -330,13 +330,129 @@ void testWsolaSpeedRatioProportionalDuration() {
                 outFramesList[0], outFramesList[1], outFramesList[2], outFramesList[3], outFramesList[4]);
 }
 
+void testIncomingAudioSurvivesReset() {
+    AutoMixEngine engine;
+    engine.setEnabled(true);
+    std::vector<float> oldTrack(512 * 2, -0.25F);
+    engine.writeDeckBPcm(oldTrack.data(), 512);
+    engine.reset();
+    std::vector<float> nextTrack(512 * 2, 0.25F);
+    TEST_ASSERT(engine.writeDeckBPcm(nextTrack.data(), 512) == 512, "Incoming PCM accepted");
+    engine.triggerFadeDurationMs(1);
+    float block[128 * 2]{};
+    engine.process(block, 128);
+    engine.process(block, 128);
+    TEST_ASSERT(engine.getState() == AutoMixState::PostRestore, "Short fade completed");
+    for (float sample : block) TEST_ASSERT(sample == 0.25F, "Only the next track should remain");
+}
+
+void testScheduledBufferRecovery() {
+    AutoMixEngine engine(true);
+    engine.setEnabled(true);
+    engine.setEchoEnabled(false);
+    engine.triggerFadeDurationMs(100);
+    std::vector<float> outgoing(512 * 2, 0.35F);
+    engine.process(outgoing.data(), 512);
+    TEST_ASSERT(engine.getTransitionProgress() == 0.0F, "An empty incoming deck cannot advance the fade");
+    for (float sample : outgoing) TEST_ASSERT(sample == 0.35F, "Keep the outgoing track audible");
+
+    // Actual silence in the incoming music still belongs to its timeline.
+    std::vector<float> incoming(512 * 2, 0.0F);
+    TEST_ASSERT(engine.writeDeckBPcm(incoming.data(), 240) == 240, "Queue a partial block");
+    engine.process(outgoing.data(), 512);
+    TEST_ASSERT(std::abs(engine.getTransitionProgress() - 0.05F) < 1e-5F, "Only 240 of 4800 fade frames elapsed");
+    TEST_ASSERT(std::abs(outgoing.back() - 0.35F) < 1e-6F, "Missing suffix returned to the outgoing track");
+    std::fill(incoming.begin(), incoming.end(), 0.25F);
+    engine.writeDeckBPcm(incoming.data(), 512);
+    engine.process(outgoing.data(), 512);
+    TEST_ASSERT(std::abs(engine.getTransitionProgress() - 752.0F / 4800) < 1e-5F, "Short dropout resumed in place");
+    for (int i = 0; i < 23; ++i) {
+        std::fill(outgoing.begin(), outgoing.end(), 0.35F);
+        engine.process(outgoing.data(), 512);
+    }
+    TEST_ASSERT(engine.getState() == AutoMixState::FadingAuto, "Allow brief interruptions to recover");
+    engine.process(outgoing.data(), 512);
+    TEST_ASSERT(engine.getState() == AutoMixState::SourceStarved, "Escalate a persistent underrun to the player");
+    TEST_ASSERT(outgoing.back() == 0.35F, "The outgoing track stays audible during fallback");
+
+    engine.reset();
+    const std::size_t capacity = 48000 * 4;
+    std::vector<float> prebuffer((capacity + 512) * 2, 0.25F);
+    TEST_ASSERT(engine.writeDeckBPcm(prebuffer.data(), capacity + 512) == capacity, "Bound the mobile stereo ring to four seconds");
+    engine.triggerFadeDurationMs(1);
+    std::fill(outgoing.begin(), outgoing.end(), 0.0F);
+    engine.process(outgoing.data(), 512);
+    TEST_ASSERT(engine.getState() == AutoMixState::PostRestore, "Finish a short fade inside one block");
+    for (std::size_t i = 47 * 2; i < outgoing.size(); ++i) {
+        TEST_ASSERT(std::abs(outgoing[i] - 0.25F) < 1e-6F, "Incoming gain reaches unity at frame 48");
+    }
+    TEST_ASSERT(engine.writeDeckBPcm(prebuffer.data() + capacity * 2, 512) == 512, "Retry a partial write after draining");
+}
+
+void testScheduledTempoRecoversAtProducerRate() {
+    AutoMixEngine engine(true);
+    engine.setEnabled(true);
+    engine.setEchoEnabled(false);
+    engine.setAnalyzedBpms(126.0F, 120.0F);
+    engine.triggerFadeDurationMs(3000);
+    std::vector<float> incoming(256 * 2, 0.2F), outgoing(256 * 2, 0.0F);
+    // Both sinks deliver clocked blocks. With no prebuffer, 1.05x cannot be sustained.
+    // A short producer pause halfway through must preserve overlap-add history.
+    for (int block = 0; block < 640; ++block) {
+        if (block < 210 || block >= 218) {
+            TEST_ASSERT(engine.writeDeckBPcm(incoming.data(), 256) == 256, "Accept each clocked decode block");
+        }
+        std::fill(outgoing.begin(), outgoing.end(), 0.0F);
+        engine.process(outgoing.data(), 256);
+        TEST_ASSERT(engine.getState() != AutoMixState::SourceStarved, "WSOLA must recover from brief jitter");
+        if (block > 620) {
+            for (float sample : outgoing) {
+                TEST_ASSERT(std::abs(sample - 0.2F) < 0.005F, "Recovered time stretching outputs incoming audio continuously");
+            }
+        }
+    }
+    TEST_ASSERT(engine.getState() == AutoMixState::PostRestore, "Tempo-matched transition must finish on a clocked stream");
+}
+
+void testEchoResetAfterWrap() {
+    EchoTailProcessor echo;
+    echo.configure(8000.0);
+    echo.setEnabled(true);
+    std::vector<float> samples(8192 * 2, 0.25F);
+    echo.process(samples.data(), 8192, 1.0F, 0.0F);
+    TEST_ASSERT(samples.back() > 0.0F, "The old track has a delayed tail");
+    echo.reset();
+    std::fill(samples.begin(), samples.end(), 0.0F);
+    echo.process(samples.data(), 8192, 1.0F, 0.0F);
+    for (float sample : samples) TEST_ASSERT(sample == 0.0F, "Reset must discard every old echo tap");
+}
+
 int main() {
+    {
+        AutoMixEngine scheduled(true);
+        scheduled.setEnabled(true);
+        float quietIntro[256]{};
+        scheduled.writeDeckBPcm(quietIntro, 128);
+        TEST_ASSERT(scheduled.getDeckBLeadingTrimFrames() == 0, "Preserve the scheduled entry position");
+        std::vector<float> audio(512 * 2, 0.3F);
+        for (int i = 0; i < 80; ++i) scheduled.writeDeckBPcm(audio.data(), 512);
+        for (int i = 0; i < 1020; ++i) scheduled.process(audio.data(), 512);
+        std::fill(audio.begin(), audio.end(), 0.0F);
+        for (int i = 0; i < 100; ++i) scheduled.process(audio.data(), 512);
+        TEST_ASSERT(scheduled.getState() == AutoMixState::MonitoringOutro, "Wait for scheduled cue through energy drop");
+        scheduled.triggerFadeDurationMs(100);
+        scheduled.process(audio.data(), 512);
+        TEST_ASSERT(scheduled.getState() == AutoMixState::FadingAuto, "Scheduled cue starts automatic blend");
+    }
     std::printf("==================================================\n");
     std::printf(" NEON SONG NATIVE AUDIO ENGINE VERIFICATION SUITE\n");
     std::printf(" Architecture: ARM64-v8a | Target: Samsung S24 Ultra\n");
-    std::printf(" Memory Sanitizer: AddressSanitizer + ASAN Active\n");
     std::printf("==================================================\n");
 
+    testScheduledBufferRecovery();
+    testEchoResetAfterWrap();
+    testScheduledTempoRecoversAtProducerRate();
+    testIncomingAudioSurvivesReset();
     testZeroFrames();
     testInvalidChannelConfigurations();
     testMaximumSizeInputBlocks();
@@ -347,7 +463,7 @@ int main() {
     testWsolaSpeedRatioProportionalDuration();
 
     std::printf("==================================================\n");
-    std::printf(" ALL NATIVE TESTS PASSED WITH ZERO ASAN VIOLATIONS\n");
+    std::printf(" ALL NATIVE TESTS PASSED\n");
     std::printf("==================================================\n");
     return 0;
 }

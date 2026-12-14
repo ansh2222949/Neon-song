@@ -13,9 +13,11 @@
 #include "usb-audio-output.h"
 
 #include <jni.h>
+#include "NativeHandles.h"
 #include <android/log.h>
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -37,7 +39,7 @@
 
 // ── Float → PCM conversion ──────────────────────────────────────────
 
-static inline float clampf(float v) { return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v); }
+static inline float clampf(float v) { return !std::isfinite(v) ? 0.0f : v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v); }
 
 // Bit-perfect float→int conversion matching FFmpeg's libswresample normalization.
 // FFmpeg normalizes: int / 2^N (e.g., int16 / 32768.0).
@@ -183,7 +185,8 @@ static bool allocFeedbackUrb(UsbAudioContext *ctx) {
  * actual frames-per-microframe.
  */
 static bool submitFeedbackUrb(UsbAudioContext *ctx) {
-    if (ctx->endpointFeedback <= 0 || !ctx->feedbackUrb || ctx->feedbackInFlight)
+    if (!USB_AUDIO_ENABLE_CONTINUOUS_FEEDBACK || ctx->endpointFeedback <= 0 ||
+        !ctx->feedbackUrb || ctx->feedbackInFlight)
         return false;
 
     struct usbdevfs_urb *u = ctx->feedbackUrb;
@@ -209,11 +212,11 @@ static bool submitFeedbackUrb(UsbAudioContext *ctx) {
  * Process a completed feedback URB: parse the DAC's clock rate and
  * update calibratedFpmf for real-time clock tracking.
  */
-static int64_t g_feedbackCount = 0;
+
 
 static void handleFeedbackCompletion(UsbAudioContext *ctx) {
     ctx->feedbackInFlight = false;
-    g_feedbackCount++;
+    ctx->feedbackCount++;
 
     if (ctx->feedbackUrb->iso_frame_desc[0].actual_length >=
             static_cast<unsigned>(ctx->feedbackPacketSize)) {
@@ -232,9 +235,9 @@ static void handleFeedbackCompletion(UsbAudioContext *ctx) {
         if (newFpmf > nominal * 0.99 && newFpmf < nominal * 1.01) {
             ctx->calibratedFpmf = newFpmf;
             // Log only every 10000th feedback — logging in the audio path is expensive
-            if (g_feedbackCount % 10000 == 0) {
+            if (ctx->feedbackCount % 10000 == 0) {
                 LOGI("Feedback #%lld: fpmf=%.4f (%.1f Hz)",
-                     (long long)g_feedbackCount, newFpmf, newFpmf * 8000.0);
+                     (long long)ctx->feedbackCount, newFpmf, newFpmf * 8000.0);
             }
         }
     }
@@ -416,8 +419,56 @@ static int drainAllUrbs(UsbAudioContext *ctx) {
 
 // ── JNI entry points ────────────────────────────────────────────────
 
-// Forward declaration (defined after integer padding functions, non-static for native-audio-engine)
-void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalBytes);
+static neonsong::NativeHandles<UsbAudioContext, 5> usbHandles;
+
+static void destroyUsb(UsbAudioContext *ctx) {
+    ctx->running.store(false);
+
+    if (ctx->urbsInFlight > 0) {
+        drainAllUrbs(ctx);
+    }
+
+    freeRing(ctx);
+    free(ctx->feedbackUrb);
+    ctx->feedbackUrb = nullptr;
+    free(ctx->transferBuffer);
+    free(ctx->inputBuffer);
+    LOGI("Destroy: %lld frames total", (long long)ctx->framesWritten);
+    delete ctx;
+}
+
+constexpr int kMaxSamples = 4 * 1024 * 1024;
+
+static bool prepareInput(UsbAudioContext *ctx, int bytes) {
+    if (bytes <= 0 || bytes > 4 * kMaxSamples) return false;
+    if (bytes <= ctx->inputBufferCapacity) return true;
+    auto *buffer = realloc(ctx->inputBuffer, bytes);
+    if (!buffer) {
+        ctx->running.store(false);
+        return false;
+    }
+    ctx->inputBuffer = buffer;
+    ctx->inputBufferCapacity = bytes;
+    return true;
+}
+
+static bool prepareTransferBuffer(UsbAudioContext *ctx, int samples) {
+    // Leave room for the previous write's partial URB when merging chunks.
+    if (ctx->bytesPerSample <= 0 || samples <= 0 || samples > kMaxSamples ||
+        samples > (INT_MAX - USB_AUDIO_URB_BUFFER_SIZE) / ctx->bytesPerSample)
+        return false;
+    const int bytes = samples * ctx->bytesPerSample;
+    if (ctx->transferBufferCapacity >= bytes) return true;
+    auto *buffer = static_cast<uint8_t *>(realloc(ctx->transferBuffer, bytes));
+    if (!buffer) {
+        LOGE("USB PCM transfer buffer allocation failed");
+        ctx->running.store(false);
+        return false;
+    }
+    ctx->transferBuffer = buffer;
+    ctx->transferBufferCapacity = bytes;
+    return true;
+}
 
 extern "C" {
 
@@ -426,6 +477,9 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioCreate(
         JNIEnv *, jobject, jint fd, jint ifId, jint epOut, jint epFb,
         jint rate, jint ch, jint bits, jint maxPkt, jint dataInterval,
         jint feedbackPacketSize, jint feedbackInterval) {
+    if (fd < 0 || ifId < 0 || ifId > 255 || epOut <= 0 || epOut > 127 ||
+        epFb < 0 || epFb > 255 || maxPkt <= 0 || dataInterval > 16 || feedbackInterval > 16 ||
+        rate <= 0 || rate > 1536000 || ch <= 0 || ch > 255 || (bits != 16 && bits != 24 && bits != 32)) return 0;
     const int usbSpeed = ioctl(fd, USBDEVFS_GET_SPEED, 0);
     if (usbSpeed != USB_SPEED_FULL && usbSpeed != USB_SPEED_HIGH &&
         usbSpeed != USB_SPEED_SUPER && usbSpeed != USB_SPEED_SUPER_PLUS) {
@@ -478,20 +532,21 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioCreate(
         return 0;
     }
 
-    if (!allocFeedbackUrb(ctx)) {
+    if (USB_AUDIO_ENABLE_CONTINUOUS_FEEDBACK && ctx->endpointFeedback > 0 && !allocFeedbackUrb(ctx)) {
         freeRing(ctx);
         delete ctx;
         return 0;
     }
 
-    return reinterpret_cast<jlong>(ctx);
+    return usbHandles.add(std::shared_ptr<UsbAudioContext>(ctx, destroyUsb));
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioSetAltSetting(
         JNIEnv *, jobject, jlong h, jint alt) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx) return JNI_FALSE;
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
+    if (!ctx || alt < 0 || alt > 255) return JNI_FALSE;
     struct usbdevfs_setinterface si = {};
     si.interface = (unsigned)ctx->interfaceId;
     si.altsetting = (unsigned)alt;
@@ -503,8 +558,9 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioSetAltSetting(
 JNIEXPORT jboolean JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioSetSampleRate(
         JNIEnv *, jobject, jlong h, jint rate, jint csId) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx) return JNI_FALSE;
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
+    if (!ctx || rate <= 0 || rate > 1536000) return JNI_FALSE;
     ctx->sampleRate = rate;
     return JNI_TRUE;
 }
@@ -512,7 +568,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioSetSampleRate(
 JNIEXPORT jboolean JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioStart(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx) return JNI_FALSE;
     ctx->running.store(true);
     ctx->framesWritten = 0;
@@ -564,40 +621,35 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioStart(
 JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWrite(
         JNIEnv *env, jobject, jlong h, jfloatArray pcm) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx || !ctx->running.load()) return;
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
+    if (!ctx || !ctx->running.load() || !pcm || ctx->channelCount <= 0) return;
 
     jint totalSamples = env->GetArrayLength(pcm);
-    if (totalSamples <= 0) return;
+    if (env->ExceptionCheck() || totalSamples % ctx->channelCount != 0 || !prepareTransferBuffer(ctx, totalSamples)) return;
     int totalFrames = totalSamples / ctx->channelCount;
     int totalBytes = totalSamples * ctx->bytesPerSample;
 
-    // Resize transfer buffer if needed
-    if (!ctx->transferBuffer || ctx->transferBufferCapacity < totalBytes) {
-        free(ctx->transferBuffer);
-        ctx->transferBuffer = (uint8_t *)malloc(totalBytes);
-        ctx->transferBufferCapacity = totalBytes;
-    }
-
     struct timespec writeStart, writeEnd;
     clock_gettime(CLOCK_MONOTONIC, &writeStart);
-    static long writeCallCount = 0;
-    writeCallCount++;
+    const long writeCallCount = ++ctx->writeCallCount;
 
     // Convert float PCM to target bit depth
-    jfloat *f = env->GetFloatArrayElements(pcm, nullptr);
-    if (!f) return;
+    if (!prepareInput(ctx, totalSamples * sizeof(jfloat))) return;
+    auto *f = static_cast<jfloat *>(ctx->inputBuffer);
+    env->GetFloatArrayRegion(pcm, 0, totalSamples, f);
+    if (env->ExceptionCheck()) return;
     switch (ctx->bitDepth) {
         case 16: convertFloatToInt16(f, ctx->transferBuffer, totalSamples); break;
         case 24: convertFloatToInt24(f, ctx->transferBuffer, totalSamples); break;
         case 32: convertFloatToInt32(f, ctx->transferBuffer, totalSamples); break;
-        default: env->ReleaseFloatArrayElements(pcm, f, JNI_ABORT); return;
+        default: return;
     }
-    env->ReleaseFloatArrayElements(pcm, f, JNI_ABORT);
 
     // Submit converted PCM to USB pipeline (shared with raw path)
     submitPcmToUrbs(ctx, ctx->transferBuffer, totalBytes);
 
+    if (!ctx->running.load()) return;
     ctx->framesWritten += totalFrames;
 
     clock_gettime(CLOCK_MONOTONIC, &writeEnd);
@@ -620,7 +672,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWrite(
 JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioStop(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx) return;
     ctx->running.store(false);
     LOGI("Stop: %lld frames, %d URBs in flight",
@@ -630,7 +683,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioStop(
 JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativePump(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx || !ctx->running.load()) return;
     // Reap completions while ExoPlayer is fetching the next bytes. If nobody
     // reaps during that gap, the ring stays full and the next write times out.
@@ -655,7 +709,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativePump(
 JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeFlush(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx) return;
     ctx->frameAccumulator = 0.0;
     ctx->residualBytes = 0;
@@ -666,7 +721,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeFlush(
 JNIEXPORT jint JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeDrainUrbs(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx) return 0;
     ctx->running.store(false);
     return drainAllUrbs(ctx);
@@ -675,26 +731,14 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeDrainUrbs(
 JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioDestroy(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx) return;
-    ctx->running.store(false);
-
-    if (ctx->urbsInFlight > 0) {
-        drainAllUrbs(ctx);
-    }
-
-    freeRing(ctx);
-    free(ctx->feedbackUrb);
-    ctx->feedbackUrb = nullptr;
-    free(ctx->transferBuffer);
-    LOGI("Destroy: %lld frames total", (long long)ctx->framesWritten);
-    delete ctx;
+    usbHandles.erase(h);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeIsRunning(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx) return JNI_FALSE;
     return ctx->running.load() ? JNI_TRUE : JNI_FALSE;
 }
@@ -702,7 +746,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeIsRunning(
 JNIEXPORT jlong JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeGetFramesWritten(
         JNIEnv *, jobject, jlong h) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
     if (!ctx) return 0;
     return (jlong)ctx->framesWritten;
 }
@@ -710,17 +755,29 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeGetFramesWritten(
 JNIEXPORT jint JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbReset(
         JNIEnv *, jclass, jint fd) {
-    LOGI("USBDEVFS_RESET fd=%d", fd);
-    int ret = ioctl(fd, USBDEVFS_RESET, 0);
-    if (ret < 0) { LOGE("RESET FAILED errno=%d", errno); return ret; }
-    LOGI("RESET OK, claiming interfaces...");
-    struct usbdevfs_ioctl cmd = {}; cmd.ifno = 0; cmd.ioctl_code = USBDEVFS_DISCONNECT;
-    ioctl(fd, USBDEVFS_IOCTL, &cmd);
-    int i0 = 0; ioctl(fd, USBDEVFS_CLAIMINTERFACE, &i0);
-    cmd.ifno = 1; ioctl(fd, USBDEVFS_IOCTL, &cmd);
-    int i1 = 1; ioctl(fd, USBDEVFS_CLAIMINTERFACE, &i1);
-    struct usbdevfs_setinterface si = {}; si.interface = 1; si.altsetting = 0;
-    ioctl(fd, USBDEVFS_SETINTERFACE, &si);
+    if (fd < 0) return -EBADF;
+    if (ioctl(fd, USBDEVFS_RESET, 0) < 0) return -errno;
+    int claimed = 0;
+    auto fail = [&](int error) {
+        while (claimed > 0) {
+            --claimed;
+            if (ioctl(fd, USBDEVFS_RELEASEINTERFACE, &claimed) < 0)
+                LOGW("USB release failed errno=%d", errno);
+        }
+        return -error;
+    };
+    for (int index = 0; index < 2; ++index) {
+        struct usbdevfs_ioctl cmd = {};
+        cmd.ifno = index;
+        cmd.ioctl_code = USBDEVFS_DISCONNECT;
+        // ENODATA means that no kernel driver was attached.
+        if (ioctl(fd, USBDEVFS_IOCTL, &cmd) < 0 && errno != ENODATA) return fail(errno);
+        if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &index) < 0) return fail(errno);
+        ++claimed;
+    }
+    struct usbdevfs_setinterface si = {};
+    si.interface = 1;
+    if (ioctl(fd, USBDEVFS_SETINTERFACE, &si) < 0) return fail(errno);
     return 0;
 }
 
@@ -739,53 +796,23 @@ void padInt16ToInt24(const uint8_t *src, uint8_t *dst, int numSamples) {
 
 // 16-bit → 32-bit: shift left 16
 void padInt16ToInt32(const uint8_t *src, uint8_t *dst, int numSamples) {
-    auto *out = reinterpret_cast<int32_t *>(dst);
-    auto *in16 = reinterpret_cast<const int16_t *>(src);
-    for (int i = 0; i < numSamples; i++) out[i] = (int32_t)in16[i] << 16;
-}
-
-// int32 (24-bit sign-extended from libFLAC) → 32-bit: shift left 8
-void shiftInt32From24(const uint8_t *src, uint8_t *dst, int numSamples) {
-    auto *out = reinterpret_cast<int32_t *>(dst);
-    auto *in32 = reinterpret_cast<const int32_t *>(src);
-    for (int i = 0; i < numSamples; i++) out[i] = in32[i] << 8;
-}
-
-// 24-bit packed (3 bytes/sample) → 32-bit: read 3 bytes, sign-extend, shift left 8
-void padInt24ToInt32(const uint8_t *src, uint8_t *dst, int numSamples) {
-    auto *out = reinterpret_cast<int32_t *>(dst);
     for (int i = 0; i < numSamples; i++) {
-        int32_t s = src[i*3] | (src[i*3+1] << 8) | (src[i*3+2] << 16);
-        if (s & 0x800000) s |= 0xFF000000;  // sign-extend from 24 to 32 bits
-        out[i] = s << 8;  // shift to fill 32-bit range
+        dst[i * 4] = dst[i * 4 + 1] = 0;
+        memcpy(dst + i * 4 + 2, src + i * 2, 2);
+    }
+}
+
+void padInt24ToInt32(const uint8_t *src, uint8_t *dst, int numSamples) {
+    for (int i = 0; i < numSamples; i++) {
+        dst[i * 4] = 0;
+        memcpy(dst + i * 4 + 1, src + i * 3, 3);
     }
 }
 
 // 32-bit → 24-bit packed (3 bytes/sample)
 void packInt32ToInt24(const uint8_t *src, uint8_t *dst, int numSamples) {
-    auto *in32 = reinterpret_cast<const int32_t *>(src);
-    bool isRightAligned24 = true;
-    bool hasNonZero = false;
-    int checkCount = std::min(numSamples, 64);
-    for (int i = 0; i < checkCount; i++) {
-        int32_t v = in32[i];
-        if (v != 0) hasNonZero = true;
-        int32_t signExt = (v << 8) >> 8;
-        if (v != signExt) {
-            isRightAligned24 = false;
-            break;
-        }
-    }
     for (int i = 0; i < numSamples; i++) {
-        if (hasNonZero && isRightAligned24) {
-            dst[i * 3]     = src[i * 4];
-            dst[i * 3 + 1] = src[i * 4 + 1];
-            dst[i * 3 + 2] = src[i * 4 + 2];
-        } else {
-            dst[i * 3]     = src[i * 4 + 1];
-            dst[i * 3 + 1] = src[i * 4 + 2];
-            dst[i * 3 + 2] = src[i * 4 + 3];
-        }
+        memcpy(dst + i * 3, src + i * 4 + 1, 3);
     }
 }
 
@@ -821,11 +848,14 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
     if (ctx->residualBytes > 0 && totalBytes > 0) {
         dataLen = ctx->residualBytes + totalBytes;
         mergedBuf = (uint8_t *)malloc(dataLen);
-        if (mergedBuf) {
-            memcpy(mergedBuf, ctx->residualBuffer, ctx->residualBytes);
-            memcpy(mergedBuf + ctx->residualBytes, pcmData, totalBytes);
-            data = mergedBuf;
+        if (!mergedBuf) {
+            LOGE("USB residual buffer allocation failed");
+            ctx->running.store(false);
+            return;
         }
+        memcpy(mergedBuf, ctx->residualBuffer, ctx->residualBytes);
+        memcpy(mergedBuf + ctx->residualBytes, pcmData, totalBytes);
+        data = mergedBuf;
         ctx->residualBytes = 0;
     }
 
@@ -845,6 +875,11 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
             if (remaining <= 0) break;
 
             ctx->frameAccumulator += fpmf;
+            if (!std::isfinite(ctx->frameAccumulator) || ctx->frameAccumulator < 0.0 ||
+                ctx->frameAccumulator >= (USB_AUDIO_URB_BUFFER_SIZE / ctx->bytesPerFrame) + 1.0) {
+                ctx->running.store(false);
+                break;
+            }
             int frames = (int)ctx->frameAccumulator;
             ctx->frameAccumulator -= frames;
             int b = frames * ctx->bytesPerFrame;
@@ -898,6 +933,7 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
                 // stops audio after ~2s and sticks ExoPlayer on BUFFERING.
                 LOGW("submitPcmToUrbs: reap timeout, inflight=%d — drain and continue",
                      ctx->urbsInFlight);
+                ctx->frameAccumulator = savedAccumulator;
                 drainAllUrbs(ctx);
                 continue;
             } else if (result < 0) {
@@ -937,48 +973,28 @@ extern "C" {  // resume JNI functions
 JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWriteRaw(
         JNIEnv *env, jobject, jlong h, jbyteArray pcm, jint inputBitDepth) {
-    auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx || !ctx->running.load()) return;
+    auto lease = usbHandles.acquire(h);
+    auto *ctx = lease.get();
+    if (!ctx || !ctx->running.load() || !pcm || ctx->channelCount <= 0) return;
 
     jint inputBytes = env->GetArrayLength(pcm);
-    if (inputBytes <= 0) return;
+    if (env->ExceptionCheck() || inputBytes <= 0) return;
 
+    if (inputBitDepth != 16 && inputBitDepth != 24 && inputBitDepth != 32) return;
     int inputBps = inputBitDepth / 8;
+    if (inputBytes % (inputBps * ctx->channelCount) != 0) return;
     int totalSamples = inputBytes / inputBps;
+    if (!prepareTransferBuffer(ctx, totalSamples)) return;
     int totalFrames = totalSamples / ctx->channelCount;
     int outputBytes = totalSamples * ctx->bytesPerSample;
 
-    // Resize transfer buffer if needed
-    if (!ctx->transferBuffer || ctx->transferBufferCapacity < outputBytes) {
-        free(ctx->transferBuffer);
-        ctx->transferBuffer = (uint8_t *)malloc(outputBytes);
-        ctx->transferBufferCapacity = outputBytes;
-    }
-
-    jbyte *rawData = env->GetByteArrayElements(pcm, nullptr);
-    if (!rawData) return;
+    if (!prepareInput(ctx, inputBytes)) return;
+    auto *rawData = static_cast<jbyte *>(ctx->inputBuffer);
+    env->GetByteArrayRegion(pcm, 0, inputBytes, rawData);
+    if (env->ExceptionCheck()) return;
 
     // Bit-depth matching: pad/pack input to DAC's bit depth (lossless integer ops)
-    if (inputBitDepth == 32 && ctx->bitDepth == 32) {
-        auto *in32 = reinterpret_cast<const int32_t *>(rawData);
-        bool isRightAligned24 = true;
-        bool hasLowByteData = false;
-        int checkCount = std::min(totalSamples, 64);
-        for (int i = 0; i < checkCount; i++) {
-            int32_t v = in32[i];
-            if ((v & 0xFF) != 0) hasLowByteData = true;
-            if (v != ((v << 8) >> 8)) {
-                isRightAligned24 = false;
-                break;
-            }
-        }
-        if (hasLowByteData && isRightAligned24) {
-            shiftInt32From24((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
-        } else {
-            memcpy(ctx->transferBuffer, rawData, inputBytes);
-        }
-    } else if (inputBitDepth == ctx->bitDepth) {
-        // Same bit depth (16->16 or 24->24): zero-copy
+    if (inputBitDepth == ctx->bitDepth) {
         memcpy(ctx->transferBuffer, rawData, inputBytes);
     } else if (inputBitDepth == 16 && ctx->bitDepth == 24) {
         padInt16ToInt24((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
@@ -995,20 +1011,19 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWriteRaw(
         packInt32ToInt16((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
     } else {
         LOGE("WriteRaw: unsupported bit-depth conversion %d → %d", inputBitDepth, ctx->bitDepth);
-        env->ReleaseByteArrayElements(pcm, rawData, JNI_ABORT);
         return;
     }
 
-    env->ReleaseByteArrayElements(pcm, rawData, JNI_ABORT);
 
     // Submit to USB pipeline
     submitPcmToUrbs(ctx, ctx->transferBuffer, outputBytes);
 
+    if (!ctx->running.load()) return;
     ctx->framesWritten += totalFrames;
     if (ctx->framesWritten % ctx->sampleRate < (int64_t)totalFrames) {
         LOGI("WriteRaw: %lld frames (~%.0f sec) inflight=%d inputBits=%d fpmf=%.4f fb#%lld",
              (long long)ctx->framesWritten, (double)ctx->framesWritten/ctx->sampleRate,
-             ctx->urbsInFlight, inputBitDepth, ctx->calibratedFpmf, (long long)g_feedbackCount);
+             ctx->urbsInFlight, inputBitDepth, ctx->calibratedFpmf, (long long)ctx->feedbackCount);
     }
 }
 

@@ -1,6 +1,7 @@
 #include "ParametricEq.h"
 
 #include <jni.h>
+#include "NativeHandles.h"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +16,10 @@ static_assert(sizeof(jint) == sizeof(std::int32_t), "jint must match int32_t");
 static_assert(sizeof(jfloat) == sizeof(float), "jfloat must match float");
 static_assert(sizeof(jboolean) == sizeof(std::uint8_t), "jboolean must match uint8_t");
 
-ParametricEq* fromHandle(jlong handle) noexcept {
-    return reinterpret_cast<ParametricEq*>(static_cast<std::uintptr_t>(handle));
+neonsong::NativeHandles<ParametricEq, 4> handles;
+
+auto fromHandle(jlong handle) noexcept {
+    return handles.acquire(handle);
 }
 
 void doPublish(
@@ -73,19 +76,19 @@ jboolean doIsEngaged() {
 }
 
 jlong doCreate() {
-    return static_cast<jlong>(reinterpret_cast<std::uintptr_t>(new (std::nothrow) ParametricEq()));
+    return handles.add(std::shared_ptr<ParametricEq>(new (std::nothrow) ParametricEq()));
 }
 
 void doDestroy(jlong handle) {
-    delete fromHandle(handle);
+    handles.erase(handle);
 }
 
 void doConfigure(jlong handle, jint sampleRate, jint channels) {
-    if (auto* eq = fromHandle(handle)) eq->configure(static_cast<double>(sampleRate), channels);
+    if (auto eq = fromHandle(handle)) eq->configure(static_cast<double>(sampleRate), channels);
 }
 
 void doReset(jlong handle) {
-    if (auto* eq = fromHandle(handle)) eq->reset();
+    if (auto eq = fromHandle(handle)) eq->reset();
 }
 
 jboolean doProcessDirect(
@@ -95,7 +98,7 @@ jboolean doProcessDirect(
     jint offset,
     jint length,
     jint encoding) {
-    auto* eq = fromHandle(handle);
+    auto eq = fromHandle(handle);
     if (eq == nullptr || !eq->syncAndIsActive() || buffer == nullptr || offset < 0 || length <= 0) {
         return JNI_FALSE;
     }
@@ -117,7 +120,7 @@ jboolean doProcessArray(
     jint offset,
     jint length,
     jint encoding) {
-    auto* eq = fromHandle(handle);
+    auto eq = fromHandle(handle);
     if (eq == nullptr || !eq->syncAndIsActive() || array == nullptr || offset < 0 || length <= 0) {
         return JNI_FALSE;
     }
@@ -141,14 +144,15 @@ jboolean doProcessArray(
         return applied ? JNI_TRUE : JNI_FALSE;
     }
 
-    jbyte* elements = env->GetByteArrayElements(array, nullptr);
-    if (elements == nullptr) return JNI_FALSE;
-    const bool applied = eq->processPcm(
-        reinterpret_cast<std::uint8_t*>(elements) + offset,
-        static_cast<std::size_t>(length),
-        encoding);
-    env->ReleaseByteArrayElements(array, elements, applied ? 0 : JNI_ABORT);
-    return applied ? JNI_TRUE : JNI_FALSE;
+    if (length > 16 * 1024 * 1024) return JNI_FALSE;
+    std::unique_ptr<std::uint8_t[]> slice(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(length)]);
+    if (!slice) return JNI_FALSE;
+    auto* bytes = reinterpret_cast<jbyte*>(slice.get());
+    env->GetByteArrayRegion(array, offset, length, bytes);
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    if (!eq->processPcm(slice.get(), static_cast<std::size_t>(length), encoding)) return JNI_FALSE;
+    env->SetByteArrayRegion(array, offset, length, bytes);
+    return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
 }
 
 }  // namespace

@@ -582,7 +582,7 @@ internal fun parseRateFromQualityString(q: String?): Double? {
 }
 
 sealed interface AddonHealth {
-    data class Ok(val info: String?) : AddonHealth
+    data class Ok(val info: String?, val displayName: String? = null) : AddonHealth
     data class Unreachable(val reason: String) : AddonHealth
     data class Rejected(val reason: String) : AddonHealth
 }

@@ -13,67 +13,109 @@ import okhttp3.Request
 import java.util.Locale
 
 /**
+ * Shared cooldown across Canvas + Artwork Tidal search endpoints so any 401/403
+ * stops further `api.tidal.com/v1/search` spam immediately across all callers.
+ */
+internal object TidalAuthCooldown {
+    const val AUTH_COOLDOWN_MS = 30L * 60 * 1000
+    @Volatile var blockedUntilMs: Long = 0L
+        private set
+    @Volatile var verifiedWorking: Boolean = false
+        private set
+    val initialProbeLock = Any()
+    val asyncProbeMutex = kotlinx.coroutines.sync.Mutex()
+
+    fun isBlocked(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs < blockedUntilMs
+
+    fun recordSuccess() {
+        verifiedWorking = true
+    }
+
+    fun recordUnauthorized(code: Int, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (code != 401 && code != 403) return false
+        verifiedWorking = false
+        blockedUntilMs = nowMs + AUTH_COOLDOWN_MS
+        return true
+    }
+
+    internal fun reset() {
+        blockedUntilMs = 0L
+        verifiedWorking = false
+    }
+}
+
+/**
  * Tidal's video cover — square 1280x1280 looping MP4 clips.
  */
 object TidalCanvas {
 
     private const val TAG = "TidalCanvas"
     private const val SEARCH = "https://api.tidal.com/v1/search"
-    private const val EMBED_TOKEN = "vNVdglQOjFJJGG2U"
-    private const val AUTH_COOLDOWN_MS = 30L * 60 * 1000
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    @Volatile private var authBlockedUntilMs: Long = 0L
 
     private val countryCode: String by lazy {
         Locale.getDefault().country.takeIf { it.length == 2 }?.uppercase(Locale.ROOT) ?: "US"
     }
 
-    fun search(client: OkHttpClient, title: String, artist: String, album: String?): CanvasArtwork? {
-        if (System.currentTimeMillis() < authBlockedUntilMs) return null
+    fun search(client: OkHttpClient, title: String, artist: String, album: String?, token: String = ""): CanvasArtwork? {
+        if (token.isBlank()) return null
+        if (TidalAuthCooldown.isBlocked()) return null
         val cleanTitle = title.cleanCanvasTitle()
         val cleanArtist = artist.cleanCanvasArtist()
         val primaryArtist = splitArtists(cleanArtist).firstOrNull().orEmpty().ifBlank { cleanArtist }
 
         // 1. Search with clean primary artist + clean title (avoids YouTube album metadata polluting Tidal search)
-        queryTracks(client, "$primaryArtist $cleanTitle", cleanTitle, cleanArtist)?.let { return it }
+        queryTracks(client, token, "$primaryArtist $cleanTitle", cleanTitle, cleanArtist)?.let { return it }
 
-        if (System.currentTimeMillis() < authBlockedUntilMs) return null
+        if (TidalAuthCooldown.isBlocked()) return null
 
         // 2. Fallback with album if provided and distinct
         if (!album.isNullOrBlank()) {
             val cleanAlbum = album.cleanCanvasTitle()
-            queryTracks(client, "$primaryArtist $cleanTitle $cleanAlbum", cleanTitle, cleanArtist)?.let { return it }
+            queryTracks(client, token, "$primaryArtist $cleanTitle $cleanAlbum", cleanTitle, cleanArtist)?.let { return it }
         }
 
         return null
     }
 
-    private fun tidalGet(client: OkHttpClient, url: String): String? {
-        val now = System.currentTimeMillis()
-        if (now < authBlockedUntilMs) return null
-        val request = Request.Builder()
-            .url(url)
-            .header("X-Tidal-Token", EMBED_TOKEN)
-            .header("User-Agent", CANVAS_UA)
-            .build()
-        return runCatching {
-            client.newCall(request).execute().use { response ->
-                when {
-                    response.isSuccessful -> response.body?.string()
-                    response.code == 401 || response.code == 403 -> {
-                        authBlockedUntilMs = now + AUTH_COOLDOWN_MS
-                        Log.w(TAG, "Tidal search unauthorized (${response.code}); cooling down for 30m")
-                        null
+    private fun tidalGet(client: OkHttpClient, url: String, token: String): String? {
+        fun executeOnce(): String? {
+            val now = System.currentTimeMillis()
+            if (TidalAuthCooldown.isBlocked(now)) return null
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Tidal-Token", token)
+                .header("User-Agent", CANVAS_UA)
+                .build()
+            return runCatching {
+                client.newCall(request).execute().use { response ->
+                    when {
+                        response.isSuccessful -> {
+                            TidalAuthCooldown.recordSuccess()
+                            response.body?.string()
+                        }
+                        TidalAuthCooldown.recordUnauthorized(response.code) -> {
+                            Log.w(TAG, "Tidal search unauthorized (${response.code}); cooling down for 30m")
+                            null
+                        }
+                        else -> null
                     }
-                    else -> null
                 }
+            }.getOrNull()
+        }
+        return if (TidalAuthCooldown.verifiedWorking) {
+            executeOnce()
+        } else {
+            synchronized(TidalAuthCooldown.initialProbeLock) {
+                executeOnce()
             }
-        }.getOrNull()
+        }
     }
 
     private fun queryTracks(
         client: OkHttpClient,
+        token: String,
         query: String,
         wantTitle: String,
         wantArtist: String,
@@ -86,7 +128,7 @@ object TidalCanvas {
             .build()
             .toString()
 
-        val body = tidalGet(client, url)
+        val body = tidalGet(client, url, token)
             ?: return null
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
 
@@ -119,7 +161,8 @@ object TidalCanvas {
         return null
     }
 
-    fun searchAlbum(client: OkHttpClient, album: String, artist: String): CanvasArtwork? {
+    fun searchAlbum(client: OkHttpClient, album: String, artist: String, token: String = ""): CanvasArtwork? {
+        if (token.isBlank()) return null
         val cleanAlbum = album.cleanCanvasTitle()
         val cleanArtist = artist.cleanCanvasArtist()
         val url = SEARCH.toHttpUrl().newBuilder()
@@ -130,7 +173,7 @@ object TidalCanvas {
             .build()
             .toString()
 
-        val body = tidalGet(client, url)
+        val body = tidalGet(client, url, token)
             ?: return null
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val items = root["albums"]?.jsonObject?.get("items")?.jsonArray ?: return null

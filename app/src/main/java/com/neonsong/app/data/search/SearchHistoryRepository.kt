@@ -11,11 +11,17 @@ import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
-@Singleton
-class SearchHistoryRepository @Inject constructor(
-    @ApplicationContext private val context: Context,
+/**
+ * Shared local SharedPreferences-backed search history store.
+ * Separate instances preserve isolation between Music search and General Video search.
+ */
+open class LocalSearchHistoryStore(
+    context: Context,
+    prefsName: String,
+    private val keyName: String = "recent_queries",
+    private val maxItems: Int = 25,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _history = MutableStateFlow<List<String>>(loadHistory())
@@ -27,7 +33,7 @@ class SearchHistoryRepository @Inject constructor(
         val current = _history.value.toMutableList()
         current.removeAll { it.equals(trimmed, ignoreCase = true) }
         current.add(0, trimmed)
-        val capped = current.take(MAX_HISTORY_ITEMS)
+        val capped = current.take(maxItems)
         saveHistory(capped)
         _history.value = capped
     }
@@ -45,18 +51,22 @@ class SearchHistoryRepository @Inject constructor(
     }
 
     private fun loadHistory(): List<String> {
-        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        val raw = prefs.getString(keyName, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
     }
 
     private fun saveHistory(list: List<String>) {
         val encoded = json.encodeToString(list)
-        prefs.edit().putString(KEY_HISTORY, encoded).apply()
-    }
-
-    companion object {
-        private const val PREFS_NAME = "neonsong_search_history"
-        private const val KEY_HISTORY = "recent_queries"
-        private const val MAX_HISTORY_ITEMS = 25
+        prefs.edit().putString(keyName, encoded).apply()
     }
 }
+
+@Singleton
+class SearchHistoryRepository @Inject constructor(
+    @ApplicationContext context: Context,
+) : LocalSearchHistoryStore(context = context, prefsName = "neonsong_search_history")
+
+@Singleton
+class WatchSearchHistoryRepository @Inject constructor(
+    @ApplicationContext context: Context,
+) : LocalSearchHistoryStore(context = context, prefsName = "neonsong_watch_search_history")

@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import com.neonsong.app.ui.theme.GlassTextActionButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.neonsong.app.data.generate.MixBalance
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -111,6 +112,12 @@ fun GenerateScreen(
     val musicPlayer = LocalMusicPlayer.current
     val playbackState by musicPlayer.chromeState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    LaunchedEffect(state.selectedMode, state.isGenerating) {
+        when {
+            state.isGenerating -> listState.animateScrollToItem(0)
+            state.selectedMode != null -> listState.animateScrollToItem(2)
+        }
+    }
     val isScrolling by remember(listState) { derivedStateOf { listState.isScrollInProgress } }
 
     LaunchedEffect(Unit) {
@@ -137,8 +144,8 @@ fun GenerateScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             ) {
         ExpressiveHeader(
-            title = "Generator",
-            subtitle = "Choose a mode to generate a playlist",
+            title = "Mix Studio",
+            subtitle = "Start with a song, artist or mood",
             onBack = onBack,
             backdrop = headerBackdrop,
         )
@@ -227,7 +234,31 @@ fun GenerateScreen(
                                     GenerateMode.SIMILAR_TRACKS -> SimilarTrackSeedOptions(state, viewModel)
                                     GenerateMode.SIMILAR_ARTISTS -> SimilarArtistSeedOptions(state, viewModel)
                                     GenerateMode.TAG -> TagOptions(state.tagInput, viewModel::setTagInput, viewModel::setGenreChip)
-                                    GenerateMode.MIX -> HintText("Top tracks, recent plays, deep cuts and accountless YouTube radio.")
+                                    GenerateMode.MIX -> {
+                                        Text("Mix balance", style = MaterialTheme.typography.titleSmall)
+                                        Spacer(Modifier.height(8.dp))
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(MixBalance.entries, key = { it.name }) { balance ->
+                                                val active = state.balance == balance
+                                                Surface(
+                                                    selected = active,
+                                                    onClick = { viewModel.setBalance(balance) },
+                                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                ) {
+                                                    Box(Modifier.height(48.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                                                        Text(balance.label, style = MaterialTheme.typography.labelLarge)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        HintText(when (state.balance) {
+                                            MixBalance.FAMILIAR -> "Start with songs you’ve played or saved."
+                                            MixBalance.BALANCED -> "Mix returning favourites with new songs."
+                                            MixBalance.EXPLORE -> "Give songs outside your recent plays and playlists priority."
+                                        })
+                                    }
                                     GenerateMode.RECOMMENDATIONS -> RecommendationModeCard()
                                     GenerateMode.NEVER_HEARD -> HintText(
                                         "Fresh discoveries tailored to your taste, strictly excluding songs you've heard before across listening history, library, and likes.",
@@ -266,7 +297,7 @@ fun GenerateScreen(
                                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        if (mode == GenerateMode.SIMILAR_TRACKS) "Build Song Radio" else "Generate Playlist",
+                                        if (mode == GenerateMode.SIMILAR_TRACKS) "Build Song Radio" else "Create mix",
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
@@ -355,7 +386,7 @@ private fun GeneratorWelcomeCard(selectedMode: GenerateMode?) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    selectedMode?.label ?: "Make a playlist that feels like you",
+                    selectedMode?.label ?: "What do you want to hear?",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -364,7 +395,7 @@ private fun GeneratorWelcomeCard(selectedMode: GenerateMode?) {
                 )
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    selectedMode?.description ?: "Pick a starting point. Tune the details, then let your next mix take shape.",
+                    selectedMode?.description ?: "Try My Mix for familiar artists or Fresh Picks for something new.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -399,7 +430,7 @@ private fun RecommendationModeCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 Text(
-                    "YouTube Music first, with your exclusions respected.",
+                    "Based on your listening and skips. Excluded songs stay out.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
                 )

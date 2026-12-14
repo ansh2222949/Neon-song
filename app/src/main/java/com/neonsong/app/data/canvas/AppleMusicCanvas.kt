@@ -1,5 +1,6 @@
 package com.neonsong.app.data.canvas
 
+import android.content.Context
 import android.util.Log
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +14,7 @@ import okhttp3.Request
 import java.net.URLDecoder
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Apple Music's motion artwork — animated sleeves exposed on the catalog API as `editorialVideo`.
@@ -21,48 +23,145 @@ object AppleMusicCanvas {
 
     private const val TAG = "AppleMusicCanvas"
     private const val AMP = "https://amp-api.music.apple.com/v1/catalog"
+    private const val PREFS_NAME = "apple_music_canvas_prefs"
+    private const val KEY_TOKEN = "jwt_token"
+    private const val KEY_EXPIRES_AT_MS = "jwt_expires_at_ms"
+    private const val SEARCH_CACHE_TTL_MS = 15 * 60 * 1000L
+    private const val MAX_RESPONSE_CACHE_ENTRIES = 256
+    internal const val MAX_CATALOG_REQUESTS_PER_SEARCH = 4
     private val WEB_PLAYER_URLS = listOf(
         "https://music.apple.com/us/new",
         "https://music.apple.com/us/browse",
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    internal var nowMs: () -> Long = { System.currentTimeMillis() }
+
+
+    private data class CachedHttpEntry(
+        val body: String?,
+        val storedAtMs: Long,
+    )
+
+    private data class CachedSearchResult(
+        val artwork: CanvasArtwork?,
+        val storedAtMs: Long,
+    )
+
+    private val responseCache = object : LinkedHashMap<String, CachedHttpEntry>(MAX_RESPONSE_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedHttpEntry>): Boolean =
+            size > MAX_RESPONSE_CACHE_ENTRIES
+    }
+
+    private val searchResultCache = object : LinkedHashMap<String, CachedSearchResult>(MAX_RESPONSE_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearchResult>): Boolean =
+            size > MAX_RESPONSE_CACHE_ENTRIES
+    }
+
+    fun init(context: Context) {
+        // Drop credentials cached by older releases. Keep bearer tokens in memory only.
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(KEY_TOKEN).remove(KEY_EXPIRES_AT_MS).apply()
+    }
+
+    internal fun resetForTest(clearToken: Boolean = true) {
+        synchronized(responseCache) { responseCache.clear() }
+        synchronized(searchResultCache) { searchResultCache.clear() }
+        if (clearToken) {
+            synchronized(this) {
+                cachedToken = null
+                tokenExpiresAtMs = 0L
+                retryTokenAfterMs = 0L
+                rejected.clear()
+            }
+        }
+    }
 
     val storefront: String by lazy {
         Locale.getDefault().country.takeIf { it.length == 2 }?.lowercase(Locale.ROOT) ?: "us"
     }
 
     fun search(client: OkHttpClient, title: String, artist: String, album: String?): CanvasArtwork? {
-        val bearer = token(client) ?: return null
-
         val cleanTitle = title.cleanCanvasTitle()
         val cleanArtist = artist.cleanCanvasArtist()
-        val primaryArtist = splitArtists(cleanArtist).firstOrNull().orEmpty().ifBlank { cleanArtist }
-
-        // Pass 1: Clean artist + clean title
-        searchCatalog(client, bearer, "$primaryArtist $cleanTitle", cleanTitle, cleanArtist, album)?.let { return it }
-
-        // Pass 1b: If bilingual "Native - Romanized" title (e.g. "うっせぇわ - Usseewa"), try each side
-        val bilingualParts = title.split(Regex("""\s+[-–—/]\s+"""))
-            .map { it.cleanCanvasTitle() }
-            .filter { it.isNotBlank() && !it.equals(cleanTitle, ignoreCase = true) }
-        if (bilingualParts.size == 2) {
-            for (part in bilingualParts) {
-                searchCatalog(client, bearer, "$primaryArtist $part", part, cleanArtist, album)?.let { return it }
+        val cacheKey = "full|$storefront|${cleanTitle.lowercase(Locale.ROOT)}|${cleanArtist.lowercase(Locale.ROOT)}|${album.orEmpty().trim().lowercase(Locale.ROOT)}"
+        val now = nowMs()
+        synchronized(searchResultCache) {
+            searchResultCache[cacheKey]?.takeIf { now - it.storedAtMs < SEARCH_CACHE_TTL_MS }?.let {
+                return it.artwork
             }
         }
 
-        // Pass 2: If original title had extra context, try raw title
-        if (!cleanTitle.equals(title.trim(), ignoreCase = true)) {
-            searchCatalog(client, bearer, "$primaryArtist $title", cleanTitle, cleanArtist, album)?.let { return it }
+        val bearer = token(client) ?: return null
+        val budget = AtomicInteger(MAX_CATALOG_REQUESTS_PER_SEARCH)
+
+        val primaryArtist = splitArtists(cleanArtist).firstOrNull().orEmpty().ifBlank { cleanArtist }
+
+        // Pass 1: Clean artist + clean title (allows at most one fallback storefront)
+        val result: CanvasArtwork? = run {
+            searchCatalog(
+                client = client,
+                bearer = bearer,
+                term = "$primaryArtist $cleanTitle",
+                title = cleanTitle,
+                artist = cleanArtist,
+                album = album,
+                allowFallbackStores = true,
+                budget = budget,
+            )?.let { return@run it }
+
+            if (budget.get() <= 0) return@run null
+
+            // Pass 1b: If bilingual "Native - Romanized" title (e.g. "うっせぇわ - Usseewa"), try primary storefront only
+            val bilingualParts = title.split(Regex("""\s+[-–—/]\s+"""))
+                .map { it.cleanCanvasTitle() }
+                .filter { it.isNotBlank() && !it.equals(cleanTitle, ignoreCase = true) }
+            if (bilingualParts.size == 2) {
+                for (part in bilingualParts) {
+                    if (budget.get() <= 0) return@run null
+                    searchCatalog(
+                        client = client,
+                        bearer = bearer,
+                        term = "$primaryArtist $part",
+                        title = part,
+                        artist = cleanArtist,
+                        album = album,
+                        allowFallbackStores = false,
+                        budget = budget,
+                    )?.let { return@run it }
+                }
+            }
+
+            if (budget.get() <= 0) return@run null
+
+            // Pass 2: If original title had extra context, try raw title on primary storefront only
+            if (!cleanTitle.equals(title.trim(), ignoreCase = true)) {
+                searchCatalog(
+                    client = client,
+                    bearer = bearer,
+                    term = "$primaryArtist $title",
+                    title = cleanTitle,
+                    artist = cleanArtist,
+                    album = album,
+                    allowFallbackStores = false,
+                    budget = budget,
+                )?.let { return@run it }
+            }
+
+            if (budget.get() <= 0) return@run null
+
+            // Pass 3: Album motion artwork fallback when album metadata is known
+            if (!album.isNullOrBlank()) {
+                searchAlbumInternal(client, album, cleanArtist, bearer, budget)?.let { return@run it }
+            }
+
+            null
         }
 
-        // Pass 3: Album motion artwork fallback when album metadata is known
-        if (!album.isNullOrBlank()) {
-            searchAlbum(client, album, cleanArtist)?.let { return it }
+        synchronized(searchResultCache) {
+            searchResultCache[cacheKey] = CachedSearchResult(artwork = result, storedAtMs = nowMs())
         }
-
-        return null
+        return result
     }
 
     private fun searchCatalog(
@@ -72,6 +171,8 @@ object AppleMusicCanvas {
         title: String,
         artist: String,
         album: String?,
+        allowFallbackStores: Boolean = true,
+        budget: AtomicInteger = AtomicInteger(MAX_CATALOG_REQUESTS_PER_SEARCH),
     ): CanvasArtwork? {
         val hasJapaneseOrCjk = "$term $title $artist".any { ch ->
             when (Character.UnicodeScript.of(ch.code)) {
@@ -83,10 +184,16 @@ object AppleMusicCanvas {
         }
         val stores = buildList {
             add(storefront)
-            if (storefront != "us") add("us")
-            if (hasJapaneseOrCjk && storefront != "jp") add("jp")
-        }
+            if (allowFallbackStores) {
+                if (hasJapaneseOrCjk) {
+                    if (storefront != "jp") add("jp")
+                } else if (storefront != "us") {
+                    add("us")
+                }
+            }
+        }.distinct().take(2)
         for (store in stores) {
+            if (budget.get() <= 0) break
             val url = "$AMP/$store/search".toHttpUrl().newBuilder()
                 .addQueryParameter("term", term)
                 .addQueryParameter("types", "songs")
@@ -95,7 +202,7 @@ object AppleMusicCanvas {
                 .build()
                 .toString()
 
-            val body = get(client, url, bearer) ?: continue
+            val body = cachedGet(client, url, bearer, budget) ?: continue
             val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: continue
             val hits = root["results"]?.jsonObject
                 ?.get("songs")?.jsonObject
@@ -145,8 +252,8 @@ object AppleMusicCanvas {
                 )
             }.distinctBy { it.first }.take(8)
 
-            if (candidateAlbums.isNotEmpty()) {
-                fetchAlbumsBatch(client, store, candidateAlbums, bearer)?.let { return it }
+            if (candidateAlbums.isNotEmpty() && budget.get() > 0) {
+                fetchAlbumsBatch(client, store, candidateAlbums, bearer, budget)?.let { return it }
             }
         }
         return null
@@ -171,7 +278,7 @@ object AppleMusicCanvas {
             .build()
             .toString()
 
-        val body = get(client, url, bearer) ?: return null
+        val body = cachedGet(client, url, bearer, budget = null) ?: return null
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val hits = root["results"]?.jsonObject
             ?.get("songs")?.jsonObject
@@ -194,6 +301,17 @@ object AppleMusicCanvas {
 
     fun searchAlbum(client: OkHttpClient, album: String, artist: String): CanvasArtwork? {
         val bearer = token(client) ?: return null
+        return searchAlbumInternal(client, album, artist, bearer, AtomicInteger(MAX_CATALOG_REQUESTS_PER_SEARCH))
+    }
+
+    private fun searchAlbumInternal(
+        client: OkHttpClient,
+        album: String,
+        artist: String,
+        bearer: String,
+        budget: AtomicInteger,
+    ): CanvasArtwork? {
+        if (budget.get() <= 0) return null
         val cleanAlbum = album.cleanCanvasTitle()
         val cleanArtist = artist.cleanCanvasArtist()
         val term = if (cleanAlbum.contains(cleanArtist, ignoreCase = true)) cleanAlbum else "$cleanArtist $cleanAlbum"
@@ -206,7 +324,7 @@ object AppleMusicCanvas {
             .build()
             .toString()
 
-        val body = get(client, url, bearer) ?: return null
+        val body = cachedGet(client, url, bearer, budget) ?: return null
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val hits = root["results"]?.jsonObject
             ?.get("albums")?.jsonObject
@@ -332,7 +450,9 @@ object AppleMusicCanvas {
         store: String,
         candidates: List<Triple<String, String?, String?>>,
         bearer: String,
+        budget: AtomicInteger,
     ): CanvasArtwork? {
+        if (budget.get() <= 0) return null
         val idsParam = candidates.joinToString(",") { it.first }
         val url = "$AMP/$store/albums".toHttpUrl().newBuilder()
             .addQueryParameter("ids", idsParam)
@@ -340,7 +460,7 @@ object AppleMusicCanvas {
             .build()
             .toString()
 
-        val body = get(client, url, bearer) ?: return null
+        val body = cachedGet(client, url, bearer, budget) ?: return null
         val albums = runCatching {
             json.parseToJsonElement(body).jsonObject["data"]?.jsonArray
         }.getOrNull() ?: return null
@@ -406,7 +526,7 @@ object AppleMusicCanvas {
 
     @Synchronized
     private fun token(client: OkHttpClient): String? {
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         cachedToken?.let { if (now < tokenExpiresAtMs - 60_000) return it }
         if (now < retryTokenAfterMs) return null
 
@@ -416,8 +536,7 @@ object AppleMusicCanvas {
             // 1. Check if JWT is embedded directly in HTML / meta environment config
             val decodedHtml = runCatching { URLDecoder.decode(html, "UTF-8") }.getOrDefault(html)
             findValidJwt(decodedHtml, now)?.let { (jwt, exp) ->
-                cachedToken = jwt
-                tokenExpiresAtMs = exp
+                storeToken(jwt, exp)
                 return jwt
             }
 
@@ -433,8 +552,7 @@ object AppleMusicCanvas {
                 val script = canvasGet(client, "https://music.apple.com$path", mapOf("User-Agent" to CANVAS_UA))
                     ?: continue
                 findValidJwt(script, now)?.let { (jwt, expiresAt) ->
-                    cachedToken = jwt
-                    tokenExpiresAtMs = expiresAt
+                    storeToken(jwt, expiresAt)
                     Log.d(TAG, "Apple Music web player token good until ${java.util.Date(expiresAt)}")
                     return jwt
                 }
@@ -444,6 +562,34 @@ object AppleMusicCanvas {
         Log.w(TAG, "No usable Apple Music web player token found; backing off for 20s")
         retryTokenAfterMs = now + TOKEN_RETRY_MS
         return null
+    }
+
+    private fun storeToken(jwt: String, expiresAtMs: Long) {
+        cachedToken = jwt
+        tokenExpiresAtMs = expiresAtMs
+    }
+
+    private fun cachedGet(
+        client: OkHttpClient,
+        url: String,
+        bearer: String,
+        budget: AtomicInteger?,
+    ): String? {
+        val now = nowMs()
+        synchronized(responseCache) {
+            val entry = responseCache[url]
+            if (entry != null && now - entry.storedAtMs < SEARCH_CACHE_TTL_MS) {
+                return entry.body
+            }
+        }
+        if (budget != null && budget.getAndDecrement() <= 0) {
+            return null
+        }
+        val result = get(client, url, bearer)
+        synchronized(responseCache) {
+            responseCache[url] = CachedHttpEntry(body = result, storedAtMs = nowMs())
+        }
+        return result
     }
 
     private fun findValidJwt(source: String, now: Long): Pair<String, Long>? {

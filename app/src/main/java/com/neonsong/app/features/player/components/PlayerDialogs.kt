@@ -125,6 +125,7 @@ fun AddToPlaylistDialog(
     var knownDuplicatePlaylistIds by remember(track) { mutableStateOf(emptySet<Long>()) }
     var isCheckingDuplicates by remember(track) { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    com.neonsong.app.ui.common.BindSmoothModalBottomSheet(sheetState)
     val scope = rememberCoroutineScope()
     val trackKey = remember(track.title, track.artist) { track.toGeneratedTrack().key }
     val selectedPlaylists = sanitizedPlaylists.filter { it.id in selectedPlaylistIds }

@@ -16,7 +16,8 @@ enum class AutoMixState(val nativeValue: Int) {
     MONITORING_OUTRO(3),
     FADING_AUTO(4),
     FADING_FAST(5),
-    POST_RESTORE(6);
+    POST_RESTORE(6),
+    SOURCE_STARVED(7);
 
     companion object {
         fun fromNative(value: Int): AutoMixState =
@@ -66,6 +67,18 @@ class NativeAutoMixEngine @Inject constructor() : Closeable {
     /** 0 equal-power, 1 smooth S, 2 club bass swap, 3 fast drop. */
     fun setCurveType(curveType: Int) {
         withHandle(Unit) { nativeSetCurveType(it, curveType.coerceIn(0, 3)) }
+    }
+
+    fun setEchoEnabled(enabled: Boolean) {
+        withHandle(Unit) { nativeSetEchoEnabled(it, enabled) }
+    }
+
+    fun setAnalyzedBpms(deckABpm: Float, deckBBpm: Float) {
+        withHandle(Unit) { nativeSetAnalyzedBpms(it, deckABpm, deckBBpm) }
+    }
+
+    fun setSkipLeadingSilenceTrim(skip: Boolean) {
+        withHandle(Unit) { nativeSetSkipLeadingSilenceTrim(it, skip) }
     }
 
     fun triggerFadeNow() {
@@ -163,6 +176,9 @@ class NativeAutoMixEngine @Inject constructor() : Closeable {
         @JvmStatic private external fun nativeSetEnabled(handle: Long, enabled: Boolean)
         @JvmStatic private external fun nativeSetBarMode(handle: Long, bars: Int)
         @JvmStatic private external fun nativeSetCurveType(handle: Long, curveType: Int)
+        @JvmStatic private external fun nativeSetEchoEnabled(handle: Long, enabled: Boolean)
+        @JvmStatic private external fun nativeSetAnalyzedBpms(handle: Long, deckABpm: Float, deckBBpm: Float)
+        @JvmStatic private external fun nativeSetSkipLeadingSilenceTrim(handle: Long, skip: Boolean)
         @JvmStatic private external fun nativeTriggerFadeNow(handle: Long)
         @JvmStatic private external fun nativeTriggerFadeBars(handle: Long, bars: Int)
         @JvmStatic private external fun nativeTriggerFadeDurationMs(handle: Long, durationMs: Long)

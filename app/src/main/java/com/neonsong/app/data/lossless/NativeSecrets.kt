@@ -25,13 +25,11 @@ class NativeSecrets @Inject constructor(
     fun signAddonRequest(url: String, method: String): Pair<String, String>? {
         return try {
             val res = nativeSignAddonRequest(context, url, method)
-            android.util.Log.i("NativeSecrets", "nativeSignAddonRequest url='$url' -> res='$res'")
             if (res.isNullOrBlank() || !res.contains("|")) return null
             val parts = res.split("|", limit = 2)
             if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return null
             Pair(parts[0], parts[1])
         } catch (t: Throwable) {
-            android.util.Log.w("NativeSecrets", "nativeSignAddonRequest failed for url='$url'", t)
             null
         }
     }

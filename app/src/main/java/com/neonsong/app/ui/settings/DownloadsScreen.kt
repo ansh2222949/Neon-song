@@ -2,12 +2,18 @@
 
 package com.neonsong.app.ui.settings
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import com.neonsong.app.ui.common.isSmallMobileScreen
+import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.common.PredictiveBackScreen
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
@@ -224,6 +230,16 @@ fun DownloadsScreen(
     var selectedTab by remember { mutableStateOf(DownloadTab.SONGS) }
     var subViewStack by remember { mutableStateOf(listOf<DownloadSubView>(DownloadSubView.Root)) }
     val currentSubView = subViewStack.last()
+    val selectedArtist = (currentSubView as? DownloadSubView.ArtistDetail)?.let { detail ->
+        artists.firstOrNull { it.name == viewModel.displayArtist(detail.artistName) }
+    }
+    val selectedAlbum = (currentSubView as? DownloadSubView.AlbumDetail)?.let { detail ->
+        val artistName = viewModel.displayArtist(detail.artistName)
+        albums.firstOrNull { album ->
+            album.title.equals(detail.albumTitle.trim(), ignoreCase = true) &&
+                (album.artist == artistName || album.tracks.any { viewModel.displayArtist(it.artist) == artistName })
+        }
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var songSort by remember { mutableStateOf(SongSortOption.RECENT) }
@@ -260,7 +276,9 @@ fun DownloadsScreen(
         }
 
     fun navigateTo(subView: DownloadSubView) {
-        subViewStack = subViewStack + subView
+        if (subViewStack.lastOrNull() != subView) {
+            subViewStack = subViewStack + subView
+        }
     }
 
     fun popSubView(): Boolean {
@@ -284,8 +302,8 @@ fun DownloadsScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
                     .adaptiveContentWidth(maxWidth = 860.dp)
+                    .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             ) {
             // Header configuration depending on current view depth
@@ -302,24 +320,15 @@ fun DownloadsScreen(
             }
 
             val headerSubtitle = when (currentSubView) {
-                is DownloadSubView.Root -> "${tracks.size} songs \u2022 ${artists.size} artists \u2022 $totalSizeText"
+                is DownloadSubView.Root -> if (isSmallMobileScreen()) {
+                    androidx.compose.ui.res.pluralStringResource(com.neonsong.app.R.plurals.download_song_count, tracks.size, tracks.size)
+                } else "${tracks.size} songs \u2022 ${artists.size} artists \u2022 $totalSizeText"
                 is DownloadSubView.ArtistDetail -> {
-                    val aTracks = tracks.filter {
-                        it.artist.equals(currentSubView.artistName, ignoreCase = true) ||
-                            it.artist.contains(currentSubView.artistName, ignoreCase = true)
-                    }
-                    val aAlbums = aTracks.map { it.album.trim() }.filter { it.isNotBlank() && !it.equals("Singles", ignoreCase = true) }.distinct()
-                    "${aTracks.size} songs \u2022 ${aAlbums.size} albums \u2022 ${formatBytes(aTracks.sumOf { it.fileSizeBytes })}"
+                    val artist = selectedArtist
+                    "${artist?.tracks?.size ?: 0} songs \u2022 ${artist?.albumCount ?: 0} albums \u2022 ${formatBytes(artist?.totalSizeBytes ?: 0L)}"
                 }
                 is DownloadSubView.AlbumDetail -> {
-                    val alTracks = tracks.filter {
-                        it.album.trim().equals(currentSubView.albumTitle.trim(), ignoreCase = true) &&
-                            (currentSubView.artistName.isBlank() ||
-                                it.artist.equals(currentSubView.artistName, ignoreCase = true) ||
-                                it.artist.contains(currentSubView.artistName, ignoreCase = true) ||
-                                currentSubView.artistName.contains(it.artist, ignoreCase = true))
-                    }
-                    "${currentSubView.artistName} \u2022 ${alTracks.size} tracks \u2022 ${formatBytes(alTracks.sumOf { it.fileSizeBytes })}"
+                    "${selectedAlbum?.artist ?: currentSubView.artistName} \u2022 ${selectedAlbum?.tracks?.size ?: 0} tracks \u2022 ${formatBytes(selectedAlbum?.totalSizeBytes ?: 0L)}"
                 }
             }
 
@@ -522,7 +531,7 @@ fun DownloadsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Offline Mode \u2022 Playing downloaded local tracks",
+                            text = "Offline mode",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -531,197 +540,203 @@ fun DownloadsScreen(
                 }
             }
 
-            // Route content depending on subViewStack depth
-            when (currentSubView) {
-                is DownloadSubView.Root -> {
-                    if (tracks.isEmpty() && activeDownloads.isEmpty()) {
-                        EmptyDownloadsState()
+            // Route content depending on subViewStack depth with smooth transitions
+            AnimatedContent(
+                targetState = currentSubView,
+                transitionSpec = {
+                    val isForward = targetState !is DownloadSubView.Root && initialState is DownloadSubView.Root ||
+                        (targetState is DownloadSubView.AlbumDetail && initialState is DownloadSubView.ArtistDetail)
+                    if (isForward) {
+                        ExpressiveMotion.forwardEnter() togetherWith ExpressiveMotion.forwardExit()
                     } else {
-                        // Segmented tabs: Songs | Artists | Albums
-                        DownloadTabBar(
-                            selectedTab = selectedTab,
-                            onTabSelected = { selectedTab = it },
-                            songCount = tracks.size,
-                            artistCount = artists.size,
-                            albumCount = albums.size,
+                        ExpressiveMotion.backEnter() togetherWith ExpressiveMotion.backExit()
+                    }
+                },
+                label = "DownloadsSubViewTransition",
+                modifier = Modifier.fillMaxSize(),
+            ) { subView ->
+                when (subView) {
+                    is DownloadSubView.Root -> {
+                        if (tracks.isEmpty() && activeDownloads.isEmpty()) {
+                            EmptyDownloadsState()
+                        } else {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                DownloadTabBar(
+                                    selectedTab = selectedTab,
+                                    onTabSelected = { selectedTab = it },
+                                    songCount = tracks.size,
+                                    artistCount = artists.size,
+                                    albumCount = albums.size,
+                                )
+
+                                DownloadFilterControls(
+                                    searchQuery = searchQuery,
+                                    onSearchQueryChange = { searchQuery = it },
+                                    selectedTab = selectedTab,
+                                    songSort = songSort,
+                                    onSongSortChange = { songSort = it },
+                                    artistSort = artistSort,
+                                    onArtistSortChange = { artistSort = it },
+                                    albumSort = albumSort,
+                                    onAlbumSortChange = { albumSort = it },
+                                    filterLossless = filterLosslessOnly,
+                                    onToggleLossless = { filterLosslessOnly = !filterLosslessOnly },
+                                    filterLyrics = filterLyricsOnly,
+                                    onToggleLyrics = { filterLyricsOnly = !filterLyricsOnly },
+                                )
+
+                                AnimatedContent(
+                                    targetState = selectedTab,
+                                    transitionSpec = {
+                                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                    },
+                                    label = "DownloadsTabTransition",
+                                    modifier = Modifier.weight(1f),
+                                ) { activeTab ->
+                                    when (activeTab) {
+                                        DownloadTab.SONGS -> {
+                                            val filteredTracks = remember(tracks, searchQuery, songSort, filterLosslessOnly, filterLyricsOnly) {
+                                                tracks
+                                                    .filter {
+                                                        if (searchQuery.isBlank()) true
+                                                        else it.title.contains(searchQuery, ignoreCase = true) ||
+                                                            it.artist.contains(searchQuery, ignoreCase = true) ||
+                                                            it.album.contains(searchQuery, ignoreCase = true)
+                                                    }
+                                                    .filter { if (filterLosslessOnly) it.isLossless else true }
+                                                    .filter { if (filterLyricsOnly) it.hasLyrics else true }
+                                                    .let { list ->
+                                                        when (songSort) {
+                                                            SongSortOption.RECENT -> list.sortedByDescending { it.downloadedAtMillis }
+                                                            SongSortOption.OLDEST -> list.sortedBy { it.downloadedAtMillis }
+                                                            SongSortOption.TITLE_AZ -> list.sortedBy { it.title.lowercase() }
+                                                            SongSortOption.ARTIST_AZ -> list.sortedBy { it.artist.lowercase() }
+                                                            SongSortOption.SIZE_DESC -> list.sortedByDescending { it.fileSizeBytes }
+                                                        }
+                                                    }
+                                            }
+
+                                            DownloadedSongsList(
+                                                tracks = filteredTracks,
+                                                activeDownloads = activeDownloads,
+                                                playbackState = playbackState,
+                                                totalSizeText = totalSizeText,
+                                                downloadFolder = downloadFolder,
+                                                downloadLocationLabel = customLocationLabel,
+                                                downloadStructure = downloadStructure,
+                                                onPlayTrack = { track -> viewModel.playTrack(track, filteredTracks) },
+                                                onPlayNext = { viewModel.playNext(it) },
+                                                onAddToQueue = { viewModel.addToQueue(it) },
+                                                onPlayAll = { shuffled -> viewModel.playTracks(filteredTracks, startShuffled = shuffled) },
+                                                onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it)) },
+                                                onSelectAlbum = { alb, art -> navigateTo(DownloadSubView.AlbumDetail(alb, art)) },
+                                                onDeleteTrack = { trackToDelete = it },
+                                                onCancelDownload = { viewModel.cancelDownload(it) },
+                                                onOpenFileManager = { viewModel.openInFileManager() },
+                                                onChangeFolder = { showFolderDialog = true },
+                                            )
+                                        }
+                                        DownloadTab.ARTISTS -> {
+                                            val filteredArtists = remember(artists, searchQuery, artistSort) {
+                                                artists
+                                                    .filter {
+                                                        if (searchQuery.isBlank()) true
+                                                        else it.name.contains(searchQuery, ignoreCase = true)
+                                                    }
+                                                    .let { list ->
+                                                        when (artistSort) {
+                                                            ArtistSortOption.NAME_AZ -> list.sortedBy { it.name.lowercase() }
+                                                            ArtistSortOption.MOST_SONGS -> list.sortedByDescending { it.tracks.size }
+                                                            ArtistSortOption.STORAGE_SIZE -> list.sortedByDescending { it.totalSizeBytes }
+                                                        }
+                                                    }
+                                            }
+
+                                            DownloadedArtistsList(
+                                                artists = filteredArtists,
+                                                onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it.name)) },
+                                                onPlayArtist = { artist -> viewModel.playTracks(artist.tracks) },
+                                                onShuffleAll = {
+                                                    viewModel.playTracks(
+                                                        filteredArtists.flatMap { it.tracks }.distinct(),
+                                                        startShuffled = true,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                        DownloadTab.ALBUMS -> {
+                                            val filteredAlbums = remember(albums, searchQuery, albumSort) {
+                                                albums
+                                                    .filter {
+                                                        if (searchQuery.isBlank()) true
+                                                        else it.title.contains(searchQuery, ignoreCase = true) ||
+                                                            it.artist.contains(searchQuery, ignoreCase = true)
+                                                    }
+                                                    .let { list ->
+                                                        when (albumSort) {
+                                                            AlbumSortOption.TITLE_AZ -> list.sortedBy { it.title.lowercase() }
+                                                            AlbumSortOption.ARTIST_AZ -> list.sortedBy { it.artist.lowercase() }
+                                                            AlbumSortOption.MOST_TRACKS -> list.sortedByDescending { it.tracks.size }
+                                                            AlbumSortOption.RECENT -> list.sortedByDescending { it.tracks.maxOfOrNull { t -> t.downloadedAtMillis } ?: 0L }
+                                                        }
+                                                    }
+                                            }
+
+                                            DownloadedAlbumsList(
+                                                albums = filteredAlbums,
+                                                onSelectAlbum = { navigateTo(DownloadSubView.AlbumDetail(it.title, it.artist)) },
+                                                onPlayAlbum = { album -> viewModel.playTracks(album.tracks) },
+                                                onShuffleAll = {
+                                                    viewModel.playTracks(
+                                                        filteredAlbums.flatMap { it.tracks }.distinct(),
+                                                        startShuffled = true,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is DownloadSubView.ArtistDetail -> {
+                        val artistTracks = selectedArtist?.tracks.orEmpty()
+                        val artistAlbums = remember(albums, selectedArtist) {
+                            val memberTracks = selectedArtist?.tracks.orEmpty().toHashSet()
+                            albums.filter { album -> album.tracks.any { it in memberTracks } }
+                        }
+
+                        ArtistDetailView(
+                            artistName = subView.artistName,
+                            tracks = artistTracks,
+                            albums = artistAlbums,
+                            playbackState = playbackState,
+                            onPlayTrack = { track -> viewModel.playTrack(track, artistTracks) },
+                            onPlayNext = { viewModel.playNext(it) },
+                            onAddToQueue = { viewModel.addToQueue(it) },
+                            onPlayAll = { shuffled -> viewModel.playTracks(artistTracks, startShuffled = shuffled) },
+                            onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it)) },
+                            onSelectAlbum = { alb -> navigateTo(DownloadSubView.AlbumDetail(alb, subView.artistName)) },
+                            onDeleteTrack = { trackToDelete = it },
                         )
+                    }
+                    is DownloadSubView.AlbumDetail -> {
+                        val albumTracks = selectedAlbum?.tracks.orEmpty()
 
-                        // Search and filter controls
-                        DownloadFilterControls(
-                            searchQuery = searchQuery,
-                            onSearchQueryChange = { searchQuery = it },
-                            selectedTab = selectedTab,
-                            songSort = songSort,
-                            onSongSortChange = { songSort = it },
-                            artistSort = artistSort,
-                            onArtistSortChange = { artistSort = it },
-                            albumSort = albumSort,
-                            onAlbumSortChange = { albumSort = it },
-                            filterLossless = filterLosslessOnly,
-                            onToggleLossless = { filterLosslessOnly = !filterLosslessOnly },
-                            filterLyrics = filterLyricsOnly,
-                            onToggleLyrics = { filterLyricsOnly = !filterLyricsOnly },
+                        AlbumDetailView(
+                            albumTitle = subView.albumTitle,
+                            artistName = subView.artistName,
+                            tracks = albumTracks,
+                            playbackState = playbackState,
+                            onPlayTrack = { track -> viewModel.playTrack(track, albumTracks) },
+                            onPlayNext = { viewModel.playNext(it) },
+                            onAddToQueue = { viewModel.addToQueue(it) },
+                            onPlayAll = { shuffled -> viewModel.playTracks(albumTracks, startShuffled = shuffled) },
+                            onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it)) },
+                            onSelectAlbum = { alb, art -> navigateTo(DownloadSubView.AlbumDetail(alb, art)) },
+                            onDeleteTrack = { trackToDelete = it },
                         )
-
-                        when (selectedTab) {
-                            DownloadTab.SONGS -> {
-                                val filteredTracks = remember(tracks, searchQuery, songSort, filterLosslessOnly, filterLyricsOnly) {
-                                    tracks
-                                        .filter {
-                                            if (searchQuery.isBlank()) true
-                                            else it.title.contains(searchQuery, ignoreCase = true) ||
-                                                it.artist.contains(searchQuery, ignoreCase = true) ||
-                                                it.album.contains(searchQuery, ignoreCase = true)
-                                        }
-                                        .filter { if (filterLosslessOnly) it.isLossless else true }
-                                        .filter { if (filterLyricsOnly) it.hasLyrics else true }
-                                        .let { list ->
-                                            when (songSort) {
-                                                SongSortOption.RECENT -> list.sortedByDescending { it.downloadedAtMillis }
-                                                SongSortOption.OLDEST -> list.sortedBy { it.downloadedAtMillis }
-                                                SongSortOption.TITLE_AZ -> list.sortedBy { it.title.lowercase() }
-                                                SongSortOption.ARTIST_AZ -> list.sortedBy { it.artist.lowercase() }
-                                                SongSortOption.SIZE_DESC -> list.sortedByDescending { it.fileSizeBytes }
-                                            }
-                                        }
-                                }
-
-                                DownloadedSongsList(
-                                    tracks = filteredTracks,
-                                    activeDownloads = activeDownloads,
-                                    playbackState = playbackState,
-                                    totalSizeText = totalSizeText,
-                                    downloadFolder = downloadFolder,
-                                    downloadLocationLabel = customLocationLabel,
-                                    downloadStructure = downloadStructure,
-                                    onPlayTrack = { track -> viewModel.playTrack(track, filteredTracks) },
-                                    onPlayNext = { viewModel.playNext(it) },
-                                    onAddToQueue = { viewModel.addToQueue(it) },
-                                    onPlayAll = { shuffled -> viewModel.playTracks(filteredTracks, startShuffled = shuffled) },
-                                    onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it)) },
-                                    onSelectAlbum = { alb, art -> navigateTo(DownloadSubView.AlbumDetail(alb, art)) },
-                                    onDeleteTrack = { trackToDelete = it },
-                                    onCancelDownload = { viewModel.cancelDownload(it) },
-                                    onOpenFileManager = { viewModel.openInFileManager() },
-                                    onChangeFolder = { showFolderDialog = true },
-                                )
-                            }
-                            DownloadTab.ARTISTS -> {
-                                val filteredArtists = remember(artists, searchQuery, artistSort) {
-                                    artists
-                                        .filter {
-                                            if (searchQuery.isBlank()) true
-                                            else it.name.contains(searchQuery, ignoreCase = true)
-                                        }
-                                        .let { list ->
-                                            when (artistSort) {
-                                                ArtistSortOption.NAME_AZ -> list.sortedBy { it.name.lowercase() }
-                                                ArtistSortOption.MOST_SONGS -> list.sortedByDescending { it.tracks.size }
-                                                ArtistSortOption.STORAGE_SIZE -> list.sortedByDescending { it.totalSizeBytes }
-                                            }
-                                        }
-                                }
-
-                                DownloadedArtistsList(
-                                    artists = filteredArtists,
-                                    onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it.name)) },
-                                    onPlayArtist = { artist -> viewModel.playTracks(artist.tracks) },
-                                    onShuffleAll = { viewModel.playAll(startShuffled = true) },
-                                )
-                            }
-                            DownloadTab.ALBUMS -> {
-                                val filteredAlbums = remember(albums, searchQuery, albumSort) {
-                                    albums
-                                        .filter {
-                                            if (searchQuery.isBlank()) true
-                                            else it.title.contains(searchQuery, ignoreCase = true) ||
-                                                it.artist.contains(searchQuery, ignoreCase = true)
-                                        }
-                                        .let { list ->
-                                            when (albumSort) {
-                                                AlbumSortOption.TITLE_AZ -> list.sortedBy { it.title.lowercase() }
-                                                AlbumSortOption.ARTIST_AZ -> list.sortedBy { it.artist.lowercase() }
-                                                AlbumSortOption.MOST_TRACKS -> list.sortedByDescending { it.tracks.size }
-                                                AlbumSortOption.RECENT -> list.sortedByDescending { it.tracks.maxOfOrNull { t -> t.downloadedAtMillis } ?: 0L }
-                                            }
-                                        }
-                                }
-
-                                DownloadedAlbumsList(
-                                    albums = filteredAlbums,
-                                    onSelectAlbum = { navigateTo(DownloadSubView.AlbumDetail(it.title, it.artist)) },
-                                    onPlayAlbum = { album -> viewModel.playTracks(album.tracks) },
-                                    onShuffleAll = { viewModel.playAll(startShuffled = true) },
-                                )
-                            }
-                        }
                     }
-                }
-                is DownloadSubView.ArtistDetail -> {
-                    val artistTracks = remember(tracks, currentSubView.artistName) {
-                        tracks.filter {
-                            it.artist.equals(currentSubView.artistName, ignoreCase = true) ||
-                                it.artist.contains(currentSubView.artistName, ignoreCase = true)
-                        }.sortedByDescending { it.downloadedAtMillis }
-                    }
-                    val artistAlbums = remember(albums, currentSubView.artistName) {
-                        albums.filter {
-                            it.artist.equals(currentSubView.artistName, ignoreCase = true) ||
-                                it.artist.contains(currentSubView.artistName, ignoreCase = true) ||
-                                currentSubView.artistName.contains(it.artist, ignoreCase = true)
-                        }
-                    }
-
-                    if (artistTracks.isEmpty() && tracks.isNotEmpty()) {
-                        LaunchedEffect(Unit) {
-                            popSubView()
-                        }
-                    }
-
-                    ArtistDetailView(
-                        artistName = currentSubView.artistName,
-                        tracks = artistTracks,
-                        albums = artistAlbums,
-                        playbackState = playbackState,
-                        onPlayTrack = { track -> viewModel.playTrack(track, artistTracks) },
-                        onPlayNext = { viewModel.playNext(it) },
-                        onAddToQueue = { viewModel.addToQueue(it) },
-                        onPlayAll = { shuffled -> viewModel.playTracks(artistTracks, startShuffled = shuffled) },
-                        onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it)) },
-                        onSelectAlbum = { alb -> navigateTo(DownloadSubView.AlbumDetail(alb, currentSubView.artistName)) },
-                        onDeleteTrack = { trackToDelete = it },
-                    )
-                }
-                is DownloadSubView.AlbumDetail -> {
-                    val albumTracks = remember(tracks, currentSubView.albumTitle, currentSubView.artistName) {
-                        tracks.filter {
-                            it.album.trim().equals(currentSubView.albumTitle.trim(), ignoreCase = true) &&
-                                (currentSubView.artistName.isBlank() ||
-                                    it.artist.equals(currentSubView.artistName, ignoreCase = true) ||
-                                    it.artist.contains(currentSubView.artistName, ignoreCase = true) ||
-                                    currentSubView.artistName.contains(it.artist, ignoreCase = true))
-                        }
-                    }
-
-                    if (albumTracks.isEmpty() && tracks.isNotEmpty()) {
-                        LaunchedEffect(Unit) {
-                            popSubView()
-                        }
-                    }
-
-                    AlbumDetailView(
-                        albumTitle = currentSubView.albumTitle,
-                        artistName = currentSubView.artistName,
-                        tracks = albumTracks,
-                        playbackState = playbackState,
-                        onPlayTrack = { track -> viewModel.playTrack(track, albumTracks) },
-                        onPlayNext = { viewModel.playNext(it) },
-                        onAddToQueue = { viewModel.addToQueue(it) },
-                        onPlayAll = { shuffled -> viewModel.playTracks(albumTracks, startShuffled = shuffled) },
-                        onSelectArtist = { navigateTo(DownloadSubView.ArtistDetail(it)) },
-                        onSelectAlbum = { alb, art -> navigateTo(DownloadSubView.AlbumDetail(alb, art)) },
-                        onDeleteTrack = { trackToDelete = it },
-                    )
                 }
             }
         }
@@ -1337,7 +1352,7 @@ private fun DownloadedSongsList(
         modifier = Modifier.fillMaxSize(),
     ) {
         // Storage summary card
-        item {
+        item(key = "downloads_storage_summary", contentType = "storage_summary") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1408,7 +1423,7 @@ private fun DownloadedSongsList(
 
         // Active ongoing downloads
         if (activeDownloads.isNotEmpty()) {
-            item {
+            item(key = "downloads_active_header", contentType = "section_header") {
                 Text(
                     "Downloading Now (${activeDownloads.size})",
                     style = MaterialTheme.typography.titleSmall,
@@ -1418,7 +1433,11 @@ private fun DownloadedSongsList(
                 )
             }
 
-            items(activeDownloads, key = { it.key }) { download ->
+            items(
+                activeDownloads,
+                key = { it.key },
+                contentType = { "active_download" },
+            ) { download ->
                 ActiveDownloadCard(
                     download = download,
                     onCancel = { onCancelDownload(download.key) },
@@ -1428,7 +1447,7 @@ private fun DownloadedSongsList(
 
         // Action header (Play All / Shuffle)
         if (tracks.isNotEmpty()) {
-            item {
+            item(key = "downloads_songs_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1479,6 +1498,7 @@ private fun DownloadedSongsList(
             itemsIndexed(
                 items = tracks,
                 key = { _, item -> item.id },
+                contentType = { _, _ -> "downloaded_track" },
             ) { index, track ->
                 val isPlayingThis = playbackState.isPlaying &&
                     playbackState.current?.title.equals(track.title, ignoreCase = true) &&
@@ -1507,7 +1527,7 @@ private fun DownloadedSongsList(
         }
 
         if (tracks.isEmpty()) {
-            item {
+            item(key = "downloads_songs_empty", contentType = "empty_state") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1558,7 +1578,7 @@ private fun DownloadedArtistsList(
         modifier = Modifier.fillMaxSize(),
     ) {
         if (artists.isNotEmpty()) {
-            item {
+            item(key = "downloads_artists_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1591,6 +1611,7 @@ private fun DownloadedArtistsList(
             itemsIndexed(
                 items = artists,
                 key = { _, item -> item.name },
+                contentType = { _, _ -> "downloaded_artist" },
             ) { index, artist ->
                 val shape = groupShape(groupPositionFor(index, artists.size))
                 Box(
@@ -1667,7 +1688,7 @@ private fun DownloadedArtistsList(
         }
 
         if (artists.isEmpty()) {
-            item {
+            item(key = "downloads_artists_empty", contentType = "empty_state") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1718,7 +1739,7 @@ private fun DownloadedAlbumsList(
         modifier = Modifier.fillMaxSize(),
     ) {
         if (albums.isNotEmpty()) {
-            item {
+            item(key = "downloads_albums_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1751,6 +1772,7 @@ private fun DownloadedAlbumsList(
             itemsIndexed(
                 items = albums,
                 key = { _, item -> "${item.title}_${item.artist}" },
+                contentType = { _, _ -> "downloaded_album" },
             ) { index, album ->
                 val shape = groupShape(groupPositionFor(index, albums.size))
                 Box(
@@ -1828,7 +1850,7 @@ private fun DownloadedAlbumsList(
         }
 
         if (albums.isEmpty()) {
-            item {
+            item(key = "downloads_albums_empty", contentType = "empty_state") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1969,7 +1991,7 @@ private fun ArtistDetailView(
 
         // Albums by this artist
         if (albums.isNotEmpty()) {
-            item {
+            item(key = "downloads_albums_header", contentType = "section_header") {
                 Text(
                     text = "Albums (${albums.size})",
                     style = MaterialTheme.typography.titleSmall,
@@ -1985,7 +2007,11 @@ private fun ArtistDetailView(
                     contentPadding = PaddingValues(horizontal = 2.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    items(albums, key = { it.title }) { album ->
+                    items(
+                        albums,
+                        key = { it.title },
+                        contentType = { "download_album" },
+                    ) { album ->
                         Box(
                             modifier = Modifier
                                 .width(130.dp)
@@ -2557,27 +2583,30 @@ private fun DownloadedTrackCard(
 
 @Composable
 private fun EmptyDownloadsState() {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(bottom = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding()),
         contentAlignment = Alignment.Center,
     ) {
+        val compact = maxHeight < 300.dp
         Column(
+            modifier = Modifier.verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = if (compact) 8.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp),
         ) {
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(88.dp),
+                modifier = Modifier.size(if (compact) 48.dp else 88.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Filled.Download,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(if (compact) 26.dp else 44.dp),
                     )
                 }
             }

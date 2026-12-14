@@ -5,7 +5,8 @@ import android.net.Uri
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import com.neonsong.app.ui.theme.GlassTextActionButton as TextButton
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.neonsong.app.ui.theme.LiquidGlassPreset
@@ -810,15 +811,14 @@ fun TrackDetailsSheet(
                 )
             }
 
-            // 4. Track Information Card (Genre, Release, Label, etc.)
-            if (currentSpecs.isMetadataLoaded && listOfNotNull(
-                    currentSpecs.genre,
-                    currentSpecs.releaseDate,
-                    currentSpecs.label,
-                    currentSpecs.contentRating,
-                    currentSpecs.trackNumber?.toString(),
-                ).isNotEmpty()
-            ) {
+            // Keep the story and release credits together, even when only one provider responded.
+            val story = currentSpecs.wikiSummary?.takeIf { it.isNotBlank() }
+            val hasCredits = currentSpecs.isMetadataLoaded && listOfNotNull(
+                currentSpecs.genre, currentSpecs.composer, currentSpecs.releaseDate,
+                currentSpecs.label, currentSpecs.contentRating, currentSpecs.trackNumber?.toString(),
+                currentSpecs.discNumber?.takeIf { (currentSpecs.discCount ?: 1) > 1 }?.toString(),
+            ).isNotEmpty()
+            if (story != null || hasCredits) {
                 val sectionCardShape = remember { SquircleShape(20.dp) }
                 Box(
                     modifier = Modifier
@@ -831,11 +831,17 @@ fun TrackDetailsSheet(
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Track Information", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Album, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("About this song", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
 
+                        if (story != null) {
+                            TrackStory(story)
+                            if (hasCredits) {
+                                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
                         currentSpecs.genre?.let { DetailRow(label = "Genre", value = it) }
                         currentSpecs.composer?.let { DetailRow(label = "Composer", value = it) }
                         currentSpecs.releaseDate?.let { DetailRow(label = "Released", value = it) }
@@ -882,50 +888,6 @@ fun TrackDetailsSheet(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            // 5. About / Wiki Summary
-            if (!currentSpecs.wikiSummary.isNullOrBlank()) {
-                val sectionCardShape = remember { SquircleShape(20.dp) }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassSurface(
-                            shape = sectionCardShape,
-                            borderWidth = 0.8.dp,
-                            alphaScale = 1.02f,
-                        ),
-                ) {
-                    var expanded by remember { mutableStateOf(false) }
-                    Column(
-                        modifier = Modifier
-                            .padding(16.dp)
-                            .animateContentSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Album, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("About", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        Text(
-                            text = currentSpecs.wikiSummary,
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (expanded) Int.MAX_VALUE else 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (currentSpecs.wikiSummary.length > 200) {
-                            Text(
-                                text = if (expanded) "Show less" else "Read more",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable { expanded = !expanded },
-                            )
                         }
                     }
                 }
@@ -997,6 +959,34 @@ fun TrackDetailsSheet(
 }
 
 @Composable
+private fun TrackStory(story: String) {
+    var expanded by remember(story) { mutableStateOf(false) }
+    var canExpand by remember(story) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Text(
+            text = story,
+            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = if (expanded) Int.MAX_VALUE else 5,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (!expanded) canExpand = it.hasVisualOverflow },
+        )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 40.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Last.fm", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            if (canExpand || expanded) {
+                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (expanded) "Show less" else "Read more")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatCard(
     title: String,
     value: String,
@@ -1048,9 +1038,8 @@ private fun DetailRow(label: String, value: String) {
             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 12.dp),
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
         )
     }
 }

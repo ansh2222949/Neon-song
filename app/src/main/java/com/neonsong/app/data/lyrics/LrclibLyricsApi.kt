@@ -9,6 +9,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resumeWithException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,13 +56,15 @@ class LrclibLyricsApi @Inject constructor(
     ): LrclibRecord? = withContext(Dispatchers.IO) {
         if (title.isBlank() || artist.isBlank()) return@withContext null
 
-        // 1. Exact matches, strictest first so a correct album/duration still
-        // pins the right version (studio vs live/remix).
-        val exactAttempts = listOf(
-            Triple(title, artist, Pair(album, durationSeconds)),
-            Triple(title, artist, Pair(null, durationSeconds)),
-            Triple(title, artist, Pair(null, null)),
-        )
+        // 1. Strict exact /api/get first so album/duration pins the right cut.
+        val cleanedTitle = cleanTrackTitle(title)
+        val cleanedArtist = cleanArtistName(artist)
+        val exactAttempts = buildList {
+            add(Triple(title, artist, Pair(album, durationSeconds)))
+            if (cleanedTitle != title || cleanedArtist != artist) {
+                add(Triple(cleanedTitle, cleanedArtist, Pair(null, durationSeconds)))
+            }
+        }.distinct()
         for ((t, a, params) in exactAttempts) {
             val exact = getLyricsExact(t, a, params.first, params.second)
             if (exact != null && (!exact.syncedLyrics.isNullOrBlank() || !exact.plainLyrics.isNullOrBlank() || exact.instrumental == true)) {
@@ -65,26 +72,12 @@ class LrclibLyricsApi @Inject constructor(
             }
         }
 
-        // 2. Clean title (strip "(feat. ...)", "- Extended", "[Official Video]", etc.) and retry exact
-        val cleanedTitle = cleanTrackTitle(title)
-        val cleanedArtist = cleanArtistName(artist)
-        if (cleanedTitle != title || cleanedArtist != artist) {
-            for (params in listOf(Pair(album, durationSeconds), Pair(null, durationSeconds), Pair(null, null))) {
-                val cleanedExact = getLyricsExact(cleanedTitle, cleanedArtist, params.first, params.second)
-                if (cleanedExact != null && (!cleanedExact.syncedLyrics.isNullOrBlank() || !cleanedExact.plainLyrics.isNullOrBlank() || cleanedExact.instrumental == true)) {
-                    return@withContext cleanedExact
-                }
-            }
-        }
-
-        // 3. Fallback to /api/search query with tiered duration tolerance.
-        // Raw title is passed for version-tag comparison (cleaning strips
-        // "(Live)"/"(Remix)" markers that distinguish recordings).
+        // 2. Single /api/search query returns scored candidates across all album/duration variants.
         searchLyrics(cleanedTitle, cleanedArtist, durationSeconds, rawTitle = title)
-            ?: searchLyrics(title, artist, durationSeconds, rawTitle = title)
+            ?: if (cleanedTitle.isBlank() || cleanedArtist.isBlank()) searchLyrics(title, artist, durationSeconds, rawTitle = title) else null
     }
 
-    private fun getLyricsExact(
+    private suspend fun getLyricsExact(
         title: String,
         artist: String,
         album: String?,
@@ -105,20 +98,11 @@ class LrclibLyricsApi @Inject constructor(
             .header("User-Agent", "NeonSong-Android/1.0")
             .build()
 
-        return try {
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body?.string() ?: return null
-                json.decodeFromString<LrclibRecord>(body)
-            }
-        } catch (e: IOException) {
-            null
-        } catch (e: Exception) {
-            null
-        }
+        val body = okHttpClient.newCall(request).awaitCatalogueBody() ?: return null
+        return json.decodeFromString<LrclibRecord>(body)
     }
 
-    private fun searchLyrics(
+    private suspend fun searchLyrics(
         title: String,
         artist: String,
         durationSeconds: Int? = null,
@@ -132,63 +116,54 @@ class LrclibLyricsApi @Inject constructor(
             .header("User-Agent", "NeonSong-Android/1.0")
             .build()
 
-        return try {
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body?.string() ?: return null
-                val list = json.decodeFromString<List<LrclibRecord>>(body)
-                if (list.isEmpty()) return null
+        val body = okHttpClient.newCall(request).awaitCatalogueBody(exact404 = false) ?: return null
+        val list = json.decodeFromString<List<LrclibRecord>>(body)
+        if (list.isEmpty()) return null
 
-                // Score candidates on artist/title only; duration is a soft
-                // preference, not a reject gate — YouTube/music-video lengths
-                // routinely differ 10-60s from the database's audio length.
-                // Tiers: <=8s (right version) -> <=30s -> closest overall.
-                data class Scored(val record: LrclibRecord, val durationDelta: Double)
+        // Score candidates on artist/title only; duration is a soft
+        // preference, not a reject gate — YouTube/music-video lengths
+        // routinely differ 10-60s from the database's audio length.
+        // Tiers: <=8s (right version) -> <=30s -> closest overall.
+        data class Scored(val record: LrclibRecord, val durationDelta: Double)
 
-                val matched = list.mapNotNull { candidate ->
-                    val candArtist = cleanArtistName(candidate.artistName ?: "")
-                    val reqArtist = cleanArtistName(artist)
-                    if (!artistMatches(candArtist, reqArtist)) return@mapNotNull null
+        val matched = list.mapNotNull { candidate ->
+            val candArtist = cleanArtistName(candidate.artistName ?: "")
+            val reqArtist = cleanArtistName(artist)
+            if (!artistMatches(candArtist, reqArtist)) return@mapNotNull null
 
-                    val candRawTitle = candidate.trackName ?: candidate.name ?: ""
-                    // Never serve the wrong recording: a live/remix/cover tag
-                    // present on one side but not the other rejects the record
-                    // at every tier, however close the duration is.
-                    if (!sameVersion(rawTitle, candRawTitle)) return@mapNotNull null
+            val candRawTitle = candidate.trackName ?: candidate.name ?: ""
+            // Never serve the wrong recording: a live/remix/cover tag
+            // present on one side but not the other rejects the record
+            // at every tier, however close the duration is.
+            if (!sameVersion(rawTitle, candRawTitle)) return@mapNotNull null
 
-                    val candTitle = cleanTrackTitle(candRawTitle)
-                    val reqTitle = cleanTrackTitle(title)
-                    val titleMatches = titlesMatch(candTitle, reqTitle)
-                    if (!titleMatches) return@mapNotNull null
+            val candTitle = cleanTrackTitle(candRawTitle)
+            val reqTitle = cleanTrackTitle(title)
+            val titleMatches = titlesMatch(candTitle, reqTitle)
+            if (!titleMatches) return@mapNotNull null
 
-                    val delta = if (durationSeconds != null && durationSeconds > 0 && candidate.duration != null && candidate.duration > 0) {
-                        kotlin.math.abs(candidate.duration - durationSeconds)
-                    } else {
-                        0.0
-                    }
-                    Scored(candidate, delta)
-                }.sortedBy { it.durationDelta }
-
-                if (matched.isEmpty()) return null
-
-                fun pick(predicate: (LrclibRecord) -> Boolean, maxDelta: Double): LrclibRecord? =
-                    matched.firstOrNull { it.durationDelta <= maxDelta && predicate(it.record) }?.record
-
-                // Synced lyrics: strict version pin first, then relaxed.
-                pick({ !it.syncedLyrics.isNullOrBlank() }, STRICT_DURATION_DELTA)
-                    ?: pick({ !it.syncedLyrics.isNullOrBlank() }, RELAXED_DURATION_DELTA)
-                    ?: matched.firstOrNull { !it.record.syncedLyrics.isNullOrBlank() }?.record
-                    // Plain lyrics: same tiers.
-                    ?: pick({ !it.plainLyrics.isNullOrBlank() }, STRICT_DURATION_DELTA)
-                    ?: pick({ !it.plainLyrics.isNullOrBlank() }, RELAXED_DURATION_DELTA)
-                    ?: matched.firstOrNull { !it.record.plainLyrics.isNullOrBlank() }?.record
-                    ?: matched.firstOrNull { it.record.instrumental == true }?.record
+            val delta = if (durationSeconds != null && durationSeconds > 0 && candidate.duration != null && candidate.duration > 0) {
+                kotlin.math.abs(candidate.duration - durationSeconds)
+            } else {
+                0.0
             }
-        } catch (e: IOException) {
-            null
-        } catch (e: Exception) {
-            null
-        }
+            Scored(candidate, delta)
+        }.sortedBy { it.durationDelta }
+
+        if (matched.isEmpty()) return null
+
+        fun pick(predicate: (LrclibRecord) -> Boolean, maxDelta: Double): LrclibRecord? =
+            matched.firstOrNull { it.durationDelta <= maxDelta && predicate(it.record) }?.record
+
+        // Synced lyrics: strict version pin first, then relaxed.
+        return pick({ !it.syncedLyrics.isNullOrBlank() }, STRICT_DURATION_DELTA)
+            ?: pick({ !it.syncedLyrics.isNullOrBlank() }, RELAXED_DURATION_DELTA)
+            ?: matched.firstOrNull { !it.record.syncedLyrics.isNullOrBlank() }?.record
+            // Plain lyrics: same tiers.
+            ?: pick({ !it.plainLyrics.isNullOrBlank() }, STRICT_DURATION_DELTA)
+            ?: pick({ !it.plainLyrics.isNullOrBlank() }, RELAXED_DURATION_DELTA)
+            ?: matched.firstOrNull { !it.record.plainLyrics.isNullOrBlank() }?.record
+            ?: matched.firstOrNull { it.record.instrumental == true }?.record
     }
 
     companion object {
@@ -337,3 +312,53 @@ class LrclibLyricsApi @Inject constructor(
         }
     }
 }
+
+internal suspend fun Call.awaitCatalogueBody(exact404: Boolean = true): String? = suspendCancellableCoroutine { continuation ->
+        val call = this
+        val observer = continuation.context[com.neonsong.app.data.artwork.LyricsHttpOutcomeObserver]
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!call.isCanceled()) {
+                    val outcome = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                        com.neonsong.app.data.artwork.ProviderHttpOutcome.Timeout
+                    } else {
+                        com.neonsong.app.data.artwork.ProviderHttpOutcome.NetworkError
+                    }
+                    observer?.onOutcome?.invoke(outcome)
+                }
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                var notified: com.neonsong.app.data.artwork.ProviderHttpOutcome? = null
+                val result = runCatching {
+                    response.use {
+                        when {
+                            it.code == 404 && exact404 -> {
+                                notified = com.neonsong.app.data.artwork.ProviderHttpOutcome.NotFound
+                                null
+                            }
+                            !it.isSuccessful -> {
+                                notified = if (it.code == 404 || it.code == 204) {
+                                    com.neonsong.app.data.artwork.ProviderHttpOutcome.NotFound
+                                } else {
+                                    com.neonsong.app.data.artwork.ProviderHttpOutcome.HttpFailure(it.code)
+                                }
+                                throw IOException("Catalogue HTTP ${it.code}")
+                            }
+                            else -> {
+                                val text = it.body?.string() ?: throw IOException("Missing catalogue response body")
+                                notified = com.neonsong.app.data.artwork.ProviderHttpOutcome.Success(text)
+                                text
+                            }
+                        }
+                    }
+                }
+                if (!call.isCanceled()) {
+                    observer?.onOutcome?.invoke(notified ?: com.neonsong.app.data.artwork.ProviderHttpOutcome.NetworkError)
+                }
+                if (continuation.isActive) continuation.resumeWith(result)
+            }
+        })
+    }

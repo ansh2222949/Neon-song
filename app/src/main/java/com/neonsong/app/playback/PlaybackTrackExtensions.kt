@@ -60,6 +60,7 @@ internal fun PlayableTrack.toMediaItem(resolved: MusicPlayer.ResolvedStream? = n
                 .setTitle(title)
                 .setArtist(artist)
                 .setAlbumTitle(album)
+                .setTrackNumber(trackNumber)
                 .setArtworkUri((artworkUrl?.takeIf(String::isNotBlank)
                     ?: (videoId ?: resolved?.youtubeCandidate?.videoId)?.let {
                         "https://i.ytimg.com/vi/$it/hqdefault.jpg"
@@ -122,6 +123,7 @@ internal fun MediaItem.toPlayableTrack(): PlayableTrack {
         title = mediaMetadata.title?.toString().orEmpty().ifBlank { "Unknown track" },
         artist = mediaMetadata.artist?.toString().orEmpty().ifBlank { "Unknown artist" },
         album = mediaMetadata.albumTitle?.toString(),
+        trackNumber = mediaMetadata.trackNumber,
         artworkUrl = mediaMetadata.artworkUri?.toString(),
         videoId = mediaId.takeUnless { it.startsWith("query:") || it.startsWith("local:") },
         internalTrackId = mediaMetadata.extras?.getString("internalTrackId"),

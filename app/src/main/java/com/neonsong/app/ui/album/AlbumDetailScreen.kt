@@ -99,6 +99,11 @@ import com.neonsong.app.ui.theme.liquidGlassSource
 import com.neonsong.app.ui.theme.liquidGlassSurface
 import com.neonsong.app.ui.theme.rememberLayerBackdrop
 import com.neonsong.app.util.ArtistHelper
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithCache
+import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.liquidHeaderEntrance
 
 private val AlbumHeroShape = SquircleShape(26.dp)
 private val AlbumActionShape = SquircleShape(16.dp)
@@ -136,14 +141,24 @@ fun AlbumDetailScreen(
     var selectedTrackMenu by remember { mutableStateOf<PlayableTrack?>(null) }
     val listState = rememberLazyListState()
 
-    val showScrolledHeader by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220
-        }
-    }
+    val heroSize = rememberAdaptiveHeroSize(
+        smallPhone = 206.dp, standardPhone = 248.dp, largePhone = 272.dp, tablet = 290.dp,
+    )
+    val travel = with(androidx.compose.ui.platform.LocalDensity.current) { (heroSize + 34.dp).toPx() }
+    fun scrollProgress() = if (listState.firstVisibleItemIndex > 0) 1f else
+        (listState.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
+    val showScrolledHeader by remember(listState, travel) { derivedStateOf { scrollProgress() > 0.91f } }
     val albumBackdrop = rememberLayerBackdrop()
-    val isGlass = isLiquidGlassBackdropSupported()
+    val isGlass = com.neonsong.app.ui.theme.LocalLiquidGlass.current && isLiquidGlassBackdropSupported()
     val loadedAlbum = (uiState as? AlbumUiState.Success)?.data
+    val entrance = remember(albumTitle, artistName, browseId) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(entrance, loadedAlbum != null) {
+        if (loadedAlbum != null) entrance.animateTo(1f, androidx.compose.animation.core.tween(340, easing = ExpressiveMotion.AppleEaseOut))
+    }
+    val isAlbumPlaying = loadedAlbum != null && playbackState.isPlaying &&
+        (playbackState.sourceLabel.contains(loadedAlbum.title, ignoreCase = true) ||
+            playbackState.current?.album.equals(loadedAlbum.title, ignoreCase = true))
+    val primary = MaterialTheme.colorScheme.primary
     val fallbackAlbumTrack = remember(loadedAlbum?.artworkUrl, loadedAlbum?.title) {
         loadedAlbum?.artworkUrl?.takeIf { it.isNotBlank() }?.let { art ->
             PlayableTrack(title = loadedAlbum.title, artist = loadedAlbum.artist, artworkUrl = art)
@@ -186,10 +201,6 @@ fun AlbumDetailScreen(
                 is AlbumUiState.Success -> {
                     val data = state.data
                     val saveState by viewModel.saveUiState.collectAsStateWithLifecycle()
-                    val isAlbumPlaying = playbackState.isPlaying &&
-                        (playbackState.sourceLabel.contains(data.title, ignoreCase = true) ||
-                            playbackState.current?.album.equals(data.title, ignoreCase = true))
-
                     LazyColumn(
                         state = listState,
                     contentPadding = PaddingValues(
@@ -207,23 +218,32 @@ fun AlbumDetailScreen(
                 ) {
                     // 1. Album Hero Header
                     item(key = "album_hero") {
-                        val heroSize = rememberAdaptiveHeroSize(
-                            smallPhone = 210.dp,
-                            standardPhone = 260.dp,
-                            largePhone = 275.dp,
-                            tablet = 290.dp,
-                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .profileReveal(entrance, 0f),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(heroSize)
+                                    .graphicsLayer {
+                                        val p = scrollProgress()
+                                        scaleX = 0.94f + 0.06f * entrance.value - 0.18f * p
+                                        scaleY = scaleX
+                                        translationY = 12.dp.toPx() * p
+                                        alpha = 1f - p * p
+                                    }
+                                    .drawWithCache {
+                                        val halo = Brush.radialGradient(
+                                            listOf(primary.copy(alpha = 0.28f), Color.Transparent),
+                                            radius = size.minDimension * 0.84f,
+                                        )
+                                        onDrawBehind { drawCircle(halo, radius = size.minDimension * 0.84f) }
+                                    }
                                     .shadow(
-                                        elevation = 32.dp,
+                                        elevation = 14.dp,
                                         shape = AlbumHeroShape,
                                         ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
                                         spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.40f),
@@ -241,17 +261,24 @@ fun AlbumDetailScreen(
                                 )
                             }
 
-                            Spacer(Modifier.height(24.dp))
+                            Spacer(Modifier.height(20.dp))
 
                             Text(
                                 text = data.title,
-                                style = MaterialTheme.typography.displaySmall.copy(
+                                modifier = Modifier.graphicsLayer {
+                                    val p = scrollProgress()
+                                    scaleX = 1f - 0.16f * p
+                                    scaleY = scaleX
+                                    alpha = ((0.96f - p) / 0.14f).coerceIn(0f, 1f)
+                                },
+                                style = (if (data.title.length > 23) MaterialTheme.typography.headlineMedium
+                                    else MaterialTheme.typography.displaySmall).copy(
                                     fontWeight = FontWeight.Black,
                                     letterSpacing = (-1.0).sp,
                                 ),
                                 color = MaterialTheme.colorScheme.onBackground,
                                 textAlign = TextAlign.Center,
-                                maxLines = 2,
+                                maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
                             )
 
@@ -271,7 +298,7 @@ fun AlbumDetailScreen(
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onOpenArtist(artName, if (splitArtists.size == 1) data.artistBrowseId else null)
                                         },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = CircleShape,
                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
                                     ) {
                                         Text(
@@ -287,8 +314,8 @@ fun AlbumDetailScreen(
                             }
 
                             val metaText = listOfNotNull(
-                                "ALBUM",
                                 data.releaseYear,
+                                data.tracks.size.takeIf { it > 0 }?.let { if (it == 1) "1 song" else "$it songs" },
                                 data.durationText,
                             ).joinToString(" \u2022 ")
 
@@ -302,37 +329,26 @@ fun AlbumDetailScreen(
 
                             Spacer(Modifier.height(20.dp))
 
-                            // Apple Music Style 2-Pill Primary Bar (Play & Shuffle) + Floating Save Icon Button
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier.fillMaxWidth().profileReveal(entrance, 0.20f),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                LiquidGlassButton(
+                                Button(
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (isAlbumPlaying) musicPlayer.togglePlayPause() else viewModel.playAll()
                                     },
                                     enabled = data.tracks.isNotEmpty(),
                                     shape = CircleShape,
-                                    accentTint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(52.dp),
+                                    modifier = Modifier.weight(1f).height(52.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Icon(
-                                        if (isAlbumPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = if (isAlbumPlaying) "Pause" else "Play",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
+                                    Icon(if (isAlbumPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        null, Modifier.size(22.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isAlbumPlaying) "Pause" else "Play",
+                                        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
 
                                 LiquidGlassButton(
@@ -394,7 +410,13 @@ fun AlbumDetailScreen(
                         }
                     }
 
-                    // 2. Track Items (Apple Music Clean Track Numbering)
+                    if (data.tracks.isNotEmpty()) {
+                        item(key = "track_heading", contentType = "heading") {
+                            Text("Tracks", style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp).profileReveal(entrance, 0.3f))
+                        }
+                    }
                     if (data.tracks.isEmpty()) {
                         item(key = "tracklist_empty") {
                             Text(
@@ -418,10 +440,10 @@ fun AlbumDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .liquidGlassSurface(
-                                    shape = AlbumRowShape,
-                                    borderWidth = 0.dp,
-                                    accentTint = if (isPlayingThis) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
+                                .background(
+                                    if (isPlayingThis) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)
+                                    else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.44f),
+                                    AlbumRowShape,
                                 )
                                 .clip(AlbumRowShape)
                                 .clickable {
@@ -571,9 +593,12 @@ fun AlbumDetailScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .zIndex(10f)
+                .liquidHeaderEntrance()
                 .align(Alignment.TopCenter)
                 .then(
-                    if (showScrolledHeader) {
+                    if (showScrolledHeader && !isGlass) {
+                        Modifier.background(MaterialTheme.colorScheme.surface, AlbumHeaderShape)
+                    } else if (showScrolledHeader) {
                         Modifier.liquidGlassChrome(
                             shape = AlbumHeaderShape,
                             preset = LiquidGlassPreset.Header,
@@ -592,7 +617,7 @@ fun AlbumDetailScreen(
             ) {
                 LiquidGlassIconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                     contentDescription = "Back",
                 ) {
                     Icon(
@@ -614,14 +639,18 @@ fun AlbumDetailScreen(
                         enter = fadeIn() + scaleIn(initialScale = 0.92f),
                         exit = fadeOut() + scaleOut(targetScale = 0.92f),
                     ) {
-                        Text(
-                            text = (uiState as? AlbumUiState.Success)?.data?.title ?: albumTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ArtworkImage(
+                                name = loadedAlbum?.title ?: albumTitle, artist = loadedAlbum?.artist ?: artistName,
+                                embeddedUrl = loadedAlbum?.artworkUrl, fallbackIcon = Icons.Filled.Album,
+                                decodeSizePx = 128, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)),
+                            )
+                            Text(
+                                text = loadedAlbum?.title ?: albumTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -633,15 +662,15 @@ fun AlbumDetailScreen(
                     LiquidGlassIconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.playAll()
+                            if (isAlbumPlaying) musicPlayer.togglePlayPause() else viewModel.playAll()
                         },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(48.dp),
                         accentTint = MaterialTheme.colorScheme.primary,
-                        contentDescription = "Play album",
+                        contentDescription = if (isAlbumPlaying) "Pause album" else "Play album",
                     ) {
                         Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = "Play",
+                            if (isAlbumPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(22.dp),
                         )
@@ -651,7 +680,7 @@ fun AlbumDetailScreen(
         }
     }
 
-    selectedTrackMenu?.let { track ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = selectedTrackMenu, exitDurationMs = 240L) { track ->
         val safeArtist = track.artist.takeIf { !ArtistHelper.isPlayCountOrStat(it) && it.isNotBlank() }
             ?: (uiState as? AlbumUiState.Success)?.data?.artist ?: ""
         val safeTrack = if (track.artist != safeArtist && safeArtist.isNotBlank()) track.copy(artist = safeArtist) else track

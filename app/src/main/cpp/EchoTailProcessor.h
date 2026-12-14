@@ -50,7 +50,8 @@ public:
     }
 
     void reset() noexcept {
-        std::fill(buffer_.begin(), buffer_.end(), 0.0F);
+        // Reads ignore slots from a previous song until this one has written the delay.
+        validFrames_ = 0;
         writeIndex_ = 0;
         filterState_ = {0.0F, 0.0F};
         prevDryGain_ = 1.0F;
@@ -106,6 +107,7 @@ public:
         const float sendStep = (sendGain - startSend) * invFrames;
 
         std::size_t writeIdx = writeIndex_;
+        std::size_t valid = validFrames_;
         const std::size_t mask = capacityMask_;
         const std::size_t delay = delayFrames_;
         float filtL = filterState_[0];
@@ -120,8 +122,10 @@ public:
             const float curSend = enabled_ ? (startSend + sendStep * stepN) : 0.0F;
 
             const std::size_t readPos = (writeIdx - delay) & mask;
-            const float echoL = buf[readPos * 2U];
-            const float echoR = buf[readPos * 2U + 1U];
+            const bool available = valid >= delay;
+            const float echoL = available ? buf[readPos * 2U] : 0.0F;
+            const float echoR = available ? buf[readPos * 2U + 1U] : 0.0F;
+            valid = std::min(valid + 1U, capacityFrames_);
 
             filtL += damp * (echoL - filtL);
             filtR += damp * (echoR - filtR);
@@ -144,6 +148,7 @@ public:
         }
 
         writeIndex_ = writeIdx;
+        validFrames_ = valid;
         filterState_[0] = (!std::isfinite(filtL) || std::abs(filtL) < 1.0e-20F) ? 0.0F : filtL;
         filterState_[1] = (!std::isfinite(filtR) || std::abs(filtR) < 1.0e-20F) ? 0.0F : filtR;
         prevDryGain_ = dryGain;
@@ -168,6 +173,7 @@ private:
 
     std::vector<float> buffer_;
     std::size_t writeIndex_{0};
+    std::size_t validFrames_{0};
     std::array<float, 2> filterState_{0.0F, 0.0F};
 
     std::size_t capacityFrames_{0};

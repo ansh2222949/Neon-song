@@ -41,6 +41,12 @@ internal object WebmOpusRemuxer {
         if (!inputWebm.isFile || inputWebm.length() <= 0L || inputWebm == outputOpus) return false
         if (outputOpus.exists() && outputOpus.length() > 0L) return false
 
+        if (NativeMediaBridge.isLoaded &&
+            NativeMediaBridge.remuxWebmToOpus(inputWebm.absolutePath, outputOpus.absolutePath)
+        ) {
+            return true
+        }
+
         val extractor = MediaExtractor()
         var completed = false
         return try {

@@ -130,12 +130,13 @@ class PlaylistImportManager @Inject constructor(
      */
     suspend fun importExternalPlaylist(
         url: String,
+        preview: ExternalPlaylistResult? = null,
     ): Pair<SavedPlaylist, ExternalImportResult> = withContext(Dispatchers.IO) {
         val source = ExternalPlaylistLink.detect(url)
             ?: throw IllegalArgumentException("Paste a Spotify or Apple Music playlist link.")
 
         val result = when (source) {
-            ExternalPlaylistSource.SPOTIFY -> spotifyPlaylistImporter.fetchAndMatch(url)
+            ExternalPlaylistSource.SPOTIFY -> if (preview?.source == source) spotifyPlaylistImporter.matchPlaylist(preview) else spotifyPlaylistImporter.fetchAndMatch(url)
             ExternalPlaylistSource.APPLE_MUSIC -> appleMusicPlaylistImporter.fetchAndMatch(url)
         }
 
@@ -148,6 +149,7 @@ class PlaylistImportManager @Inject constructor(
             subtitle = "${result.source.label} Import \u2022 ${result.matchedCount} imported, ${result.totalRows - result.matchedCount} skipped",
             mode = "custom",
             tracks = result.tracks,
+            coverUri = preview?.artworkUrl,
         )
         Pair(saved, result)
     }

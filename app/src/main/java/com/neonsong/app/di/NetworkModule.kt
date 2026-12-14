@@ -2,6 +2,7 @@ package com.neonsong.app.di
 
 import android.content.Context
 import com.neonsong.app.BuildConfig
+import com.neonsong.app.data.network.DebugApiTelemetry
 import com.neonsong.app.data.network.LastFmApiService
 import com.neonsong.app.data.network.LastFmRateGuard
 import com.neonsong.app.data.network.RateLimitedLastFmApiService
@@ -15,11 +16,16 @@ import java.util.concurrent.TimeUnit
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import com.neonsong.app.data.addon.AddonClient
+import javax.inject.Named
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import okhttp3.logging.HttpLoggingInterceptor
 import android.util.Log
 import android.os.SystemClock
 import retrofit2.Retrofit
@@ -35,22 +41,37 @@ object NetworkModule {
     private const val BROWSER_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 Neon Song/1.0"
 
+    private val stripCrossOriginCredentials = Interceptor { chain ->
+        val initial = chain.call().request().url
+        val current = chain.request()
+        val sameOrigin = initial.scheme == current.url.scheme && initial.host == current.url.host &&
+            initial.port == current.url.port
+        val request = if (sameOrigin) current else current.newBuilder().apply {
+            for (header in listOf("Authorization", "Cookie", "X-Tidal-Token", "X-Lyrics-Token",
+                "X-LW-Sign", "X-LW-TS", "X-Goog-AuthUser", "X-Goog-PageId", "X-Goog-Visitor-Id")) {
+                removeHeader(header)
+            }
+        }.build()
+        chain.proceed(request)
+    }
+
+    @Provides
+    @Singleton
+    @Named("addonProbe")
+    fun provideAddonProbeClient(shared: OkHttpClient): OkHttpClient =
+        AddonClient.probeTransport(
+            OkHttpClient.Builder()
+                .connectionPool(shared.connectionPool)
+                .dispatcher(shared.dispatcher)
+                .addNetworkInterceptor(stripCrossOriginCredentials)
+        )
+
     @Provides
     @Singleton
     fun provideOkHttpClient(
         @ApplicationContext context: Context,
         rateGuard: LastFmRateGuard,
     ): OkHttpClient {
-        val logging = HttpLoggingInterceptor().apply {
-            // Release logging still formats every request and writes logcat
-            // on the networking threads. Keep it for diagnostics only.
-            level = if (BuildConfig.DEBUG) {
-                HttpLoggingInterceptor.Level.BASIC
-            } else {
-                HttpLoggingInterceptor.Level.NONE
-            }
-        }
-
         // Parallelism tuned for mobile multi-host streaming: allows concurrent
         // metadata and stream queries without stalling audio playback chunks.
         val dispatcher = Dispatcher().apply {
@@ -69,6 +90,11 @@ object NetworkModule {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .apply {
+                if (BuildConfig.DEBUG) {
+                    addInterceptor(DebugApiTelemetry.interceptor())
+                }
+            }
             .addInterceptor(TrafficPriorityInterceptor())
             .addInterceptor { chain ->
                 val original = chain.request()
@@ -98,7 +124,8 @@ object NetworkModule {
                     response
                 }
             }
-            .addInterceptor(logging)
+            .followSslRedirects(false)
+            .addNetworkInterceptor(stripCrossOriginCredentials)
             .build()
     }
 
@@ -132,13 +159,10 @@ object NetworkModule {
                     host.contains("lrc.red") -> "lyrics"
                 else -> "other"
             }
-            val videoId = request.url.queryParameter("v")
-                ?: request.url.queryParameter("id")
-                ?: request.url.pathSegments.lastOrNull()?.takeIf { it.length == 11 }
-                ?: ""
+            if (!BuildConfig.DEBUG) return
             Log.i(
                 TAG,
-                "source=$host videoId=$videoId priority=$priority elapsedMs=$elapsedMs status=$status",
+                "priority=$priority elapsedMs=$elapsedMs status=$status",
             )
         }
 
@@ -165,4 +189,40 @@ object NetworkModule {
             delegate = retrofit.create(LastFmApiService::class.java),
             rateGuard = rateGuard,
         )
+}
+
+/** Runs shared work in its owner's scope. Only the current request may publish a result. */
+internal class SingleFlight<K, V>(private val scope: CoroutineScope) {
+    private class Flight<V>(val refreshKey: Any?, val result: Deferred<V>)
+    private val active = mutableMapOf<K, Flight<V>>()
+
+    suspend fun run(
+        key: K,
+        refreshKey: Any? = null,
+        lookup: () -> V? = { null },
+        publish: (V) -> Unit = {},
+        load: suspend () -> V,
+    ): V {
+        val work = synchronized(active) {
+            val current = active[key]
+            if (current != null && (refreshKey == null || current.refreshKey == refreshKey)) {
+                return@synchronized current.result
+            }
+            lookup()?.let { return it }
+            lateinit var flight: Flight<V>
+            val result = scope.async(start = CoroutineStart.LAZY) {
+                val value = load()
+                synchronized(active) {
+                    if (active[key] === flight) publish(value)
+                }
+                value
+            }
+            flight = Flight(refreshKey, result)
+            active[key] = flight
+            result.invokeOnCompletion { synchronized(active) { active.remove(key, flight) } }
+            result
+        }
+        work.start()
+        return work.await()
+    }
 }

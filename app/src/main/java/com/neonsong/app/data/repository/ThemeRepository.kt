@@ -10,6 +10,7 @@ import com.neonsong.app.data.artwork.ArtworkRepository
 import com.neonsong.app.data.artwork.DeferredArtworkLookup
 import com.neonsong.app.data.local.AccentMode
 import com.neonsong.app.data.local.MiscSettings
+import com.neonsong.app.data.local.PageBackgroundStyle
 import com.neonsong.app.data.local.SettingsPreferences
 import com.neonsong.app.data.local.ThemePreferences
 import com.neonsong.app.data.local.ThemePrefs
@@ -34,7 +35,7 @@ import javax.inject.Singleton
 data class ThemeUiState(
     val darkColorScheme: ColorScheme,
     val lightColorScheme: ColorScheme,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.AMOLED,
     val colorScheme: ColorScheme,
     val amoled: Boolean,
     val mode: AccentMode,
@@ -50,7 +51,9 @@ data class ThemeUiState(
      *  translucent refraction and specular highlights. */
     val liquidGlass: Boolean = true,
     /** Reactive corner-radius multiplier (0.6x .. 1.4x). */
-    val cornerScale: Float = 1.0f,
+    val cornerScale: Float = 1.4f,
+    val fullDarkAmoled: Boolean = true,
+    val pageBackgroundStyle: PageBackgroundStyle = PageBackgroundStyle.GRADIENT,
     /** True when the "Dynamic Now Playing" artwork override is currently
      *  driving the schemes. NeonSongTheme uses this so S+ system dynamic
      *  (wallpaper) only takes over when no now-playing color is active:
@@ -260,22 +263,26 @@ class ThemeRepository @Inject constructor(
             useCustomFont = misc.useCustomFont,
             liquidGlass = isGlass,
             cornerScale = prefs.cornerScale,
+            fullDarkAmoled = prefs.fullDarkAmoled,
+            pageBackgroundStyle = prefs.pageBackgroundStyle,
             isNowPlayingThemed = nowPlayingActive,
         )
     }.stateIn(
         applicationScope,
         SharingStarted.Eagerly,
         ThemeUiState(
-            darkColorScheme = Md3SchemeBuilder.buildDarkScheme("#00E5FF", false, liquidGlass = true),
+            darkColorScheme = Md3SchemeBuilder.buildDarkScheme("#00E5FF", true, liquidGlass = true),
             lightColorScheme = Md3SchemeBuilder.buildLightScheme("#00E5FF", liquidGlass = true),
-            themeMode = ThemeMode.SYSTEM,
-            colorScheme = Md3SchemeBuilder.buildDarkScheme("#00E5FF", false, liquidGlass = true),
-            amoled = false,
-            mode = AccentMode.MANUAL,
+            themeMode = ThemeMode.AMOLED,
+            colorScheme = Md3SchemeBuilder.buildDarkScheme("#00E5FF", true, liquidGlass = true),
+            amoled = true,
+            mode = AccentMode.DYNAMIC,
             accentColorHex = "#00E5FF",
             useCustomFont = true,
             liquidGlass = true,
-            cornerScale = 1.0f,
+            cornerScale = 1.4f,
+            fullDarkAmoled = true,
+            pageBackgroundStyle = PageBackgroundStyle.GRADIENT,
         ),
     )
 
@@ -295,11 +302,15 @@ class ThemeRepository @Inject constructor(
         themePreferences.setMode(mode)
     }
 
+    suspend fun setFullDarkAmoled(enabled: Boolean) = themePreferences.setFullDarkAmoled(enabled)
+
     suspend fun setAmoled(enabled: Boolean) = themePreferences.setAmoled(enabled)
 
     suspend fun setLiquidGlass(enabled: Boolean) = themePreferences.setLiquidGlass(enabled)
 
     suspend fun setCornerScale(scale: Float) = themePreferences.setCornerScale(scale)
+
+    suspend fun setPageBackgroundStyle(style: PageBackgroundStyle) = themePreferences.setPageBackgroundStyle(style)
 
     /** Turning this on used to just flip the DataStore flag and wait for
      *  Home's own poll loop to eventually call updateNowPlayingArtwork() —

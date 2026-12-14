@@ -17,6 +17,7 @@ data class PlayableTrack(
     val playbackUrl: String? = null,
     val playbackMimeType: String? = null,
     val durationMs: Long? = null,
+    val trackNumber: Int? = null,
 ) {
     val stableId: String
         get() = videoId?.takeIf(String::isNotBlank)

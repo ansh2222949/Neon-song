@@ -176,6 +176,7 @@ class NativeProcessingAudioSinkBackpressureTest {
         assertThat(inputBuffer.position()).isEqualTo(frameCount * bytesPerFrame)
 
         verify(exactly = 3) { autoMixEngine.writeDeckBPcm(any(), any()) }
+        verify(exactly = 1) { enhancedDelegate.handleBuffer(any(), any(), any()) }
     }
 
     @Test
@@ -243,9 +244,9 @@ class NativeProcessingAudioSinkBackpressureTest {
 
         val accepted = noEngineSink.handleBuffer(inputBuffer, 0L, 1)
 
-        // Must NOT consume buffer silently!
-        assertThat(accepted).isFalse()
-        assertThat(inputBuffer.position()).isEqualTo(0)
+        verify(exactly = 1) { enhancedDelegate.handleBuffer(processedOutput, 0L, 1) }
+        assertThat(accepted).isTrue()
+        assertThat(inputBuffer.position()).isEqualTo(inputBuffer.limit())
     }
 
     @Test
@@ -403,7 +404,12 @@ class NativeProcessingAudioSinkBackpressureTest {
 
         every { processor.getOutput() } returns tailBuffer
 
-        // Call 1: accepts 25 of 60 frames
+        every { autoMixEngine.writeDeckBPcm(any(), 60) } returns 0
+        sink.playToEndOfStream()
+        assertThat(tailBuffer.position()).isEqualTo(0)
+        assertThat(sink.hasPendingData()).isTrue()
+
+        // Accept 25 of 60 frames on retry
         every { autoMixEngine.writeDeckBPcm(any(), 60) } returns 25
         sink.playToEndOfStream()
         assertThat(sink.isEnded()).isFalse()
@@ -413,6 +419,51 @@ class NativeProcessingAudioSinkBackpressureTest {
         every { enhancedDelegate.isEnded() } returns true
         sink.playToEndOfStream()
         assertThat(sink.isEnded()).isTrue()
+    }
+
+    @Test
+    fun playToEndOfStream_exclusiveResamplerRetriesTailAndWaitsForWriter() {
+        val usb = mockk<ExclusiveUsbOutput>(relaxed = true)
+        val usbSink = NativeProcessingAudioSink(enhancedDelegate, fallbackDelegate, processor, exclusiveUsb = usb)
+        val source = testStereoFormat.buildUpon().setSampleRate(44100).build()
+        every { usb.configure(source, null, null) } returns true
+        every { usb.currentRateHz() } returns 48000
+        every { usb.softwareGain() } returns 0.5f
+        every { usb.isStreamAlive() } returns true
+        usbSink.syncExclusiveUsb(true)
+        usbSink.configure(source, 0, null)
+
+        val tail = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder())
+        tail.putFloat(0, 0.5f)
+        every { processor.getOutput() } returns tail
+        every { usb.write(tail, any(), true) } returns false
+        usbSink.playToEndOfStream()
+        assertThat(usbSink.isEnded()).isFalse()
+        assertThat(tail.getFloat(0)).isEqualTo(0.25f)
+
+        every { usb.write(tail, any(), true) } answers {
+            tail.position(tail.limit())
+            true
+        }
+        every { usb.hasQueuedWrites() } returns true
+        usbSink.playToEndOfStream()
+        assertThat(tail.getFloat(0)).isEqualTo(0.25f)
+        assertThat(usbSink.isEnded()).isFalse()
+        every { usb.hasQueuedWrites() } returns false
+        assertThat(usbSink.isEnded()).isTrue()
+        verify(exactly = 1) { processor.queueEndOfStream() }
+    }
+
+    @Test
+    fun flush_starvedStandby_preservesFallbackSignalForPlayer() {
+        sink.configure(testStereoFormat, 0, null)
+        every { autoMixEngine.state } returns AutoMixState.SOURCE_STARVED
+        clearMocks(autoMixEngine, answers = false, recordedCalls = true)
+
+        sink.flush()
+        sink.reset()
+
+        verify(exactly = 0) { autoMixEngine.reset() }
     }
 
     @Test
@@ -428,7 +479,7 @@ class NativeProcessingAudioSinkBackpressureTest {
     }
 
     @Test
-    fun configure_losslessHiResRate_configuresNativeAutoMixEngineSampleRate() {
+    fun configure_losslessHiResRate_keepsOutputRateAndUsesDeckVolumeFade() {
         every { autoMixEngine.state } returns AutoMixState.IDLE
         every { processor.outputSampleRateFor(96000) } returns 96000
         every { processor.configure(any()) } returns AudioProcessor.AudioFormat(96000, 2, C.ENCODING_PCM_FLOAT)
@@ -443,6 +494,8 @@ class NativeProcessingAudioSinkBackpressureTest {
         sink.setAutoMixActive(true)
         sink.configure(hiResFormat, 0, null)
 
-        verify { autoMixEngine.configure(96000) }
+        assertThat(sink.currentOutputSampleRateHz()).isEqualTo(96000)
+        assertThat(sink.isAutoMixPathReady()).isFalse()
+        verify(exactly = 0) { autoMixEngine.configure(any()) }
     }
 }

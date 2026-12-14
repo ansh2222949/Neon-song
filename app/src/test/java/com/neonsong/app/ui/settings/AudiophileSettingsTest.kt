@@ -3,6 +3,7 @@ package com.neonsong.app.ui.settings
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.google.common.truth.Truth.assertThat
+import com.neonsong.app.data.local.SpatialTone
 import com.neonsong.app.data.local.MiscSettings
 import com.neonsong.app.data.local.SettingsPreferences
 import com.neonsong.app.playback.AutoMixCurveType
@@ -62,6 +63,16 @@ class AudiophileSettingsTest {
             assertThat(initial.analogTubeWarmthEnabled).isFalse()
             assertThat(initial.monoBassEnabled).isFalse()
             assertThat(initial.automixCurveType).isEqualTo(0)
+
+            assertThat(initial.spatialTone).isEqualTo(SpatialTone.FLAT)
+            prefs.setHrtfHeadScale(1.12f)
+            prefs.setVocalInstrumentSeparation(0.40f)
+            prefs.setSpatialTone(SpatialTone.VOCAL)
+            assertThat(prefs.settings.first().spatialTone).isEqualTo(SpatialTone.VOCAL)
+            assertThat(prefs.settings.first().spatialImmersionPreset).isEqualTo(initial.spatialImmersionPreset)
+            assertThat(prefs.settings.first().hrtfHeadScale).isEqualTo(1.12f)
+            assertThat(prefs.settings.first().vocalInstrumentSeparation).isEqualTo(0.40f)
+            assertThat(SpatialTone.fromId("unknown")).isEqualTo(SpatialTone.FLAT)
 
             // Enable Bauer Crossfeed
             prefs.setBauerCrossfeedEnabled(true)

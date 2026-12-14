@@ -59,7 +59,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.neonsong.app.data.music.YOUTUBE_WEB_USER_AGENT
 import com.neonsong.app.playback.MusicPlayer
 import com.neonsong.app.playback.PlayableTrack
-import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
+import com.neonsong.app.ui.common.NeonLoadingWave
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -72,6 +72,13 @@ import kotlin.math.abs
 enum class VideoScalingMode {
     FIT,   // Standard 16:9 aspect ratio with letterboxing
     ZOOM,  // Fills full display, cropping edges for immersive playback
+    STRETCH; // TextureView maps the entire source frame to the phone's viewport.
+
+    internal fun next(fullscreen: Boolean): VideoScalingMode = when (this) {
+        STRETCH -> FIT
+        FIT -> ZOOM
+        ZOOM -> if (fullscreen) STRETCH else FIT
+    }
 }
 
 /**
@@ -152,9 +159,12 @@ fun SyncedVideoSurface(
 
         val dynamicDataSourceFactory = DataSource.Factory {
             val mergedHeaders = buildMap {
-                put("Origin", "https://www.youtube.com")
-                put("Referer", "https://www.youtube.com/")
-                putAll(activeRequestHeaders)
+                if (activeRequestHeaders.isEmpty()) {
+                    put("Origin", "https://www.youtube.com")
+                    put("Referer", "https://www.youtube.com/")
+                } else {
+                    putAll(activeRequestHeaders)
+                }
             }
             val ua = mergedHeaders["User-Agent"] ?: YOUTUBE_WEB_USER_AGENT
             val httpFactory = DefaultHttpDataSource.Factory()
@@ -260,12 +270,18 @@ fun SyncedVideoSurface(
         observedAudioDurMs,
         observedVideoDurMs,
         activeStream?.durationMs,
+        matchingReady?.bundle?.detectedIntroOffsetMs,
         track.durationMs,
         manualSyncOffsetMs,
     ) {
         val streamDur = observedVideoDurMs.takeIf { it > 0L } ?: (activeStream?.durationMs?.takeIf { it > 0L } ?: 0L)
         val audioDur = observedAudioDurMs.takeIf { it > 0L } ?: (track.durationMs ?: 0L)
-        SyncedVideoClockSync.estimateIntroOffsetMs(audioDur, streamDur, manualOffsetMs = manualSyncOffsetMs)
+        SyncedVideoClockSync.estimateIntroOffsetMs(
+            audioDurationMs = audioDur,
+            videoDurationMs = streamDur,
+            manualOffsetMs = manualSyncOffsetMs,
+            detectedIntroOffsetMs = matchingReady?.bundle?.detectedIntroOffsetMs,
+        )
     }
 
     LaunchedEffect(surfaceInstanceKey, manualSyncOffsetMs) {
@@ -399,6 +415,7 @@ fun SyncedVideoSurface(
     }
 
     val transformMatrix = remember { Matrix() }
+    val latestScaling by androidx.compose.runtime.rememberUpdatedState(videoScalingMode)
     val surfaceAlpha by animateFloatAsState(
         targetValue = if (isFirstFrameRendered) 1f else 0f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
@@ -423,7 +440,7 @@ fun SyncedVideoSurface(
                         addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
                             val w = right - left
                             val h = bottom - top
-                            applyTextureTransform(this, videoNaturalWidth, videoNaturalHeight, w, h, videoScalingMode, transformMatrix)
+                            applyTextureTransform(this, videoNaturalWidth, videoNaturalHeight, w, h, latestScaling, transformMatrix)
                         }
                     }
                 },
@@ -454,7 +471,7 @@ fun SyncedVideoSurface(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                ExpressiveLoadingIndicator(modifier = Modifier.size(36.dp))
+                NeonLoadingWave(Modifier.size(56.dp, 24.dp), color = androidx.compose.ui.graphics.Color.White)
             }
         }
 
@@ -478,6 +495,10 @@ private fun applyTextureTransform(
 ) {
     if (viewWidth <= 0 || viewHeight <= 0 || vWidth <= 0 || vHeight <= 0) return
     matrix.reset()
+    if (mode == VideoScalingMode.STRETCH) {
+        textureView.setTransform(matrix)
+        return
+    }
     val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
     val videoRatio = vWidth.toFloat() / vHeight.toFloat()
     if (mode == VideoScalingMode.ZOOM) {
@@ -517,6 +538,7 @@ private fun SamsungVideoAssistantSniffer(
     videoId: String,
     onStreamCaptured: (String) -> Unit,
 ) {
+    if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return
     val capturedOnce = remember(videoId) { AtomicBoolean(false) }
 
     AndroidView(
@@ -530,9 +552,16 @@ private fun SamsungVideoAssistantSniffer(
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.userAgentString = YOUTUBE_WEB_USER_AGENT
 
+                fun isYouTubePage(uri: android.net.Uri) = uri.scheme == "https" &&
+                    uri.userInfo == null && uri.host in setOf("m.youtube.com", "www.youtube.com") && uri.port in setOf(-1, 443)
+
                 fun deliverOnce(url: String) {
+                    val parsed = android.net.Uri.parse(url)
+                    if (parsed.scheme != "https" || parsed.userInfo != null || parsed.host?.endsWith(".googlevideo.com") != true ||
+                        parsed.port !in setOf(-1, 443) || parsed.path != "/videoplayback") return
                     if (capturedOnce.compareAndSet(false, true)) {
                         post {
                             stopLoading()
@@ -545,21 +574,22 @@ private fun SamsungVideoAssistantSniffer(
                     object {
                         @JavascriptInterface
                         fun onSrcCaptured(url: String) {
-                            if (url.startsWith("http") && url.contains("googlevideo.com")) {
-                                deliverOnce(url)
-                            }
+                            deliverOnce(url)
                         }
                     },
                     "NeonSamsungVideoAssistant",
                 )
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                        !isYouTubePage(request.url)
+
                     override fun shouldInterceptRequest(
                         view: WebView?,
                         request: WebResourceRequest?,
                     ): WebResourceResponse? {
                         val reqUrl = request?.url?.toString().orEmpty()
-                        if (reqUrl.contains("googlevideo.com/videoplayback") &&
+                        if (request?.url?.host?.endsWith(".googlevideo.com") == true && request.url.path == "/videoplayback" &&
                             (reqUrl.contains("mime=video") || reqUrl.contains("itag=18") || reqUrl.contains("itag=22"))
                         ) {
                             val cleanUrl = reqUrl.replace(Regex("&range=[^&]+"), "")
@@ -578,6 +608,7 @@ private fun SamsungVideoAssistantSniffer(
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        if (url == null || !isYouTubePage(android.net.Uri.parse(url))) return
                         view?.evaluateJavascript(
                             """
                             (function() {

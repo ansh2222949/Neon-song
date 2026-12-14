@@ -61,12 +61,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neonsong.app.data.playlist.ExternalTrackRow
 import com.neonsong.app.data.playlist.SavedPlaylist
-import com.neonsong.app.ui.common.ExpressiveGroup
 import com.neonsong.app.ui.common.GroupIconBadge
 import com.neonsong.app.ui.common.GroupPosition
+import com.neonsong.app.ui.common.SettingsHairlineDivider
 import com.neonsong.app.ui.common.adaptiveContentWidth
-import com.neonsong.app.ui.common.groupPositionFor
-import com.neonsong.app.ui.common.groupShape
 import com.neonsong.app.ui.player.LocalMiniPlayerScrollClearance
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
 import com.neonsong.app.ui.theme.SquircleShape
@@ -282,23 +280,23 @@ fun ExternalPlaylistImportScreen(
                     }
 
                     // Bounded track list
-                    item(key = "track_preview_group") {
+                    item(key = "track_preview_group", contentType = "settings_group") {
                         SettingsGlassSection(
-                            title = "Tracks Preview",
-                            subtitle = "Songs identified for matching and import",
+                            title = "Tracks",
+                            edgeToEdge = true,
                         ) {
-                            ExpressiveGroup(rowCount = visibleRows.size) { index, position ->
+                            SettingsGroup(rowCount = visibleRows.size) { index, position ->
                                 val row = visibleRows[index]
                                 ExternalTrackRowCard(
                                     row = row,
-                                    position = position,
+                                    position = position.toCommon(),
                                 )
                             }
                         }
                     }
 
                     if (rows.size > visibleRows.size) {
-                        item(key = "more_tracks_footer") {
+                        item(key = "more_tracks_footer", contentType = "footer") {
                             Text(
                                 text = "+ ${rows.size - visibleRows.size} more tracks",
                                 style = MaterialTheme.typography.bodySmall,
@@ -314,7 +312,7 @@ fun ExternalPlaylistImportScreen(
 
                 // Error Message Card
                 state.errorMessage?.let { error ->
-                    item(key = "error_banner") {
+                    item(key = "error_banner", contentType = "error") {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -330,7 +328,7 @@ fun ExternalPlaylistImportScreen(
                     }
                 }
 
-                item(key = "bottom_spacer") {
+                item(key = "bottom_spacer", contentType = "spacer") {
                     Spacer(Modifier.height(80.dp))
                 }
             }
@@ -391,28 +389,18 @@ private fun ExternalTrackRowCard(
     row: ExternalTrackRow,
     position: GroupPosition,
 ) {
-    val shape = remember(position) { groupShape(position) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlassSurface(
-                shape = shape,
-                borderWidth = 0.8.dp,
-                alphaScale = 0.96f,
-            ),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GroupIconBadge(
                 icon = Icons.Filled.MusicNote,
                 container = MaterialTheme.colorScheme.primaryContainer,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                size = 38.dp,
+                size = 34.dp,
                 iconSize = 18.dp,
             )
             Spacer(Modifier.width(12.dp))
@@ -420,7 +408,7 @@ private fun ExternalTrackRowCard(
                 Text(
                     text = row.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -435,6 +423,9 @@ private fun ExternalTrackRowCard(
                     )
                 }
             }
+        }
+        if (position == GroupPosition.TOP || position == GroupPosition.MIDDLE) {
+            SettingsHairlineDivider(startIndent = 62.dp, endIndent = 16.dp)
         }
     }
 }

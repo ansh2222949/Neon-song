@@ -1,5 +1,7 @@
 package com.neonsong.app.data.lyrics
 
+import com.neonsong.app.data.artwork.ProviderHttpOutcome
+import com.neonsong.app.data.artwork.awaitProviderHttpOutcome
 import com.neonsong.app.data.artwork.awaitSuccessfulBodyOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +32,9 @@ private data class PaxLine(
     val text: List<PaxWord> = emptyList(),
     val background: Boolean = false,
     val backgroundText: List<PaxWord> = emptyList(),
+    val oppositeTurn: Boolean = false,
+    val agent: String? = null,
+    val singer: String? = null,
 )
 
 @Serializable
@@ -94,8 +99,12 @@ class AppleMusicLyricsApi @Inject constructor(
             } ?: return@withContext null
 
         // Direct TTML carries per-syllable timing; try it first and keep
-        // the structured envelope as the fallback.
-        fetchTtmlLines(trackId)?.takeIf { it.isNotEmpty() }?.let { ttmlLines ->
+        // the structured envelope as the fallback (unless TTML failed with
+        // an upstream outage/auth error or timeout).
+        var abortEnvelopeFallback = false
+        fetchTtmlLines(trackId, onAbortFallback = { abortEnvelopeFallback = true })
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { ttmlLines ->
             val hasWordTiming = ttmlLines.any { it.hasSyllables }
             return@withContext LyricsResult.Success(
                 lines = ttmlLines,
@@ -107,6 +116,7 @@ class AppleMusicLyricsApi @Inject constructor(
             )
         }
 
+        if (abortEnvelopeFallback) return@withContext null
         val envelope = fetchEnvelope(trackId) ?: return@withContext null
 
         val lines = mapLines(envelope.lyrics)
@@ -250,7 +260,10 @@ class AppleMusicLyricsApi @Inject constructor(
         return score
     }
 
-    private suspend fun fetchTtmlLines(trackId: Long): List<LyricLine>? {
+    private suspend fun fetchTtmlLines(
+        trackId: Long,
+        onAbortFallback: () -> Unit = {},
+    ): List<LyricLine>? {
         val url = "https://lyrics.paxsenix.org/apple-music/lyrics?id=$trackId&ttml=true"
             .toHttpUrlOrNull() ?: return null
         val request = Request.Builder()
@@ -259,8 +272,22 @@ class AppleMusicLyricsApi @Inject constructor(
             .header("Accept", "application/json, text/xml, */*")
             .get()
             .build()
+        val body = when (val outcome = okHttpClient.newCall(request).awaitProviderHttpOutcome()) {
+            is ProviderHttpOutcome.Success -> outcome.body
+            is ProviderHttpOutcome.HttpFailure -> {
+                if (outcome.code in listOf(401, 403, 429) || outcome.code >= 500) {
+                    onAbortFallback()
+                }
+                return null
+            }
+            ProviderHttpOutcome.Timeout,
+            ProviderHttpOutcome.NetworkError -> {
+                onAbortFallback()
+                return null
+            }
+            ProviderHttpOutcome.NotFound -> return null
+        }
         return try {
-            val body = okHttpClient.newCall(request).awaitSuccessfulBodyOrNull() ?: return null
             val trimmed = body.trim()
             if (trimmed.isEmpty()) return null
             // The endpoint answers TTML directly or a JSON envelope holding it.
@@ -332,7 +359,14 @@ class AppleMusicLyricsApi @Inject constructor(
          *  carried only by background vocals still produce a line so no
          *  section goes missing. */
         private fun mapLines(lines: List<PaxLine>): List<LyricLine> {
+            val primaryAgents = mutableListOf<String>()
             return lines.mapNotNull { line ->
+                val rawAgent = line.agent?.takeIf { it.isNotBlank() } ?: line.singer?.takeIf { it.isNotBlank() }
+                val vocalist = if (line.oppositeTurn) {
+                    1
+                } else {
+                    DuetVocalistHelper.resolveAgentSlot(rawAgent, emptyMap(), primaryAgents)
+                }
                 val words = line.text.filter { it.text.isNotBlank() }
                 // Background-only passage (lead `text` empty): build the
                 // line from `backgroundText` so the section isn't dropped.
@@ -384,6 +418,7 @@ class AppleMusicLyricsApi @Inject constructor(
                     durationMs = lineDuration,
                     text = tokens.joinToString(" "),
                     syllables = syllables.sortedBy { it.timeMs },
+                    vocalist = vocalist,
                 )
             }.filter { it.text.isNotBlank() }.sortedBy { it.timeMs }.let(::clampEdges)
         }

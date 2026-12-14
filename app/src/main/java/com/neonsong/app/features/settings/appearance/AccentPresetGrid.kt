@@ -1,10 +1,9 @@
 package com.neonsong.app.features.settings.appearance
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,13 +22,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material3.Icon
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,13 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.neonsong.app.data.local.AccentMode
+import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.theme.SquircleShape
 import com.neonsong.app.util.LocalHapticManager
 
@@ -187,31 +184,31 @@ fun ColorTile(
     val hapticManager = LocalHapticManager.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = when {
-            pressed -> 0.93f
-            selected -> 1.03f
+            pressed -> 0.94f
+            selected -> 1.02f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        animationSpec = if (pressed) {
+            ExpressiveMotion.FloatPressSpring
+        } else {
+            ExpressiveMotion.FloatReleaseSpring
+        },
         label = "tileScale",
     )
-    val elevation by animateDpAsState(
-        targetValue = if (selected) 6.dp else 2.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "tileElevation",
-    )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+        animationSpec = tween(220),
         label = "tileBorder",
     )
-    val tileShape = SquircleShape(20.dp)
+    val tileShape = remember { SquircleShape(18.dp) }
 
     Column(
         modifier = modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
         },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -219,7 +216,6 @@ fun ColorTile(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .shadow(elevation = elevation, shape = tileShape, clip = false)
                 .clip(tileShape)
                 .clickable(
                     interactionSource = interactionSource,
@@ -229,14 +225,14 @@ fun ColorTile(
                         onClick()
                     },
                 )
-                .border(2.5.dp, borderColor, tileShape),
+                .border(if (selected) 2.dp else 0.75.dp, borderColor, tileShape),
             contentAlignment = Alignment.Center,
         ) {
             content(selected)
             androidx.compose.animation.AnimatedVisibility(
                 visible = selected,
-                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(),
-                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(),
+                enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(200), initialScale = 0.7f),
+                exit = androidx.compose.animation.fadeOut(tween(150)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 0.7f),
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
             ) {
                 Box(

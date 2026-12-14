@@ -1,72 +1,83 @@
 package com.neonsong.app.features.player.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FormatQuote
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.SmartDisplay
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.OndemandVideo
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neonsong.app.R
 import com.neonsong.app.core.contracts.PlaybackController
 import com.neonsong.app.features.player.domain.FullPlayerTab
-import com.neonsong.app.features.player.ui.PlayingWaveBars
 import com.neonsong.app.playback.MusicPlayer
 import com.neonsong.app.playback.MusicPlayerState
-import com.neonsong.app.playback.isSpatialAudioCodec
+import com.neonsong.app.playback.spatialIndicatorLabel
+import com.neonsong.app.ui.common.ArtworkPaletteCache
+import com.neonsong.app.ui.theme.Backdrop
 import com.neonsong.app.ui.theme.LiquidGlassPreset
 import com.neonsong.app.ui.theme.LiquidGlassSurface
 import com.neonsong.app.ui.theme.LocalLiquidGlass
-import com.neonsong.app.ui.theme.SquircleShape
-import com.neonsong.app.ui.theme.bounceScale
 import com.neonsong.app.ui.theme.liquidGlassChrome
 import com.neonsong.app.ui.theme.liquidGlassContainerColor
+import com.neonsong.app.ui.theme.neonSpecularRim
 import com.neonsong.app.util.LocalHapticManager
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun PlayerModeButton(
@@ -80,8 +91,9 @@ fun PlayerModeButton(
     modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val songAccent = ArtworkPaletteCache.activeSongPalette.value?.primary ?: MaterialTheme.colorScheme.primary
     val container by animateColorAsState(
-        if (active) Color.White.copy(alpha = 0.22f)
+        if (active) songAccent.copy(alpha = 0.26f)
         else liquidGlassContainerColor(background),
         tween(200),
         label = "modeContainer",
@@ -97,6 +109,7 @@ fun PlayerModeButton(
             LocalLiquidGlass.current,
             LiquidGlassPreset.PlayerControls,
             interactionSource = interaction,
+            accentTint = if (active) songAccent else Color.Unspecified,
         ),
         onClick = onClick,
         shape = CircleShape,
@@ -106,6 +119,10 @@ fun PlayerModeButton(
         shadowElevation = 0.dp,
         interactionSource = interaction,
         modifier = modifier
+            .neonSpecularRim(
+                topHighlightAlpha = if (active) 0.52f else 0.34f,
+                accentGlow = if (active) songAccent else Color.Transparent,
+            )
             .semantics {
                 selected = active
                 stateDescription = description
@@ -114,63 +131,6 @@ fun PlayerModeButton(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(icon, description, Modifier.size(iconSize))
         }
-    }
-}
-
-@Composable
-private fun AppleDockPillItem(
-    active: Boolean,
-    enabled: Boolean = true,
-    compact: Boolean = false,
-    activeTint: Color = Color.White,
-    onClick: () -> Unit,
-    content: @Composable RowScope.() -> Unit,
-) {
-    val primary = MaterialTheme.colorScheme.primary
-    val interaction = remember { MutableInteractionSource() }
-    val pillBg by animateColorAsState(
-        targetValue = if (active) {
-            primary.copy(alpha = 0.22f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(180),
-        label = "dockItemBg",
-    )
-    val effectiveActiveTint = if (activeTint == Color.White) primary else activeTint
-    val tint by animateColorAsState(
-        targetValue = when {
-            !enabled -> Color.White.copy(alpha = 0.26f)
-            active -> effectiveActiveTint
-            else -> Color.White.copy(alpha = 0.78f)
-        },
-        animationSpec = tween(180),
-        label = "dockItemTint",
-    )
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
-        shape = CircleShape,
-        color = pillBg,
-        contentColor = tint,
-        border = if (active) BorderStroke(0.75.dp, effectiveActiveTint.copy(alpha = 0.42f)) else null,
-        modifier = Modifier
-            .height(if (compact) 36.dp else 40.dp)
-            .bounceScale(
-                interactionSource = interaction,
-                enabled = enabled,
-                scaleDown = 0.92f,
-                alphaDown = 0.70f,
-            ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            content = content,
-        )
     }
 }
 
@@ -185,187 +145,221 @@ fun PlayerFloatingDock(
     hasVideo: Boolean,
     onToggleVideo: () -> Unit,
     onOpenSignalPath: () -> Unit,
-    onOpenAudioControls: () -> Unit = {},
+    onOpenAudioControls: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    backdrop: Backdrop? = null,
 ) {
-    val hapticManager = LocalHapticManager.current
-    val signalPath by player.signalPath.collectAsStateWithLifecycle()
-    val dockShape = remember(compact) { SquircleShape(if (compact) 24.dp else 27.dp) }
-    val dockHeight = if (compact) 48.dp else 54.dp
-    val isGlass = LocalLiquidGlass.current
+    val bitPerfect by remember(player) { player.signalPath.map { it.bitPerfect }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = player.signalPath.value.bitPerfect)
+    val colors = MaterialTheme.colorScheme
+    val glass = LocalLiquidGlass.current
+    val accent = ArtworkPaletteCache.activeSongPalette.value?.primary ?: colors.primary
+    val lyricsOpen = currentTab == FullPlayerTab.LYRICS
+    val queueOpen = currentTab == FullPlayerTab.QUEUE
+    val count = state.queue.size
+    val minutes = state.sleepTimerRemainingMs?.takeIf { it > 0L }?.let { ((it - 1L) / 60_000L + 1L).toInt() }
+    val badge = remember(state.audioCodec, state.isLossless, state.bitDepth, state.samplingRateKHz, bitPerfect) {
+        val codec = state.audioCodec?.lowercase().orEmpty()
+        val spatial = spatialIndicatorLabel(state.audioCodec)
+        when {
+            spatial != null -> spatial
+            bitPerfect -> "DIRECT"
+            state.isLossless && ((state.bitDepth ?: 0) > 16 || (state.samplingRateKHz ?: 0.0) > 48.0) -> "HI-RES"
+            "alac" in codec -> "ALAC"
+            state.isLossless || "flac" in codec -> "FLAC"
+            "opus" in codec -> "OPUS"
+            "aac" in codec || "mp4a" in codec -> "AAC"
+            "vorbis" in codec || "ogg" in codec -> "OGG"
+            "mp3" in codec || "mpeg" in codec -> "MP3"
+            "wav" in codec || "pcm" in codec -> "PCM"
+            else -> codec.substringAfter('/').substringBefore(';').substringBefore('.').take(6).uppercase().ifBlank { "HQ" }
+        }
+    }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(dockHeight),
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .shadow(if (glass) 6.dp else 2.dp, CircleShape)
+                .clip(CircleShape)
+                .then(
+                    if (glass) {
+                        Modifier
+                            .background(colors.surface.copy(alpha = if (backdrop == null) 0.30f else 0.12f))
+                            .liquidGlassChrome(
+                                shape = CircleShape,
+                                preset = LiquidGlassPreset.BottomNavigation,
+                                backdrop = backdrop,
+                                accentTint = accent,
+                                borderWidth = 1.2.dp,
+                            )
+                    } else {
+                        Modifier
+                            .background(colors.surfaceContainerHigh)
+                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), CircleShape)
+                    },
+                )
+                .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = if (compact) 2.dp else 3.dp),
+        ) {
+            val iconSize = if (compact) 22.dp else 24.dp
+            Row(
+                modifier = if (maxWidth < 240.dp) {
+                    Modifier.horizontalScroll(rememberScrollState()).width(240.dp)
+                } else Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val slot = Modifier.weight(1f).height(if (compact) 48.dp else 52.dp)
+                DockAction(
+                    modifier = slot,
+                    icon = Icons.Rounded.Lyrics,
+                    iconSize = iconSize,
+                    label = stringResource(R.string.player_dock_lyrics),
+                    selected = lyricsOpen,
+                    accent = accent,
+                    onClick = { onTabChange(if (lyricsOpen) FullPlayerTab.NOW_PLAYING else FullPlayerTab.LYRICS) },
+                )
+                DockAction(
+                    modifier = slot,
+                    icon = Icons.Rounded.OndemandVideo,
+                    iconSize = iconSize,
+                    label = stringResource(R.string.settings_music_video),
+                    selected = isVideoMode,
+                    enabled = hasVideo || isVideoMode,
+                    accent = accent,
+                    onClick = onToggleVideo,
+                )
+                DockAction(
+                    modifier = slot,
+                    icon = Icons.Rounded.GraphicEq,
+                    iconSize = iconSize,
+                    label = stringResource(R.string.signal_title),
+                    value = badge,
+                    spokenValue = badge,
+                    qualityBadge = true,
+                    accent = accent,
+                    onClick = onOpenSignalPath,
+                    onLongClick = onOpenAudioControls,
+                )
+                DockAction(
+                    modifier = slot,
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    iconSize = iconSize,
+                    label = stringResource(R.string.player_dock_queue),
+                    value = if (count > 99) "99+" else count.takeIf { it > 0 }?.toString(),
+                    spokenValue = pluralStringResource(R.plurals.player_dock_queue_count, count, count),
+                    selected = queueOpen,
+                    accent = accent,
+                    onClick = { onTabChange(if (queueOpen) FullPlayerTab.NOW_PLAYING else FullPlayerTab.QUEUE) },
+                )
+                DockAction(
+                    modifier = slot,
+                    icon = Icons.Rounded.Timer,
+                    iconSize = iconSize,
+                    label = stringResource(R.string.player_dock_timer),
+                    value = minutes?.let { stringResource(R.string.player_dock_minutes_short, it) },
+                    spokenValue = minutes?.let { pluralStringResource(R.plurals.player_dock_time_remaining, it, it) }
+                        ?: stringResource(R.string.player_dock_timer_off),
+                    selected = minutes != null,
+                    accent = accent,
+                    onClick = { playbackController?.cycleSleepTimer() ?: player.cycleSleepTimer() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockAction(
+    modifier: Modifier,
+    icon: ImageVector,
+    iconSize: Dp,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    selected: Boolean? = null,
+    value: String? = null,
+    spokenValue: String? = null,
+    qualityBadge: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val haptics = LocalHapticManager.current
+    val pressed by interaction.collectIsPressedAsState()
+    val scale = animateFloatAsState(if (pressed) 0.93f else 1f, spring(stiffness = 620f), label = "dockPress")
+    val ink = MaterialTheme.colorScheme.onSurface
+    val tint by animateColorAsState(
+        when {
+            !enabled -> ink.copy(alpha = 0.38f)
+            selected == true || qualityBadge -> lerp(ink, accent, 0.24f)
+            else -> ink.copy(alpha = 0.88f)
+        },
+        tween(150), label = "dockInk",
+    )
+    val fill by animateColorAsState(
+        when {
+            selected == true -> accent.copy(alpha = 0.22f)
+            qualityBadge -> ink.copy(alpha = if (LocalLiquidGlass.current) 0.10f else 0.07f)
+            else -> Color.Transparent
+        },
+        tween(150), label = "dockFill",
+    )
+    val valueStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = if (qualityBadge) FontWeight.Bold else FontWeight.Medium,
+        letterSpacing = if (qualityBadge) 0.55.sp else 0.sp,
+    )
+    val longClickLabel = if (onLongClick != null) stringResource(R.string.player_dock_audio_controls) else null
+
+    BoxWithConstraints(
+        modifier
+            .semantics {
+                contentDescription = label
+                if (selected != null) this.selected = selected
+                if (spokenValue != null) stateDescription = spokenValue
+            }
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                enabled = enabled,
+                onLongClickLabel = longClickLabel,
+                onLongClick = onLongClick,
+                onClick = {
+                    haptics.click()
+                    onClick()
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = dockShape,
-            color = if (isGlass) Color.Transparent else Color(0xFF14161D).copy(alpha = 0.86f),
-            border = if (isGlass) null else BorderStroke(0.85.dp, Color.White.copy(alpha = 0.22f)),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
+        // Keep the touch target fixed as the inner mark compresses or the readout changes.
+        val shape = if (qualityBadge) RoundedCornerShape(8.dp) else CircleShape
+        val inset = if (qualityBadge) 6.dp else 2.dp
+        val showValue = if (value != null) {
+            val measured = rememberTextMeasurer().measure(value, valueStyle, maxLines = 1, softWrap = false)
+            val textWidth = with(LocalDensity.current) { measured.size.width.toDp() }
+            val iconWidth = if (qualityBadge) 0.dp else iconSize + 3.dp
+            textWidth + iconWidth + inset * 2 <= maxWidth
+        } else false
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassChrome(dockShape, isGlass, LiquidGlassPreset.FloatingControls),
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = if (compact) 6.dp else 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 1. Lyrics
-                    val isLyricsActive = currentTab == FullPlayerTab.LYRICS
-                    AppleDockPillItem(
-                        active = isLyricsActive,
-                        compact = compact,
-                        onClick = {
-                            hapticManager.click()
-                            onTabChange(if (isLyricsActive) FullPlayerTab.NOW_PLAYING else FullPlayerTab.LYRICS)
-                        },
-                    ) {
-                        Icon(
-                            Icons.Filled.FormatQuote,
-                            contentDescription = "Lyrics",
-                            modifier = Modifier.size(if (compact) 19.dp else 21.dp),
-                        )
-                    }
-
-                    // 2. Video Mode
-                    AppleDockPillItem(
-                        active = isVideoMode,
-                        enabled = hasVideo,
-                        compact = compact,
-                        onClick = {
-                            if (hasVideo) {
-                                hapticManager.click()
-                                onToggleVideo()
-                            }
-                        },
-                    ) {
-                        Icon(
-                            Icons.Filled.SmartDisplay,
-                            contentDescription = "Video",
-                            modifier = Modifier.size(if (compact) 19.dp else 21.dp),
-                        )
-                    }
-
-                    // 3. Audio Quality / Signal Path Badge (Apple Music Lossless badge style)
-                    val isSpatial = remember(state.audioCodec) { isSpatialAudioCodec(state.audioCodec) }
-                    val isHiRes = state.isLossless && ((state.bitDepth ?: 16) > 16 || (state.samplingRateKHz ?: 44.1) > 48.0)
-                    val isOpus = remember(state.audioCodec) { state.audioCodec?.contains("opus", ignoreCase = true) == true }
-                    val isAac = remember(state.audioCodec) {
-                        state.audioCodec?.contains("aac", ignoreCase = true) == true ||
-                            state.audioCodec?.contains("mp4a", ignoreCase = true) == true
-                    }
-
-                    val activeBadge = remember(state.audioCodec, state.isLossless, isHiRes, signalPath.bitPerfect, isSpatial, isOpus, isAac) {
-                        when {
-                            isSpatial -> "ATMOS"
-                            signalPath.bitPerfect -> "DIRECT"
-                            isHiRes -> "HI-RES"
-                            state.isLossless || state.audioCodec?.equals("flac", ignoreCase = true) == true -> "LOSSLESS"
-                            isOpus -> "OPUS"
-                            isAac -> "AAC"
-                            !state.audioCodec.isNullOrBlank() -> state.audioCodec!!.uppercase()
-                            else -> "AUDIO"
-                        }
-                    }
-
-                    AppleDockPillItem(
-                        active = false,
-                        compact = compact,
-                        onClick = {
-                            hapticManager.click()
-                            onOpenSignalPath()
-                        },
-                    ) {
-                        PlayingWaveBars(
-                            waveColor = Color.White.copy(alpha = 0.88f),
-                            containerColor = Color.Transparent,
-                            isPlaying = state.isPlaying,
-                            modifier = Modifier.size(15.dp, 11.dp),
-                        )
-                        AnimatedContent(
-                            targetState = activeBadge,
-                            transitionSpec = {
-                                (slideInVertically { height -> height / 2 } + fadeIn(tween(220)))
-                                    .togetherWith(slideOutVertically { height -> -height / 2 } + fadeOut(tween(220)))
-                            },
-                            label = "audioBadgeTicker",
-                        ) { badgeText ->
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = if (compact) 9.5.sp else 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.5.sp,
-                                ),
-                                color = Color.White.copy(alpha = 0.90f),
-                            )
-                        }
-                    }
-
-                    // 4. Playing Queue
-                    val isQueueActive = currentTab == FullPlayerTab.QUEUE
-                    AppleDockPillItem(
-                        active = isQueueActive,
-                        compact = compact,
-                        onClick = {
-                            hapticManager.click()
-                            onTabChange(if (isQueueActive) FullPlayerTab.NOW_PLAYING else FullPlayerTab.QUEUE)
-                        },
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = "Queue",
-                            modifier = Modifier.size(if (compact) 19.dp else 21.dp),
-                        )
-                        if (state.queue.isNotEmpty()) {
-                            Text(
-                                text = "${state.queue.size}",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                            )
-                        }
-                    }
-
-                    // 5. Sleep Timer
-                    val isTimerActive = state.sleepTimerRemainingMs != null && state.sleepTimerRemainingMs > 0L
-                    AppleDockPillItem(
-                        active = isTimerActive,
-                        compact = compact,
-                        activeTint = Color(0xFFFFB74D),
-                        onClick = {
-                            hapticManager.click()
-                            playbackController?.cycleSleepTimer() ?: player.cycleSleepTimer()
-                        },
-                    ) {
-                        Icon(
-                            Icons.Filled.Timer,
-                            contentDescription = "Sleep Timer",
-                            modifier = Modifier.size(if (compact) 18.dp else 20.dp),
-                        )
-                        if (isTimerActive) {
-                            val minutesLeft = (state.sleepTimerRemainingMs!! / 60000L).coerceAtLeast(1)
-                            Text(
-                                text = "${minutesLeft}m",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                            )
-                        }
-                    }
+                .graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
                 }
-            }
+                .then(if (qualityBadge) Modifier else Modifier.fillMaxWidth().height(38.dp))
+                .clip(shape)
+                .background(fill)
+                .then(if (qualityBadge) Modifier.border(1.dp, tint.copy(alpha = 0.22f), shape) else Modifier)
+                .indication(interaction, ripple(color = tint))
+                .padding(horizontal = inset, vertical = if (qualityBadge) 4.dp else 0.dp)
+                .clearAndSetSemantics { },
+            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!qualityBadge || !showValue) Icon(icon, null, Modifier.size(iconSize), tint = tint)
+            if (showValue && value != null) Text(value, color = tint, style = valueStyle, maxLines = 1, softWrap = false)
         }
     }
 }

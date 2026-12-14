@@ -4,14 +4,12 @@ import android.net.Uri
 import android.util.Log
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
-import kotlin.jvm.functions.Function1
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -29,45 +27,33 @@ class InnerTubeXStreamExtractor @Inject constructor(
     private val ytAuth: YtMusicAuthManager,
 ) {
     private val failedProfilesUntil = ConcurrentHashMap<String, Long>()
-    @Volatile private var cachedRuntime: RuntimeStack? = null
+    // An extractor mutates its InnerTube auth/config during extraction. Concurrent
+    // callers lease independent stacks; only the transport is shared.
+    private val httpClient by lazy { InnerTubeXKtorTransport.createHttpClient() }
+    private val stacks = ExtractorLeases { createRuntime() }
     @Volatile private var lastRuntimeInitFailureAtMs: Long = 0L
-    private val runtimeLock = Any()
-    private val innerTubeConfigLock = Any()
-
-    private fun getRuntime(): RuntimeStack? {
-        cachedRuntime?.let { return it }
-        val now = System.currentTimeMillis()
-        if (now - lastRuntimeInitFailureAtMs < RUNTIME_RETRY_COOLDOWN_MS) return null
-        return synchronized(runtimeLock) {
-            cachedRuntime?.let { return@synchronized it }
-            val currentNow = System.currentTimeMillis()
-            if (currentNow - lastRuntimeInitFailureAtMs < RUNTIME_RETRY_COOLDOWN_MS) {
-                return@synchronized null
-            }
-            try {
-                createRuntime().also { cachedRuntime = it }
-            } catch (t: Throwable) {
-                lastRuntimeInitFailureAtMs = currentNow
-                Log.w(TAG, "InnerTubeX unavailable; legacy resolver remains fallback", t)
-                null
-            }
-        }
-    }
 
     suspend fun resolve(
         videoId: String,
         visitorData: String?,
         authScope: String,
+        allowAuth: Boolean = false,
     ): YouTubeAudioStream? = withContext(Dispatchers.IO) {
-        val stack = getRuntime() ?: return@withContext null
+        if (System.currentTimeMillis() - lastRuntimeInitFailureAtMs < RUNTIME_RETRY_COOLDOWN_MS) return@withContext null
+        val stack = try {
+            stacks.acquire() ?: return@withContext null
+        } catch (failure: Exception) {
+            lastRuntimeInitFailureAtMs = System.currentTimeMillis()
+            Log.w(TAG, "Could not initialize InnerTubeX", failure)
+            return@withContext null
+        } catch (failure: LinkageError) {
+            lastRuntimeInitFailureAtMs = System.currentTimeMillis()
+            return@withContext null
+        }
         try {
-            val connection = ytAuth.connection.value
-            val cookieHeader = ytAuth.cookieHeaderValue()
-            synchronized(innerTubeConfigLock) {
-                setProperty(stack.innerTube, "VisitorData", visitorData)
-                setProperty(stack.innerTube, "Cookie", cookieHeader)
-                setProperty(stack.innerTube, "UseLoginForBrowse", connection.isConnected)
-            }
+            val connection = if (allowAuth) ytAuth.connection.value else null
+            val cookieHeader = if (allowAuth && connection?.isConnected == true) ytAuth.cookieHeaderValue(connection) else null
+            val useAuth = allowAuth && connection?.isConnected == true && !cookieHeader.isNullOrBlank()
 
             val hints = newInstance("com.metrolist.innertubex.extraction.ContentHints")
             val withCapabilities = hints.javaClass.methods.firstOrNull {
@@ -86,6 +72,9 @@ class InnerTubeXStreamExtractor @Inject constructor(
             val extractMethod = stack.extractor.javaClass.methods.firstOrNull {
                 it.name == "extract" && it.parameterCount == 6
             } ?: return@withContext null
+            setProperty(stack.innerTube, "VisitorData", visitorData)
+            setProperty(stack.innerTube, "Cookie", if (useAuth) cookieHeader else null)
+            setProperty(stack.innerTube, "UseLoginForBrowse", useAuth)
             val extracted = invokeSuspend(
                 receiver = stack.extractor,
                 method = extractMethod,
@@ -108,6 +97,8 @@ class InnerTubeXStreamExtractor @Inject constructor(
             logDiagnostics(videoId, error)
             Log.w(TAG, "InnerTubeX extraction failed for ${videoId.take(32)} (${error::class.simpleName})")
             null
+        } finally {
+            stacks.release(stack)
         }
     }
 
@@ -169,7 +160,6 @@ class InnerTubeXStreamExtractor @Inject constructor(
     }
 
     private fun createRuntime(): RuntimeStack {
-        val httpClient = createKtorHttpClient()
         val repository = companionCall(
             "com.metrolist.innertubex.cipher.PlayerConfigRepository",
             "disabled",
@@ -200,25 +190,6 @@ class InnerTubeXStreamExtractor @Inject constructor(
             defaultMask = 120,
         )
         return RuntimeStack(innerTube, extractor)
-    }
-
-    private fun createKtorHttpClient(): Any {
-        val candidates = listOf("io.ktor.client.HttpClientJvmKt", "io.ktor.client.HttpClientKt")
-        for (className in candidates) {
-            val method = runCatching {
-                Class.forName(className).methods.firstOrNull {
-                    it.name == "HttpClient" && Modifier.isStatic(it.modifiers) &&
-                        (it.parameterCount == 0 ||
-                            (it.parameterCount == 1 && Function1::class.java.isAssignableFrom(it.parameterTypes[0])))
-                }
-            }.getOrNull() ?: continue
-            return if (method.parameterCount == 0) {
-                method.invoke(null)
-            } else {
-                method.invoke(null, { _: Any? -> Unit })
-            }
-        }
-        error("Ktor JVM HttpClient factory was not found")
     }
 
     private suspend fun invokeSuspend(
@@ -351,5 +322,26 @@ class InnerTubeXStreamExtractor @Inject constructor(
         const val CLIENT_FAILURE_COOLDOWN_MS = 60_000L
         const val RUNTIME_RETRY_COOLDOWN_MS = 30_000L
         val PATH_EXPIRE_REGEX = Regex("""/expire/(\d+)""")
+    }
+}
+
+internal class ExtractorLeases<T : Any>(private val create: () -> T) {
+    private val permits = java.util.concurrent.Semaphore(2)
+    private val idle = java.util.concurrent.ArrayBlockingQueue<T>(2)
+
+    // Saturated callers continue through the existing resolver fallback without queuing.
+    fun acquire(): T? {
+        if (!permits.tryAcquire()) return null
+        return try {
+            idle.poll() ?: create()
+        } catch (failure: Throwable) {
+            permits.release()
+            throw failure
+        }
+    }
+
+    fun release(stack: T) {
+        idle.add(stack)
+        permits.release()
     }
 }

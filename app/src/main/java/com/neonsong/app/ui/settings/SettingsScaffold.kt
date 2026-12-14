@@ -1,44 +1,37 @@
 package com.neonsong.app.ui.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neonsong.app.playback.MusicPlayer
 import com.neonsong.app.ui.common.ExpressiveHeader
 import com.neonsong.app.ui.common.NeonLivingCanvas
 import com.neonsong.app.ui.player.LocalMusicPlayer
 import com.neonsong.app.ui.theme.Backdrop
+import com.neonsong.app.ui.theme.LayerBackdrop
 import com.neonsong.app.ui.theme.LocalBottomChromePadding
-import com.neonsong.app.ui.theme.LocalIsDarkTheme
-import com.neonsong.app.ui.theme.LocalLiquidGlassBackdrop
 import com.neonsong.app.ui.theme.NeonSpacing
 import com.neonsong.app.ui.theme.isLiquidGlassBackdropSupported
 import com.neonsong.app.ui.theme.liquidGlassSource
 import com.neonsong.app.ui.theme.rememberLayerBackdrop
-import kotlin.math.abs
 
+/**
+ * Unified Liquid Glass scaffold for Settings sub-screens.
+ *
+ * Uses [SubcomposeLayout] to measure the pinned [ExpressiveHeader] in the Layout pass
+ * and feed exact top clearance into [content] on frame 1 with zero backwards writes.
+ */
 @Composable
 fun SettingsGlassScaffold(
     title: String,
@@ -48,79 +41,20 @@ fun SettingsGlassScaffold(
     actions: (@Composable RowScope.() -> Unit)? = null,
     listState: LazyListState? = null,
     rotatingBackgroundEnabled: Boolean = true,
-    reuseParentBackdrop: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") reuseParentBackdrop: Boolean = true,
     content: @Composable (contentPadding: PaddingValues, backdrop: Backdrop?) -> Unit,
 ) {
     val musicPlayer = LocalMusicPlayer.current
-    val playbackState by musicPlayer.chromeState.collectAsStateWithLifecycle()
-    val currentPlayingTrack = playbackState.current
-    val isTrackPlaying = playbackState.isPlaying
-    val backgroundColor = MaterialTheme.colorScheme.background
-    val isDark = LocalIsDarkTheme.current
-    val density = LocalDensity.current
-
-    val isScrolling by remember(listState) {
-        derivedStateOf { listState?.isScrollInProgress == true }
-    }
-
     val isGlassSupported = isLiquidGlassBackdropSupported()
     val settingsBackdrop = rememberLayerBackdrop { drawContent() }
-    val backdrop = if (isGlassSupported) settingsBackdrop else null
-
-    val statusBarTopDp = with(density) { WindowInsets.safeDrawing.getTop(density).toDp() }
-    var headerHeightPx by remember { mutableFloatStateOf(0f) }
-    val headerTopPadding = remember(headerHeightPx, density, statusBarTopDp) {
-        if (headerHeightPx > 0f) with(density) { headerHeightPx.toDp() } else statusBarTopDp + 64.dp
-    }
-
+    val backdrop: LayerBackdrop? = if (isGlassSupported) settingsBackdrop else null
     val bottomChromePadding = LocalBottomChromePadding.current
-    val contentPadding = remember(headerTopPadding, bottomChromePadding) {
-        PaddingValues(
-            start = NeonSpacing.ScreenHorizontal,
-            end = NeonSpacing.ScreenHorizontal,
-            top = headerTopPadding + 12.dp,
-            bottom = bottomChromePadding,
-        )
-    }
 
-    Box(
+    SubcomposeLayout(
         modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        // Capture BOTH living canvas + scrolling content inside settingsBackdrop
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassSource(backdrop),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            NeonLivingCanvas(
-                currentTrack = currentPlayingTrack,
-                isPlaying = isTrackPlaying,
-                isScrolling = isScrolling,
-                rotatingBackgroundEnabled = rotatingBackgroundEnabled,
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    // Pass null inside source to prevent recursive backdrop self-sampling
-                    content(contentPadding, null)
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .zIndex(2f)
-                .onGloballyPositioned { coords ->
-                    val newHeight = coords.size.height.toFloat()
-                    if (abs(headerHeightPx - newHeight) > 1f) {
-                        headerHeightPx = newHeight
-                    }
-                },
-        ) {
+    ) { constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val headerPlaceables = subcompose("settings_header") {
             ExpressiveHeader(
                 title = title,
                 subtitle = subtitle,
@@ -128,6 +62,67 @@ fun SettingsGlassScaffold(
                 backdrop = backdrop,
                 actions = actions ?: {},
             )
+        }.map { it.measure(looseConstraints) }
+
+        val headerHeightPx = headerPlaceables.maxOfOrNull { it.height } ?: 0
+        val contentPadding = PaddingValues(
+            start = NeonSpacing.ScreenHorizontal,
+            end = NeonSpacing.ScreenHorizontal,
+            top = headerHeightPx.toDp() + 14.dp,
+            bottom = bottomChromePadding,
+        )
+
+        val bodyPlaceables = subcompose("settings_body") {
+            SettingsScaffoldBodyHost(
+                musicPlayer = musicPlayer,
+                listState = listState,
+                rotatingBackgroundEnabled = rotatingBackgroundEnabled,
+                backdrop = backdrop,
+                contentPadding = contentPadding,
+                content = content,
+            )
+        }.map { it.measure(constraints) }
+
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            bodyPlaceables.forEach { it.placeRelative(0, 0) }
+            headerPlaceables.forEach { it.placeRelative(0, 0) }
+        }
+    }
+}
+
+/** Isolates high-frequency playback/scroll observations so ExpressiveHeader never recomposes on scroll. */
+@Composable
+private fun SettingsScaffoldBodyHost(
+    musicPlayer: MusicPlayer,
+    listState: LazyListState?,
+    rotatingBackgroundEnabled: Boolean,
+    backdrop: LayerBackdrop?,
+    contentPadding: PaddingValues,
+    content: @Composable (contentPadding: PaddingValues, backdrop: Backdrop?) -> Unit,
+) {
+    val playbackState by musicPlayer.chromeState.collectAsStateWithLifecycle()
+    val isScrolling by remember(listState) {
+        derivedStateOf { listState?.isScrollInProgress == true }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .liquidGlassSource(backdrop),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        NeonLivingCanvas(
+            currentTrack = playbackState.current,
+            isPlaying = playbackState.isPlaying,
+            isScrolling = isScrolling,
+            rotatingBackgroundEnabled = rotatingBackgroundEnabled,
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                content(contentPadding, null)
+            }
         }
     }
 }

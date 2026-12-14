@@ -17,7 +17,7 @@
 -keep class com.neonsong.app.playback.NativeAutoMixEngine { *; }
 -keep class com.neonsong.app.playback.NativeAutoDJEngine { *; }
 -keep class com.neonsong.app.playback.eq.ParametricEqNative { *; }
--keep class com.neonsong.app.data.lossless.NativeSecrets { *; }
+-keep class com.neonsong.app.data.download.NativeMediaBridge { *; }
 -keep class com.decent.usbaudio.** { *; }
 
 # kotlinx.serialization: keep generated serializers and Serializable models
@@ -83,3 +83,10 @@
 -dontwarn com.metrolist.innertubex.**
 -dontwarn io.ktor.**
 
+
+# Prevent diagnostic strings and network exceptions from shipping in optimized releases.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

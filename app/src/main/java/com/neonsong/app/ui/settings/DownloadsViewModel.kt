@@ -93,7 +93,7 @@ class DownloadsViewModel @Inject constructor(
     // Counter strings ("15 ml listens", "Track 16", ...) must never surface as
     // artists/albums. They collapse to "Unknown Artist" so one corrupted album
     // can't fan out into N artists / N single-track albums in the UI.
-    private fun displayArtist(raw: String): String {
+    internal fun displayArtist(raw: String): String {
         val trimmed = raw.trim()
         return if (trimmed.isBlank() ||
             com.neonsong.app.util.ArtistHelper.isPlayCountOrStat(trimmed)

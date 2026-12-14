@@ -63,6 +63,7 @@ fun ArtworkImage(
     transformations: List<Transformation> = emptyList(),
     crossfade: Boolean = true,
     enable3DGlass: Boolean = true,
+    deferResolve: Boolean = false,
     artworkViewModel: ArtworkViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -78,11 +79,11 @@ fun ArtworkImage(
     var embeddedFailed by remember(name, artist, embeddedUrl) { mutableStateOf(false) }
     var refreshRequested by remember(key) { mutableStateOf(false) }
 
-    LaunchedEffect(key, resolvedFailed) {
+    LaunchedEffect(key, resolvedFailed, embeddedFailed, deferResolve) {
         if (resolvedFailed && !refreshRequested) {
             refreshRequested = true
             artworkViewModel.refresh(name, artist)
-        } else if (resolvedUrl == null) {
+        } else if (resolvedUrl == null && (!deferResolve || embeddedFailed || !ArtworkNormalizer.isRealImage(embeddedUrl))) {
             artworkViewModel.resolve(name, artist)
         }
     }
@@ -111,7 +112,7 @@ fun ArtworkImage(
                 builder.build()
             }
 
-            val glassOverlayModifier = if (enable3DGlass) {
+            val glassOverlayModifier = if (enable3DGlass && !com.neonsong.app.ui.theme.LocalFullDarkAmoled.current) {
                 Modifier.drawWithCache {
                     // Skip 3-gradient glass overdraw on small list thumbnails (48-56dp) for smooth 120fps scrolling
                     if (size.minDimension < 72.dp.toPx()) {

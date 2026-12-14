@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
@@ -97,6 +98,23 @@ object SettingsSearchIndex {
             // ==========================================
             add(
                 SettingsEntry(
+                    id = "audio.neon_gateway",
+                    title = "Neon Audio Gateway",
+                    subtitle = "Toggle fast 320 kbps AAC gateway resolver, bitrate & Worker endpoint",
+                    keywords = listOf(
+                        "gateway", "neon gateway", "neon-audio-gateway", "320kbps", "aac", "fast stream",
+                        "jiosaavn", "worker", "toggle", "on", "off"
+                    ),
+                    icon = Icons.Filled.Public,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Audio Gateway",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
                     id = "audio.streaming_quality",
                     title = "Streaming Quality",
                     subtitle = "Lossless, Hi-Res, FLAC, AAC, MP3, 24-bit / 192 kHz, bit depth & sample rate",
@@ -150,6 +168,20 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
+                    id = "audio.spatial_studio",
+                    title = "3D Spatial Studio",
+                    subtitle = "Choose a soundstage and tone filter",
+                    keywords = listOf("spatial", "3d", "studio", "soundstage", "room", "tone filter", "bass", "vocal focus", "HRTF"),
+                    icon = Icons.Filled.GraphicEq,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Spatial Studio",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
                     id = "audio.autodj",
                     title = "Auto DJ",
                     subtitle = "Autonomous queue replenishment & predictive background resolution",
@@ -161,14 +193,14 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.primaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
                     parentTab = SettingsTab.AUDIO,
-                    section = "Audio & Playback",
+                    section = "Auto DJ & Automix",
                     type = EntryType.TOGGLE,
                 )
             )
             add(
                 SettingsEntry(
                     id = "audio.automix",
-                    title = "Automix (AutoDJ)",
+                    title = "Automix",
                     subtitle = "Seamless tempo-synced DJ blends between queued tracks",
                     keywords = listOf(
                         "automix", "autodj", "bpm", "tempo sync", "beat match", "crossfade", "mixxx",
@@ -178,7 +210,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.AUDIO,
-                    section = "Audio & Playback",
+                    section = "Auto DJ & Automix",
                     type = EntryType.TOGGLE,
                 )
             )
@@ -194,7 +226,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.AUDIO,
-                    section = "Audio & Playback",
+                    section = "Auto DJ & Automix",
                     type = EntryType.ACTION,
                 )
             )
@@ -230,6 +262,20 @@ object SettingsSearchIndex {
                     parentTab = SettingsTab.AUDIO,
                     section = "Audio & Playback",
                     type = EntryType.SLIDER,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "audio.legacy_sharing",
+                    title = "Legacy playback sharing",
+                    subtitle = "Share song details and position with other apps",
+                    keywords = listOf("privacy", "broadcasts", "KWGT", "Tasker", "metadata"),
+                    icon = Icons.Filled.NotificationsActive,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Audio & Playback",
+                    type = EntryType.TOGGLE,
                 )
             )
             add(
@@ -425,6 +471,34 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
+                    id = "appearance.page_background_style",
+                    title = "Page Background Style",
+                    subtitle = "Choose Normal, Gradient, or Now Playing song-reactive backdrop",
+                    keywords = listOf("background", "normal", "gradient", "song reactive", "pages", "settings background"),
+                    icon = Icons.Filled.Palette,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Appearance",
+                    type = EntryType.ACTION,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "appearance.full_dark_amoled",
+                    title = "Full Dark AMOLED",
+                    subtitle = "True black surfaces with active player & canvas",
+                    keywords = listOf("oled", "true black", "flat", "dark mode"),
+                    icon = Icons.Filled.Contrast,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Appearance",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
                     id = "appearance.amoled",
                     title = "Pure Black AMOLED",
                     subtitle = "Pitch black surfaces for OLED and AMOLED screens to save battery",
@@ -561,6 +635,20 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
+                    id = "appearance.app_icon",
+                    title = "App icon and logo photo",
+                    subtitle = "Choose a launcher icon or a custom photo for launch and Home",
+                    keywords = listOf("logo", "app icon", "launcher", "custom photo", "shortcut", "launch", "splash"),
+                    icon = Icons.Filled.Apps,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "App Icon & Brand Emblem",
+                    type = EntryType.ACTION,
+                )
+            )
+            add(
+                SettingsEntry(
                     id = "appearance.lyrics_animation",
                     title = "Lyrics Animation Style",
                     subtitle = "Karaoke glow, sliding, fade, bounce, or Modern full-screen UI",
@@ -572,7 +660,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Lyrics Studio",
                     type = EntryType.ACTION,
                 )
             )
@@ -589,7 +677,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Player & Controls",
                     type = EntryType.TOGGLE,
                 )
             )
@@ -607,7 +695,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.primaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Player & Controls",
                     type = EntryType.TOGGLE,
                 )
             )
@@ -624,7 +712,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Lyrics Studio",
                     type = EntryType.ACTION,
                 )
             )
@@ -641,7 +729,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Lyrics Studio",
                     type = EntryType.ACTION,
                 )
             )
@@ -658,7 +746,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.primaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Lyrics Studio",
                     type = EntryType.ACTION,
                 )
             )
@@ -743,7 +831,68 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Lyrics Studio",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "appearance.player_face_style",
+                    title = "Player layout style",
+                    subtitle = "Choose a layout for the full player",
+                    keywords = listOf("now playing", "player layout", "player face", "style", "design"),
+                    icon = Icons.Filled.Dashboard,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Player & Controls",
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "appearance.button_now_playing",
+                    title = "Button Now Playing",
+                    subtitle = "Switch between the floating button and the mini player bar",
+                    keywords = listOf("mini player", "floating button", "progress ring", "now playing"),
+                    icon = Icons.Filled.SmartDisplay,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Player & Controls",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "appearance.reactive_lyrics_bounce",
+                    title = "Bouncing lyrics",
+                    subtitle = "Active lyrics pulse and bounce in sync with playing audio",
+                    keywords = listOf(
+                        "bouncing lyrics", "lyrics bounce", "reactive lyrics", "beat sync", "pulse",
+                        "music sync lyrics", "animated lyrics", "bounce"
+                    ),
+                    icon = Icons.Filled.AutoAwesome,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Lyrics Studio",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "appearance.auto_hide_player_controls",
+                    title = "Auto-hide top & status bar",
+                    subtitle = "Fade the top bar after 4 seconds. Double-tap to hide the dock or triple-tap to hide all controls.",
+                    keywords = listOf(
+                        "auto hide", "autohide", "hide controls", "hide player icons", "top bar",
+                        "status bar", "battery", "notification", "immersive player", "4 seconds", "double tap", "tap to show"
+                    ),
+                    icon = Icons.Filled.Visibility,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Player & Controls",
                     type = EntryType.TOGGLE,
                 )
             )
@@ -760,7 +909,24 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.primaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
                     parentTab = SettingsTab.APPEARANCE,
-                    section = "Experimental & Features",
+                    section = "Player & Controls",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "appearance.general_youtube_videos",
+                    title = "General YouTube Watch",
+                    subtitle = "Unlock separate ad-free Watch tab & Videos search for creator channels, podcasts & links",
+                    keywords = listOf(
+                        "general youtube", "creator videos", "watch section", "watch tab", "videos search",
+                        "podcasts", "sponsorblock", "pip video", "4k video", "ad free youtube",
+                    ),
+                    icon = Icons.Filled.SmartDisplay,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Player & Controls",
                     type = EntryType.TOGGLE,
                 )
             )
@@ -925,6 +1091,37 @@ object SettingsSearchIndex {
                     type = EntryType.ACTION,
                 )
             )
+            add(
+                SettingsEntry(
+                    id = "services.discord",
+                    title = "Discord Rich Presence",
+                    subtitle = "Share playing song, album art & quality status on your Discord profile",
+                    keywords = listOf(
+                        "discord", "rich presence", "rpc", "listening status", "discord status",
+                        "playing", "activity", "profile card"
+                    ),
+                    icon = Icons.Filled.Headphones,
+                    iconContainer = { Color(0xFF5865F2).copy(alpha = 0.16f) },
+                    iconTint = { Color(0xFF5865F2) },
+                    parentTab = SettingsTab.DISCORD,
+                    section = "Discord Rich Presence",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "services.discord_status",
+                    title = "Discord RPC Connection",
+                    subtitle = "Inspect Discord RPC connection state, retry handshake & launch Discord",
+                    keywords = listOf("discord rpc", "discord connect", "discord fix", "discord offline"),
+                    icon = Icons.Filled.CloudSync,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.DISCORD,
+                    section = "Discord Rich Presence",
+                    type = EntryType.ACTION,
+                )
+            )
 
             // ==========================================
             // TAB: NOTIFICATION SCROBBLER
@@ -1048,7 +1245,7 @@ object SettingsSearchIndex {
                     iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
                     parentTab = SettingsTab.LIBRARY,
-                    section = "Imports & Addons",
+                    section = "Provider Modules & Addons",
                     type = EntryType.ACTION,
                 )
             )

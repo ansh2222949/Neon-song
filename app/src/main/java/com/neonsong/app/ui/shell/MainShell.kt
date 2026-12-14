@@ -1,5 +1,8 @@
 package com.neonsong.app.ui.shell
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -12,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -47,6 +51,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -86,6 +91,7 @@ import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import com.neonsong.app.R
 import com.neonsong.app.ui.common.ArtworkPaletteCache
 import com.neonsong.app.ui.common.ExpressiveMotion
@@ -108,10 +114,15 @@ import com.neonsong.app.ui.theme.isLiquidGlassBackdropSupported
 import com.neonsong.app.ui.theme.liquidGlassChrome
 import com.neonsong.app.ui.theme.liquidGlassSource
 import com.neonsong.app.ui.theme.neonGlassSurface
+import com.neonsong.app.ui.theme.neonSpecularRim
 import com.neonsong.app.ui.theme.neonTactileClick
 import com.neonsong.app.ui.theme.rememberLayerBackdrop
 import com.neonsong.app.util.LocalHapticManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.neonsong.app.ui.theme.GlassIconActionButton as IconButton
@@ -120,8 +131,14 @@ import com.neonsong.app.ui.theme.GlassIconActionButton as IconButton
 @HiltViewModel
 class MainShellViewModel @Inject constructor(
     val appUpdateManager: com.neonsong.app.data.update.AppUpdateManager,
+    settingsPreferences: com.neonsong.app.data.local.SettingsPreferences,
 ) : ViewModel() {
     val updateInfo = appUpdateManager.updateInfo
+
+    val generalYouTubeVideosEnabled = settingsPreferences.settings
+        .map { it.generalYouTubeVideosEnabled }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun dismissUpdate(version: String) {
         appUpdateManager.dismissUpdate(version)
@@ -138,6 +155,7 @@ class MainShellViewModel @Inject constructor(
 
 private enum class MainTab(val labelRes: Int) {
     FEED(R.string.nav_feed),
+    WATCH(R.string.nav_watch),
     STATS(R.string.nav_stats),
     PLAYLISTS(R.string.nav_playlists),
 }
@@ -182,14 +200,34 @@ fun MainShell(
     onOpenGenerator: () -> Unit = {},
     onOpenNewReleases: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenWatchVideo: (videoId: String, title: String?, channel: String?, thumbnailUrl: String?) -> Unit = { _, _, _, _ -> },
+    onOpenWatchShort: (videoId: String, title: String?, channel: String?, thumbnailUrl: String?) -> Unit = onOpenWatchVideo,
+    onOpenWatchChannel: (channelIdOrUrl: String, name: String, avatarUrl: String?) -> Unit = { _, _, _ -> },
+    onOpenWatchPlaylist: (playlistId: String, title: String?) -> Unit = { _, _ -> },
+    onOpenYouTubeLogin: () -> Unit = {},
     mainShellViewModel: MainShellViewModel = hiltViewModel(),
 ) {
-    val tabs = MainTab.entries
+    val isWatchEnabled by mainShellViewModel.generalYouTubeVideosEnabled.collectAsStateWithLifecycle()
+    val tabs = remember(isWatchEnabled) {
+        if (isWatchEnabled) {
+            listOf(MainTab.FEED, MainTab.WATCH, MainTab.STATS, MainTab.PLAYLISTS)
+        } else {
+            listOf(MainTab.FEED, MainTab.STATS, MainTab.PLAYLISTS)
+        }
+    }
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(pagerState.currentPage) }
+    LaunchedEffect(tabs.size) {
+        if (selectedTabIndex >= tabs.size) {
+            selectedTabIndex = 0
+        }
+        if (pagerState.currentPage >= tabs.size) {
+            pagerState.scrollToPage(selectedTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)))
+        }
+    }
     LaunchedEffect(pagerState.settledPage) {
         if (selectedTabIndex != pagerState.settledPage) {
             selectedTabIndex = pagerState.settledPage
@@ -213,7 +251,7 @@ fun MainShell(
     val targetBottomPadding = navBarBottom + dockHeight + miniPlayerHeight + 24.dp
     val animatedBottomPadding by animateDpAsState(
         targetValue = targetBottomPadding,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+        animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
         label = "bottomChromePadding"
     )
 
@@ -239,7 +277,16 @@ fun MainShell(
                     val isCurrent by remember(page) {
                         derivedStateOf { pagerState.currentPage == page }
                     }
+                    val isStatsVisible by remember(page) {
+                        derivedStateOf { pagerState.currentPage == page && selectedTabIndex == page }
+                    }
                     PredictiveBackScreen(
+                        modifier = Modifier.graphicsLayer {
+                            val distance = kotlin.math.abs(pagerState.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
+                            alpha = 1f - 0.48f * distance
+                            scaleX = 1f - 0.035f * distance
+                            scaleY = scaleX
+                        },
                         enabled = isCurrent && tabs[page] != MainTab.FEED,
                         onBack = {
                             scope.launch {
@@ -261,7 +308,16 @@ fun MainShell(
                                 onOpenNewReleases = onOpenNewReleases,
                                 onOpenDownloads = onOpenDownloads,
                             )
+                            MainTab.WATCH -> com.neonsong.app.ui.watch.YouTubeWatchScreen(
+                                onOpenVideo = onOpenWatchVideo,
+                                onOpenShort = onOpenWatchShort,
+                                onOpenChannel = onOpenWatchChannel,
+                                onOpenPlaylist = onOpenWatchPlaylist,
+                                onOpenYouTubeLogin = onOpenYouTubeLogin,
+                                isVisible = isCurrent,
+                            )
                             MainTab.STATS -> HomeScreen(
+                                isVisible = isStatsVisible,
                                 onOpenSettings = onOpenSettings,
                                 onOpenSearch = onOpenSearch,
                                 onOpenDiscover = onOpenDiscover,
@@ -427,13 +483,14 @@ private fun FloatingNavBar(
     val isGlassActive = liquidGlass && backdrop != null && isLiquidGlassBackdropSupported()
     val fallbackPrimary = MaterialTheme.colorScheme.primary
     val density = LocalDensity.current
-    val shadowPx = with(density) { (if (isDark) 18.dp else 12.dp).toPx() }
+    val fullDark = com.neonsong.app.ui.theme.LocalFullDarkAmoled.current
+    val shadowPx = if (fullDark) 0f else with(density) { (if (isDark) 18.dp else 12.dp).toPx() }
     val spotColor = Color.Black.copy(alpha = 0.50f)
 
-    val fallbackBg = remember(isDark) {
+    val fallbackBg = if (fullDark) Color.Black else remember(isDark) {
         (if (isDark) Color(0xFF14161D) else Color(0xFFFDFEFF)).copy(alpha = 0.90f)
     }
-    val fallbackBorder = remember(isDark) {
+    val fallbackBorder = if (fullDark) null else remember(isDark) {
         BorderStroke(
             0.9.dp,
             Brush.verticalGradient(
@@ -465,7 +522,7 @@ private fun FloatingNavBar(
             border = if (isGlassActive) null else fallbackBorder,
             modifier = Modifier
                 .weight(1f)
-                .widthIn(max = 310.dp)
+                .widthIn(max = if (tabs.size >= 4) 360.dp else 310.dp)
                 .height(62.dp)
                 .graphicsLayer {
                     shadowElevation = shadowPx
@@ -484,6 +541,10 @@ private fun FloatingNavBar(
                             backdrop = backdrop,
                         )
                     } else Modifier.neonGlassSurface(FloatingDockShape),
+                )
+                .neonSpecularRim(
+                    topHighlightAlpha = if (isDark) 0.38f else 0.72f,
+                    accentGlow = fallbackPrimary,
                 ),
         ) {
             Box(
@@ -519,12 +580,22 @@ private fun FloatingNavBar(
                             onDrawBehind {
                                 drawRoundRect(brush = fillBrush, cornerRadius = cornerRadius)
                                 drawRoundRect(brush = borderBrush, cornerRadius = cornerRadius, style = stroke)
+                                val pillW = 18.dp.toPx()
+                                val pillH = 2.5.dp.toPx()
+                                val pillX = (size.width - pillW) * 0.5f
+                                val pillY = size.height - pillH - 3.dp.toPx()
+                                drawRoundRect(
+                                    color = accent.copy(alpha = 0.92f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(pillX, pillY),
+                                    size = androidx.compose.ui.geometry.Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f),
+                                )
                             }
                         },
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     tabs.forEachIndexed { index, tab ->
@@ -586,13 +657,27 @@ private fun RowScope.LiquidNavTabItem(
             .weight(1f)
             .fillMaxHeight()
             .clip(CircleShape)
-            .neonTactileClick(pressedScale = 0.92f, onClick = onClick),
+            .graphicsLayer {
+                scaleX = scaleState.value
+                scaleY = scaleState.value
+                alpha = alphaState.value
+            }
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    hapticManager.click()
+                    onClick()
+                },
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = contentColor,
             modifier = Modifier.size(21.dp),
         )
@@ -614,7 +699,7 @@ private fun RowScope.LiquidNavTabItem(
 private fun LiquidSearchOrb(
     backdrop: LayerBackdrop?,
     fallbackBg: Color,
-    fallbackBorder: BorderStroke,
+    fallbackBorder: BorderStroke?,
     fallbackPrimary: Color,
     shadowPx: Float,
     spotColor: Color,
@@ -624,13 +709,13 @@ private fun LiquidSearchOrb(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1.0f,
-        animationSpec = NavItemScaleSpring,
+        targetValue = if (isPressed) 0.91f else 1.0f,
+        animationSpec = if (isPressed) ExpressiveMotion.FloatPressSpring else ExpressiveMotion.FloatReleaseSpring,
         label = "searchOrbScale",
     )
     val alphaState = animateFloatAsState(
-        targetValue = if (isPressed) 0.70f else 1.0f,
-        animationSpec = NavItemScaleSpring,
+        targetValue = if (isPressed) 0.72f else 1.0f,
+        animationSpec = ExpressiveMotion.FloatFluidSpring,
         label = "searchOrbAlpha",
     )
 
@@ -666,7 +751,14 @@ private fun LiquidSearchOrb(
                     )
                 } else Modifier.neonGlassSurface(CircleShape),
             )
-            .neonTactileClick(pressedScale = 0.92f, onClick = onClick),
+            .neonSpecularRim(
+                topHighlightAlpha = if (LocalIsDarkTheme.current) 0.40f else 0.74f,
+                accentGlow = fallbackPrimary,
+            )
+            .clickable(interactionSource = interactionSource, indication = null) {
+                hapticManager.click()
+                onClick()
+            },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
@@ -681,6 +773,7 @@ private fun LiquidSearchOrb(
 
 private fun MainTab.icon(): ImageVector = when (this) {
     MainTab.FEED -> Icons.Filled.Home
+    MainTab.WATCH -> Icons.Filled.SmartDisplay
     MainTab.STATS -> Icons.Filled.Leaderboard
     MainTab.PLAYLISTS -> Icons.AutoMirrored.Filled.QueueMusic
 }

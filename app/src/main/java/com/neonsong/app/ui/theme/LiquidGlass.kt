@@ -95,6 +95,8 @@ import com.kyant.backdrop.effects.colorControls
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
+import com.kyant.backdrop.shadow.InnerShadow
 import com.neonsong.app.ui.common.ArtworkPaletteCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -382,7 +384,7 @@ object LiquidGlassTheme {
 
     /**
      * Optical Fresnel rim gradient: bright overhead specular crest at top-left,
-     * subtle chromatic refraction along the mid-wall, and a secondary bottom-right bounce reflection.
+     * prism accent refraction along upper edges, shadow waist, and secondary bounce reflection.
      */
     fun borderBrush(
         isDark: Boolean,
@@ -392,23 +394,25 @@ object LiquidGlassTheme {
     ): Brush {
         val a = if (accent.isSpecified && accent != Color.Transparent) accent else Color.White
         val boost = pressBoost.coerceIn(0f, 1f) * 0.24f
-        val topLeftAlpha = (if (isDark) 0.52f else 0.82f) + boost
-        val upperMidAlpha = (if (isDark) 0.22f else 0.38f) + boost * 0.65f
-        val lowerMidAlpha = (if (isDark) 0.06f else 0.14f) + boost * 0.35f
-        val bottomBounceAlpha = (if (isDark) 0.24f else 0.44f) + boost * 0.85f
+        val topLeftAlpha = (if (isDark) 0.62f else 0.88f) + boost
+        val upperMidAlpha = (if (isDark) 0.30f else 0.44f) + boost * 0.65f
+        val waistAlpha = (if (isDark) 0.08f else 0.16f) + boost * 0.30f
+        val bottomBounceAlpha = (if (isDark) 0.32f else 0.50f) + boost * 0.85f
 
         return Brush.linearGradient(
             0.0f to Color.White.copy(alpha = topLeftAlpha.coerceAtMost(0.98f)),
-            0.28f to a.copy(alpha = upperMidAlpha.coerceAtMost(0.85f)),
-            0.68f to Color.White.copy(alpha = lowerMidAlpha.coerceAtMost(0.65f)),
-            1.0f to a.copy(alpha = bottomBounceAlpha.coerceAtMost(0.92f)),
+            0.22f to a.copy(alpha = upperMidAlpha.coerceAtMost(0.90f)),
+            0.58f to Color.White.copy(alpha = waistAlpha.coerceAtMost(0.68f)),
+            0.84f to a.copy(alpha = (bottomBounceAlpha * 0.78f).coerceAtMost(0.86f)),
+            1.0f to Color.White.copy(alpha = bottomBounceAlpha.coerceAtMost(0.94f)),
             start = Offset.Zero,
             end = Offset(size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f)),
         )
     }
 
     /**
-     * Inner meniscus depth gradient: brightens the top optical lip and adds subtle lower-edge thickness.
+     * Inner meniscus dome gradient: crisp convex top optical lip, translucent mid-body,
+     * and subtle lower internal refraction bounce.
      */
     fun specularSheenBrush(
         isDark: Boolean,
@@ -416,18 +420,18 @@ object LiquidGlassTheme {
         pressBoost: Float = 0f,
     ): Brush {
         val a = if (accent.isSpecified && accent != Color.Transparent) accent else Color.White
-        val boost = pressBoost.coerceIn(0f, 1f) * 0.06f
+        val boost = pressBoost.coerceIn(0f, 1f) * 0.08f
         return Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = (if (isDark) 0.16f else 0.32f) + boost),
-            0.18f to Color.White.copy(alpha = (if (isDark) 0.05f else 0.11f) + boost * 0.5f),
-            0.55f to Color.Transparent,
-            0.88f to a.copy(alpha = if (isDark) 0.02f else 0.04f),
-            1.0f to a.copy(alpha = (if (isDark) 0.06f else 0.10f) + boost * 0.5f),
+            0.0f to Color.White.copy(alpha = (if (isDark) 0.20f else 0.38f) + boost),
+            0.14f to Color.White.copy(alpha = (if (isDark) 0.07f else 0.14f) + boost * 0.5f),
+            0.46f to Color.Transparent,
+            0.84f to a.copy(alpha = if (isDark) 0.03f else 0.05f),
+            1.0f to a.copy(alpha = (if (isDark) 0.09f else 0.12f) + boost * 0.6f),
         )
     }
 
     /**
-     * Soft inner thickness bevel that gives glass pills and cards 3D curvature.
+     * Sculpted inner thickness bevel that gives glass pills and cards 3D dome curvature.
      */
     fun innerBevelBrush(
         isDark: Boolean,
@@ -435,13 +439,13 @@ object LiquidGlassTheme {
         accent: Color = Color.Unspecified,
     ): Brush {
         val topCatch = if (accent.isSpecified && accent != Color.Transparent) {
-            androidx.compose.ui.graphics.lerp(Color.White, accent, 0.18f)
+            androidx.compose.ui.graphics.lerp(Color.White, accent, 0.22f)
         } else Color.White
         return Brush.linearGradient(
-            0.0f to topCatch.copy(alpha = if (isDark) 0.16f else 0.32f),
-            0.32f to Color.Transparent,
-            0.78f to Color.Black.copy(alpha = if (isDark) 0.10f else 0.03f),
-            1.0f to Color.Black.copy(alpha = if (isDark) 0.28f else 0.08f),
+            0.0f to topCatch.copy(alpha = if (isDark) 0.22f else 0.38f),
+            0.28f to Color.Transparent,
+            0.74f to Color.Black.copy(alpha = if (isDark) 0.14f else 0.04f),
+            1.0f to Color.Black.copy(alpha = if (isDark) 0.34f else 0.10f),
             start = Offset.Zero,
             end = Offset(0f, size.height.coerceAtLeast(1f)),
         )
@@ -592,7 +596,7 @@ fun Modifier.liquidGlassSurface(
     val fallbackPrimary = MaterialTheme.colorScheme.primary
     val hasExplicitAccent = accentTint.isSpecified && accentTint != Color.Transparent
 
-    val surfaceModifier = this
+    val surfaceModifier = if (LocalFullDarkAmoled.current) clip(shape).background(Color.Black) else this
         .clip(shape)
         .drawWithCache {
             // Read live song palette inside drawWithCache so track changes never recompose the UI tree.
@@ -705,6 +709,7 @@ fun LiquidGlassButton(
                 onClick = if (enabled) onClick else null,
                 interaction = interaction,
             )
+            .neonSpecularRim(topHighlightAlpha = 0.34f, accentGlow = resolvedAccent)
             .padding(contentPadding),
         contentAlignment = Alignment.Center,
     ) {
@@ -737,6 +742,7 @@ fun LiquidGlassIconButton(
                 interactive = false,
                 onClick = null,
             )
+            .neonSpecularRim(topHighlightAlpha = 0.32f, accentGlow = resolvedAccent)
             .bounceClick(
                 enabled = enabled,
                 scaleDown = 0.90f,
@@ -1022,6 +1028,7 @@ fun Modifier.drawInteractiveGlass(
     interaction: GlassInteraction?,
     pressedScale: Float = 0.982f,
     highlight: Highlight = DefaultHighlight,
+    innerShadow: InnerShadow? = null,
     blurScale: Float = 1f,
     lensIntensity: Float = 1f,
     minScrim: Float = 0.14f,
@@ -1035,13 +1042,14 @@ fun Modifier.drawInteractiveGlass(
             backdrop = backdrop,
             shape = { shape },
             highlight = { highlight },
+            innerShadow = { innerShadow },
             effects = {
                 val l = (luminanceAnimation * 2f - 1f).let { sign(it) * it * it }
                 vibrancy()
                 colorControls(
-                    brightness = if (isDark) 0.045f else 0.06f,
-                    contrast = 1.05f,
-                    saturation = 1.58f,
+                    brightness = if (isDark) 0.055f else 0.065f,
+                    contrast = 1.07f,
+                    saturation = 1.66f,
                 )
                 val baseBlurPx = if (l > 0f) {
                     lerp(14f.dp.toPx(), 24f.dp.toPx(), l)
@@ -1052,9 +1060,14 @@ fun Modifier.drawInteractiveGlass(
 
                 if (lensIntensity > 0.05f) {
                     val minDim = size.minDimension.coerceAtLeast(1f)
-                    val edgeWidth = (minDim * 0.24f * lensIntensity).coerceAtMost(minDim * 0.48f)
-                    val refractionDepth = (minDim * 0.46f * lensIntensity).coerceAtMost(minDim * 0.65f)
-                    lens(edgeWidth, refractionDepth, false)
+                    val edgeWidth = (minDim * 0.26f * lensIntensity).coerceAtMost(minDim * 0.48f)
+                    val refractionDepth = (minDim * 0.48f * lensIntensity).coerceAtMost(minDim * 0.65f)
+                    lens(
+                        refractionHeight = edgeWidth,
+                        refractionAmount = refractionDepth,
+                        depthEffect = true,
+                        chromaticAberration = lensIntensity >= 0.70f,
+                    )
                 }
             },
             onDrawBackdrop = { drawBackdrop ->
@@ -1450,7 +1463,23 @@ fun Modifier.liquidGlassChrome(
     if (useLiveBackdrop && backdrop != null) {
         val isDark = LocalIsDarkTheme.current
         val interaction = if (profile.interactive) rememberGlassInteraction(interactionSource) else null
-        val highlight = remember(resolvedBorderWidth) { Highlight(width = resolvedBorderWidth) }
+        val highlight = remember(resolvedBorderWidth, isDark) {
+            Highlight(
+                width = resolvedBorderWidth,
+                alpha = if (isDark) 0.85f else 0.95f,
+                style = HighlightStyle.Default,
+            )
+        }
+        val innerShadow = remember(isDark, profile.lensIntensity) {
+            if (profile.lensIntensity >= 0.70f) {
+                InnerShadow(
+                    radius = if (isDark) 8.dp else 6.dp,
+                    alpha = if (isDark) 0.24f else 0.12f,
+                )
+            } else {
+                null
+            }
+        }
         return this.drawInteractiveGlass(
             isDark = isDark,
             backdrop = backdrop,
@@ -1460,6 +1489,7 @@ fun Modifier.liquidGlassChrome(
             interaction = interaction,
             pressedScale = if (interactionSource != null) 1f else 0.982f,
             highlight = highlight,
+            innerShadow = innerShadow,
             blurScale = profile.blurScale,
             lensIntensity = profile.lensIntensity,
             minScrim = profile.minScrim,

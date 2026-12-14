@@ -1,30 +1,17 @@
 package com.neonsong.app.data.music
 
-import android.net.Uri
-import android.os.SystemClock
-import com.neonsong.app.data.local.AppLanguage
 import com.neonsong.app.data.local.SettingsPreferences
-import com.neonsong.app.data.local.appLocale
-import java.util.Locale
-import com.neonsong.app.data.music.potoken.BotGuardTokenGenerator
 import com.neonsong.app.data.ytmusic.YtMusicAuthManager
 import com.neonsong.app.data.ytmusic.YtConnection
 import com.neonsong.app.util.cancellableRunCatching
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -36,22 +23,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.random.Random
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,6 +42,18 @@ data class YouTubeMusicTrack(
     val album: String? = null,
     val artworkUrl: String? = null,
     val durationSeconds: Int? = null,
+    val channelId: String? = null,
+    val isVerifiedArtistChannel: Boolean = false,
+    val isOfficialMusicVideo: Boolean = false,
+    val isAudioArtTrack: Boolean = false,
+    val isShortForm: Boolean = false,
+    val albumBrowseId: String? = null,
+)
+
+data class CounterpartVideoInfo(
+    val videoId: String,
+    val isOfficialMusicVideo: Boolean,
+    val artistChannelId: String? = null,
 )
 
 enum class YouTubeMusicEntityKind { ARTIST, ALBUM }
@@ -192,75 +184,101 @@ class InnerTubeMusicApi @Inject constructor(
     private val innerTubeXExtractor: InnerTubeXStreamExtractor,
     private val ytAuth: YtMusicAuthManager,
     private val settingsPreferences: SettingsPreferences,
+    private val trafficGuard: InnerTubeTrafficGuard,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val configMutex = Mutex()
     private val matchCache = ConcurrentHashMap<String, YouTubeMusicTrack>()
-    private val streamCache = ConcurrentHashMap<StreamCacheKey, CachedStream>()
-    private val activeStreamRequests = ConcurrentHashMap<String, SharedStreamRequest>()
-    private val apiScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + containedAudioResolutionFailure(STREAM_LOG_TAG),
-    )
-    private val failedClientsUntil = ConcurrentHashMap<String, Long>()
-    private val lastResolvedStreams = ConcurrentHashMap<String, YouTubeAudioStream>()
-    @Volatile private var lastSuccessfulClientName: String? = null
-    @Volatile private var cachedAuthScopeKey: Pair<Long, String>? = null
-    @Volatile private var cachedAuthScopeValue: String = ANONYMOUS_AUTH_SCOPE
-    @Volatile private var webConfig: WebConfig? = null
-    @Volatile private var webConfigRetryAfterMs: Long = 0L
-
-    fun invalidateCache(videoId: String) {
-        streamCache.keys.removeIf { it.videoId == videoId }
-        lastResolvedStreams.entries.removeIf { it.value.videoId == videoId }
-        activeStreamRequests.entries.removeIf { (key, request) ->
-            if (!key.startsWith("$videoId|")) return@removeIf false
-            request.deferred.cancel()
-            true
-        }
-        matchCache.values.removeIf { it.videoId == videoId }
-        streamExtractor.invalidateCache(videoId)
+    @Volatile private var cachedHomeRoot: CachedHomeRoot? = null
+    private val inFlightHomeRoots = ConcurrentHashMap<String, Deferred<JsonObject>>()
+    @Volatile private var cachedTasteSignals: CachedTasteSignals? = null
+    private val inFlightTasteRequests = ConcurrentHashMap<String, Deferred<YtMusicTasteSignals>>()
+    private val preferredLikedBrowseIdByAccount = ConcurrentHashMap<String, String>()
+    @Volatile private var cachedNewReleases: CachedNewReleases? = null
+    private val inFlightNewReleases = ConcurrentHashMap<String, Deferred<List<YouTubePlaylistSummary>>>()
+    @Volatile private var cachedCharts: CachedCharts? = null
+    private val inFlightCharts = ConcurrentHashMap<String, Deferred<List<YouTubeMusicTrack>>>()
+    private val artistPageCache = object : LinkedHashMap<String, Pair<Long, com.neonsong.app.data.model.ArtistPageData>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, com.neonsong.app.data.model.ArtistPageData>>): Boolean = size > 64
     }
+    private val inFlightArtistPages = ConcurrentHashMap<String, Deferred<com.neonsong.app.data.model.ArtistPageData?>>()
+    private val albumPageCache = object : LinkedHashMap<String, Pair<Long, com.neonsong.app.data.model.AlbumPageData>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, com.neonsong.app.data.model.AlbumPageData>>): Boolean = size > 64
+    }
+    private val inFlightAlbumPages = ConcurrentHashMap<String, Deferred<com.neonsong.app.data.model.AlbumPageData?>>()
+    private val entitySearchCache = object : LinkedHashMap<String, CachedEntitySearch>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntitySearch>): Boolean = size > 128
+    }
+    private val inFlightEntitySearches = ConcurrentHashMap<String, Deferred<List<YouTubeMusicEntity>>>()
+
+    private val sessionConfig = InnerTubeSessionConfig(
+        http = http,
+        json = json,
+        ytAuth = ytAuth,
+        settingsPreferences = settingsPreferences,
+        trafficGuard = trafficGuard,
+    )
+    private val streamResolver = InnerTubeStreamResolver(
+        http = http,
+        streamExtractor = streamExtractor,
+        innerTubeXExtractor = innerTubeXExtractor,
+        ytAuth = ytAuth,
+        trafficGuard = trafficGuard,
+        sessionConfig = sessionConfig,
+        onInvalidateMatchCache = { videoId -> matchCache.values.removeIf { it.videoId == videoId } },
+    )
+
+    init {
+        trafficGuard.addSessionResetListener {
+            sessionConfig.resetSession()
+            invalidateFeedCaches()
+        }
+    }
+
+    /** Clears feed/browse/search TTL caches on explicit pull-to-refresh or session reset. */
+    fun invalidateFeedCaches() {
+        cachedHomeRoot = null
+        cachedTasteSignals = null
+        cachedNewReleases = null
+        cachedCharts = null
+        synchronized(artistPageCache) { artistPageCache.clear() }
+        synchronized(albumPageCache) { albumPageCache.clear() }
+        synchronized(entitySearchCache) { entitySearchCache.clear() }
+    }
+
+    fun isBackgroundPrefetchPaused(): Boolean = sessionConfig.isBackgroundPrefetchPaused()
+
+    fun invalidateCache(videoId: String) = streamResolver.invalidateCache(videoId)
 
     /** Marks the exact extractor/client that produced a rejected URL, then
      * clears its state so the next attempt cannot pick the same stale result. */
-    fun reportPlaybackFailure(videoId: String, rejected: YouTubeAudioStream? = null) {
-        val stream = rejected ?: lastResolvedStreams[resolutionKey(videoId, playbackAuthScope())]
-        if (stream != null && stream.clientProfile != NEWPIPE_SOURCE) {
-            failedClientsUntil[clientFailureKey(videoId, stream.clientProfile, stream.authScope)] =
-                System.currentTimeMillis() + CLIENT_COOLDOWN_MS
-            if (stream.clientProfile.startsWith("INNERTUBEX:")) {
-                innerTubeXExtractor.reportPlaybackFailure(videoId, stream.authScope, stream.clientProfile)
-            }
-        }
-        streamCache.keys.removeIf { key ->
-            key.videoId == videoId && (stream == null || key.matches(stream))
-        }
-        lastResolvedStreams.entries.removeIf { it.value.videoId == videoId }
-        activeStreamRequests.entries.removeIf { (key, request) ->
-            if (!key.startsWith("$videoId|")) return@removeIf false
-            request.deferred.cancel()
-            true
-        }
-        if (stream == null || stream.clientProfile == NEWPIPE_SOURCE) {
-            streamExtractor.invalidatePlayerState(videoId)
-        } else {
-            streamExtractor.invalidateCache(videoId)
-        }
-    }
+    fun reportPlaybackFailure(videoId: String, rejected: YouTubeAudioStream? = null) =
+        streamResolver.reportPlaybackFailure(videoId, rejected)
 
     /** Proactively resolves and seeds the in-memory stream cache in the background */
-    fun prefetchStream(videoId: String) {
-        if (videoId.isBlank()) return
-        apiScope.launch {
-            try {
-                resolveAudioStream(videoId)
-            } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                // Prefetch is opportunistic; foreground playback resolves again.
-            }
-        }
-    }
+    fun prefetchStream(videoId: String) = streamResolver.prefetchStream(videoId)
+
+    /** Instant in-memory stream peek for 0ms playback (Desktop way). Returns null if not cached/fresh. */
+    fun peekCachedStream(videoId: String): YouTubeAudioStream? = streamResolver.peekCachedStream(videoId)
+
+    /** Resolves and byte-probes an expiring googlevideo URL immediately before use. */
+    suspend fun resolveAudioStream(videoId: String): YouTubeAudioStream =
+        streamResolver.resolveAudioStream(videoId)
+
+    suspend fun resolveAudioStream(videoId: String, isPrefetch: Boolean): YouTubeAudioStream =
+        streamResolver.resolveAudioStream(videoId, isPrefetch)
+
+    /**
+     * Download-only NewPipe extraction preferring the Opus (WebM) rendition, which
+     * the download pipeline remuxes losslessly into a fully tagged .opus file.
+     * No fallback to [resolveAudioStream]: the download path already tried it.
+     */
+    suspend fun resolveDownloadStream(videoId: String): YouTubeAudioStream =
+        streamResolver.resolveDownloadStream(videoId)
+
+    /** Warms cached Music web config + www.youtube.com webVisitorData without blocking startup. */
+    suspend fun preWarmPlayback() = sessionConfig.preWarmPlayback()
+
+    fun getEffectiveHlGl(): Pair<String, String> = sessionConfig.getEffectiveHlGl()
 
     fun extractPlaylistId(input: String): String {
         val clean = input.trim()
@@ -309,16 +327,16 @@ class InnerTubeMusicApi @Inject constructor(
             return@withContext null
         }
         val isLiked = com.neonsong.app.data.playlist.PlaylistImportManager.isYtLikedId(rawId)
-        val header = playlistHeader(root)
-        val title = extractTitleFromHeader(header, root)
+        val header = InnerTubeResponseParsers.playlistHeader(root)
+        val title = InnerTubeResponseParsers.extractTitleFromHeader(header, root)
             ?: if (isLiked) "Liked Music" else null
 
         val author = header?.obj("subtitle")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
             ?: header?.obj("straplineTextOne")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-            ?: findFirstAuthor(header)
+            ?: InnerTubeResponseParsers.findFirstAuthor(header)
             ?: if (isLiked) "YouTube Music" else null
 
-        val artworkUrl = extractArtworkFromHeader(header, root)
+        val artworkUrl = InnerTubeResponseParsers.extractArtworkFromHeader(header, root)
 
         val trackLimit = maxTracks?.coerceAtLeast(1)
         val songs = mutableListOf<YouTubeMusicTrack>()
@@ -326,12 +344,12 @@ class InnerTubeMusicApi @Inject constructor(
             (root as? JsonObject)?.obj("currentVideoEndpoint") != null
         val playlistPage = browseId.startsWith("VL") && !isNextResponse
         fun trackContainers(page: JsonElement): List<JsonElement> =
-            if (playlistPage) playlistTrackContainers(page) else listOf(page)
+            if (playlistPage) InnerTubeResponseParsers.playlistTrackContainers(page) else listOf(page)
         val initialContainers = trackContainers(root)
         val initialSongs = if (initialContainers.isNotEmpty()) {
-            initialContainers.flatMap(::parseSongRenderers).ifEmpty { parseSongRenderers(root) }
+            initialContainers.flatMap(InnerTubeResponseParsers::parseSongRenderers).ifEmpty { InnerTubeResponseParsers.parseSongRenderers(root) }
         } else {
-            parseSongRenderers(root)
+            InnerTubeResponseParsers.parseSongRenderers(root)
         }.distinctBy { it.videoId }.let { parsed ->
             trackLimit?.let { parsed.take(it) } ?: parsed
         }
@@ -350,8 +368,8 @@ class InnerTubeMusicApi @Inject constructor(
         // purpose (60k tracks) — it only exists to bound a pathological loop.
         fun continuation(containers: List<JsonElement>, pageJson: JsonElement): String? =
             containers.firstNotNullOfOrNull {
-                if (playlistPage) playlistTrackContinuationToken(it) else genericContinuationToken(it)
-            } ?: genericContinuationToken(pageJson)
+                if (playlistPage) InnerTubeResponseParsers.playlistTrackContinuationToken(it) else InnerTubeResponseParsers.genericContinuationToken(it)
+            } ?: InnerTubeResponseParsers.genericContinuationToken(pageJson)
         var token = continuation(containers, root)
         if ((trackLimit != null || progressive) && songs.isNotEmpty()) {
             onPageLoaded?.invoke(songs.toList())
@@ -386,9 +404,9 @@ class InnerTubeMusicApi @Inject constructor(
             }
             val pageContainers = trackContainers(nextPage)
             val pageSongs = if (pageContainers.isNotEmpty()) {
-                pageContainers.flatMap(::parseSongRenderers)
+                pageContainers.flatMap(InnerTubeResponseParsers::parseSongRenderers)
             } else {
-                parseSongRenderers(nextPage)
+                InnerTubeResponseParsers.parseSongRenderers(nextPage)
             }
             if (pageSongs.isEmpty()) {
                 android.util.Log.w(
@@ -440,29 +458,29 @@ class InnerTubeMusicApi @Inject constructor(
             else -> "VL$rawId"
         }
         val root = fetchPlaylistRoot(browseId)?.first ?: return@withContext null
-        extractArtworkFromHeader(playlistHeader(root), root)
-            ?: parseSongRenderers(root).firstNotNullOfOrNull { it.artworkUrl?.takeIf(String::isNotBlank) }
+        InnerTubeResponseParsers.extractArtworkFromHeader(InnerTubeResponseParsers.playlistHeader(root), root)
+            ?: InnerTubeResponseParsers.parseSongRenderers(root).firstNotNullOfOrNull { it.artworkUrl?.takeIf(String::isNotBlank) }
     }
 
     private suspend fun fetchPlaylistRoot(browseId: String): Pair<JsonElement, Boolean>? {
         val isLiked = com.neonsong.app.data.playlist.PlaylistImportManager.isYtLikedId(browseId)
         if (ytAuth.connection.value.isConnected) {
             cancellableRunCatching { browseRoot(browseId, authenticated = true) }.getOrNull()?.let {
-                if (parseSongRenderers(it).isNotEmpty()) return it to true
+                if (InnerTubeResponseParsers.parseSongRenderers(it).isNotEmpty()) return it to true
             }
             if (isLiked) {
                 cancellableRunCatching { browseRoot("FEmusic_liked_videos", authenticated = true) }.getOrNull()?.let {
-                    if (parseSongRenderers(it).isNotEmpty()) return it to true
+                    if (InnerTubeResponseParsers.parseSongRenderers(it).isNotEmpty()) return it to true
                 }
                 if (browseId != "LM") {
                     cancellableRunCatching { browseRoot("LM", authenticated = true) }.getOrNull()?.let {
-                        if (parseSongRenderers(it).isNotEmpty()) return it to true
+                        if (InnerTubeResponseParsers.parseSongRenderers(it).isNotEmpty()) return it to true
                     }
                 }
             }
         }
         cancellableRunCatching { browseRoot(browseId, authenticated = false) }.getOrNull()?.let {
-            if (parseSongRenderers(it).isNotEmpty()) return it to false
+            if (InnerTubeResponseParsers.parseSongRenderers(it).isNotEmpty()) return it to false
         }
         // RDCLAK / RD-prefixed IDs (radio/mix) or Liked Music fall back to the "next" endpoint
         if (browseId.startsWith("RDCLAK") || browseId.startsWith("RD") || isLiked) {
@@ -480,11 +498,11 @@ class InnerTubeMusicApi @Inject constructor(
      * through the `next` endpoint when browse fails or returns no tracks.
      */
     private suspend fun fetchPlaylistViaNext(playlistId: String, authenticated: Boolean = false): JsonElement? {
-        val config = getWebConfig()
-        val root = post(
-            url = "$MUSIC_API/next?key=${config.apiKey}&prettyPrint=false",
+        val config = sessionConfig.getWebConfig()
+        val root = sessionConfig.post(
+            url = "$MUSIC_API/next?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = authenticated))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = authenticated))
                 put("playlistId", playlistId)
                 put("isAudioOnly", true)
             },
@@ -495,97 +513,19 @@ class InnerTubeMusicApi @Inject constructor(
             callTimeoutMs = RELATED_REQUEST_TIMEOUT_MS,
         )
         // Sanity-check: the response must contain at least one track renderer.
-        val hasTracks = parseSongRenderers(root).isNotEmpty()
+        val hasTracks = InnerTubeResponseParsers.parseSongRenderers(root).isNotEmpty()
         return if (hasTracks) root else null
-    }
-
-    private fun playlistHeader(root: JsonElement): JsonObject? {
-        val rootObj = root as? JsonObject ?: return findFirstHeaderRenderer(root)
-        val header = rootObj.obj("header")
-        return header?.obj("musicDetailHeaderRenderer")
-            ?: header?.obj("musicResponsiveHeaderRenderer")
-            ?: header?.obj("musicEditablePlaylistDetailHeaderRenderer")?.obj("header")?.obj("musicResponsiveHeaderRenderer")
-            ?: header?.obj("musicEditablePlaylistDetailHeaderRenderer")?.obj("header")?.obj("musicDetailHeaderRenderer")
-            ?: header?.obj("musicEditablePlaylistDetailHeaderRenderer")
-            ?: header?.obj("musicVisualHeaderRenderer")
-            ?: header?.obj("musicHeaderRenderer")
-            ?: header?.obj("playlistHeaderRenderer")
-            ?: findFirstHeaderRenderer(root)
-    }
-
-    private fun findFirstHeaderRenderer(root: JsonElement): JsonObject? {
-        val renderers = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveHeaderRenderer", renderers)
-        collectObjects(root, "musicDetailHeaderRenderer", renderers)
-        collectObjects(root, "musicEditablePlaylistDetailHeaderRenderer", renderers)
-        collectObjects(root, "musicVisualHeaderRenderer", renderers)
-        collectObjects(root, "musicHeaderRenderer", renderers)
-        return renderers.firstOrNull()
-    }
-
-    private fun extractTitleFromHeader(header: JsonObject?, root: JsonElement): String? {
-        if (header != null) {
-            val runsText = header.obj("title")?.array("runs")
-                ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                ?.trim()?.takeIf { it.isNotBlank() }
-            if (runsText != null) return runsText
-
-            val nestedHeader = header.obj("header")?.obj("musicResponsiveHeaderRenderer")
-                ?: header.obj("header")?.obj("musicDetailHeaderRenderer")
-                ?: header.obj("header")
-            if (nestedHeader != null) {
-                val nestedRuns = nestedHeader.obj("title")?.array("runs")
-                    ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                    ?.trim()?.takeIf { it.isNotBlank() }
-                if (nestedRuns != null) return nestedRuns
-            }
-
-            val simpleTitle = header.obj("title")?.string("simpleText")
-                ?: header.string("title")
-            if (!simpleTitle.isNullOrBlank()) return simpleTitle.trim()
-        }
-
-        val titles = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveHeaderRenderer", titles)
-        for (h in titles) {
-            val t = h.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }?.trim()
-            if (!t.isNullOrBlank()) return t
-        }
-        return null
-    }
-
-    private fun findFirstAuthor(header: JsonObject?): String? {
-        if (header == null) return null
-        return header.obj("subtitle")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-            ?: header.obj("straplineTextOne")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-            ?: header.obj("secondSubtitle")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-    }
-
-    private fun extractArtworkFromHeader(header: JsonObject?, root: JsonElement): String? {
-        if (header != null) {
-            extractThumbnailsUrl(header)?.let { return it }
-        }
-        val thumbObjects = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveHeaderRenderer", thumbObjects)
-        collectObjects(root, "musicDetailHeaderRenderer", thumbObjects)
-        collectObjects(root, "musicEditablePlaylistDetailHeaderRenderer", thumbObjects)
-        collectObjects(root, "musicVisualHeaderRenderer", thumbObjects)
-        collectObjects(root, "musicThumbnailRenderer", thumbObjects)
-        for (to in thumbObjects) {
-            extractThumbnailsUrl(to)?.let { return it }
-        }
-        return null
     }
 
     /** The account's own library playlists (FEmusic_liked_playlists). */
     suspend fun fetchLibraryPlaylists(): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         // Let the initial request failure propagate. Treating a network/auth
         // failure as a real empty library made valid playlists flash away.
-        val root = post(
-            url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
+        val root = sessionConfig.post(
+            url = "$MUSIC_API/browse?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
                 put("browseId", LIBRARY_PLAYLISTS_BROWSE_ID)
             },
             clientName = "WEB_REMIX",
@@ -594,67 +534,158 @@ class InnerTubeMusicApi @Inject constructor(
             authenticated = true,
         )
 
-        val summaries = parsePlaylistRenderers(root).toMutableList()
-        var token = genericContinuationToken(root)
+        val summaries = InnerTubeResponseParsers.parsePlaylistRenderers(root).toMutableList()
+        var token = InnerTubeResponseParsers.genericContinuationToken(root)
         val seenTokens = mutableSetOf<String>()
         var page = 0
         while (!token.isNullOrBlank() && page < 20 && seenTokens.add(token)) {
             val nextPage = cancellableRunCatching { browseContinuation(token, authenticated = true) }.getOrNull() ?: break
-            summaries += parsePlaylistRenderers(nextPage)
-            token = genericContinuationToken(nextPage)
+            summaries += InnerTubeResponseParsers.parsePlaylistRenderers(nextPage)
+            token = InnerTubeResponseParsers.genericContinuationToken(nextPage)
             page++
         }
         summaries.distinctBy { it.id }.filter { it.id.isNotBlank() }
     }
 
     /** Read-only signals and playable Home-feed candidates from a connected
-     * account. Each request is isolated so a missing surface cannot break the
-     * remaining signals or the normal recommendation fallback. */
+     * account. Coalesces overlapping requests (e.g. FeedRepository +
+     * TasteProfileProvider) and shares the cached/in-flight Home browse root. */
     suspend fun fetchTasteSignals(
         recentLimit: Int = 30,
         likedLimit: Int = 24,
         feedLimit: Int = 40,
     ): YtMusicTasteSignals = withContext(Dispatchers.IO) {
         if (!ytAuth.connection.value.isConnected) return@withContext YtMusicTasteSignals()
-        kotlinx.coroutines.coroutineScope {
-            val recent = async {
-                cancellableRunCatching { parseSongRenderers(browseRoot(YT_HISTORY_BROWSE_ID, authenticated = true)) }
-                    .getOrDefault(emptyList())
-                    .distinctBy { it.videoId }
-                    .take(recentLimit.coerceIn(0, 50))
+        val accountKey = sessionConfig.accountCacheKey()
+        val now = System.currentTimeMillis()
+        cachedTasteSignals?.let { cached ->
+            if (cached.accountKey == accountKey &&
+                now - cached.cachedAtMs < TASTE_SIGNALS_CACHE_TTL_MS &&
+                cached.recentLimit >= recentLimit &&
+                cached.likedLimit >= likedLimit &&
+                cached.feedLimit >= feedLimit
+            ) {
+                return@withContext YtMusicTasteSignals(
+                    recentTracks = cached.signals.recentTracks.take(recentLimit.coerceIn(0, 50)),
+                    likedTracks = cached.signals.likedTracks.take(likedLimit.coerceIn(0, 50)),
+                    feedTracks = cached.signals.feedTracks.take(feedLimit.coerceIn(0, 60)),
+                )
             }
-            val liked = async {
-                cancellableRunCatching {
-                    val root = cancellableRunCatching { browseRoot(YT_LIKED_BROWSE_ID, authenticated = true) }
-                        .getOrNull()?.takeIf { parseSongRenderers(it).isNotEmpty() }
-                        ?: browseRoot("FEmusic_liked_videos", authenticated = true)
-                    parseSongRenderers(root)
-                }
-                    .getOrDefault(emptyList())
-                    .distinctBy { it.videoId }
-                    .take(likedLimit.coerceIn(0, 50))
-            }
-            val feed = async {
-                cancellableRunCatching {
-                    parseHomeFeedSongs(browseRoot(YT_HOME_BROWSE_ID, authenticated = true))
-                }
-                    .getOrDefault(emptyList())
-                    .distinctBy { it.videoId }
-                    .take(feedLimit.coerceIn(0, 60))
-            }
-            YtMusicTasteSignals(
-                recentTracks = recent.await(),
-                likedTracks = liked.await(),
-                feedTracks = feed.await(),
-            )
         }
+
+        val reqRecent = maxOf(recentLimit.coerceIn(0, 50), 40)
+        val reqLiked = maxOf(likedLimit.coerceIn(0, 50), 40)
+        val reqFeed = maxOf(feedLimit.coerceIn(0, 60), 60)
+        val sharedDeferred = inFlightTasteRequests.computeIfAbsent(accountKey) {
+            lateinit var deferred: Deferred<YtMusicTasteSignals>
+            deferred = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                kotlinx.coroutines.coroutineScope {
+                    val recent = async {
+                        cancellableRunCatching { InnerTubeResponseParsers.parseSongRenderers(browseRoot(YT_HISTORY_BROWSE_ID, authenticated = true)) }
+                            .getOrDefault(emptyList())
+                            .distinctBy { it.videoId }
+                            .take(reqRecent)
+                    }
+                    val liked = async {
+                        cancellableRunCatching {
+                            val preferred = preferredLikedBrowseIdByAccount[accountKey]
+                            val root = when (preferred) {
+                                "NONE" -> null
+                                "FEmusic_liked_videos" -> cancellableRunCatching {
+                                    browseRoot("FEmusic_liked_videos", authenticated = true)
+                                }.getOrNull()
+                                else -> {
+                                    val primary = cancellableRunCatching {
+                                        browseRoot(YT_LIKED_BROWSE_ID, authenticated = true)
+                                    }.getOrNull()
+                                    if (primary != null && InnerTubeResponseParsers.parseSongRenderers(primary).isNotEmpty()) {
+                                        preferredLikedBrowseIdByAccount[accountKey] = YT_LIKED_BROWSE_ID
+                                        primary
+                                    } else {
+                                        val fallback = cancellableRunCatching {
+                                            browseRoot("FEmusic_liked_videos", authenticated = true)
+                                        }.getOrNull()
+                                        if (fallback != null && InnerTubeResponseParsers.parseSongRenderers(fallback).isNotEmpty()) {
+                                            preferredLikedBrowseIdByAccount[accountKey] = "FEmusic_liked_videos"
+                                            fallback
+                                        } else {
+                                            // Remember empty result only when primary responded cleanly with empty tracks.
+                                            if (primary != null && fallback != null) {
+                                                preferredLikedBrowseIdByAccount[accountKey] = "NONE"
+                                            }
+                                            fallback ?: primary
+                                        }
+                                    }
+                                }
+                            }
+                            if (root != null) InnerTubeResponseParsers.parseSongRenderers(root) else emptyList()
+                        }
+                            .getOrDefault(emptyList())
+                            .distinctBy { it.videoId }
+                            .take(reqLiked)
+                    }
+                    val feed = async {
+                        cancellableRunCatching {
+                            InnerTubeResponseParsers.parseHomeFeedSongs(fetchHomeRootCoalesced(authenticated = true))
+                        }
+                            .getOrDefault(emptyList())
+                            .distinctBy { it.videoId }
+                            .take(reqFeed)
+                    }
+                    YtMusicTasteSignals(
+                        recentTracks = recent.await(),
+                        likedTracks = liked.await(),
+                        feedTracks = feed.await(),
+                    ).also { result ->
+                        cachedTasteSignals = CachedTasteSignals(
+                            accountKey = accountKey,
+                            recentLimit = reqRecent,
+                            likedLimit = reqLiked,
+                            feedLimit = reqFeed,
+                            cachedAtMs = System.currentTimeMillis(),
+                            signals = result,
+                        )
+                    }
+                }
+            }
+            deferred.invokeOnCompletion {
+                inFlightTasteRequests.remove(accountKey, deferred)
+            }
+            deferred
+        }
+        sharedDeferred.start()
+        val full = sharedDeferred.await()
+        YtMusicTasteSignals(
+            recentTracks = full.recentTracks.take(recentLimit.coerceIn(0, 50)),
+            likedTracks = full.likedTracks.take(likedLimit.coerceIn(0, 50)),
+            feedTracks = full.feedTracks.take(feedLimit.coerceIn(0, 60)),
+        )
     }
 
     suspend fun fetchNewReleases(): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
-        cancellableRunCatching {
-            val root = browseRoot(YT_NEW_RELEASES_BROWSE_ID, authenticated = ytAuth.connection.value.isConnected)
-            parsePlaylistRenderers(root)
-        }.getOrDefault(emptyList())
+        val isAuth = ytAuth.connection.value.isConnected
+        val hlGl = getEffectiveHlGl()
+        val accountKey = if (isAuth) sessionConfig.accountCacheKey() else ANONYMOUS_AUTH_SCOPE
+        val cacheKey = "$isAuth|$accountKey|${hlGl.first}_${hlGl.second}"
+        val now = System.currentTimeMillis()
+        cachedNewReleases?.let { cached ->
+            if (cached.cacheKey == cacheKey && now - cached.cachedAtMs < FEED_METADATA_CACHE_TTL_MS) {
+                return@withContext cached.items
+            }
+        }
+        val deferred = inFlightNewReleases.computeIfAbsent(cacheKey) {
+            lateinit var job: Deferred<List<YouTubePlaylistSummary>>
+            job = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                val root = browseRoot(YT_NEW_RELEASES_BROWSE_ID, authenticated = isAuth)
+                InnerTubeResponseParsers.parsePlaylistRenderers(root).also { items ->
+                    cachedNewReleases = CachedNewReleases(cacheKey, System.currentTimeMillis(), items)
+                }
+            }
+            job.invokeOnCompletion { inFlightNewReleases.remove(cacheKey, job) }
+            job
+        }
+        deferred.start()
+        cancellableRunCatching { deferred.await() }.getOrDefault(emptyList())
     }
 
     data class NewReleasesBrowseBatch(
@@ -670,9 +701,9 @@ class InnerTubeMusicApi @Inject constructor(
         } else {
             browseRoot(YT_NEW_RELEASES_BROWSE_ID, authenticated = isAuth)
         }
-        val directTracks = (parseSongRenderers(root) + parseHomeFeedSongs(root)).distinctBy { it.videoId }
-        val albums = parsePlaylistRenderers(root)
-        val nextToken = genericContinuationToken(root)
+        val directTracks = (InnerTubeResponseParsers.parseSongRenderers(root) + InnerTubeResponseParsers.parseHomeFeedSongs(root)).distinctBy { it.videoId }
+        val albums = InnerTubeResponseParsers.parsePlaylistRenderers(root)
+        val nextToken = InnerTubeResponseParsers.genericContinuationToken(root)
         NewReleasesBrowseBatch(directTracks, albums, nextToken)
     }
 
@@ -684,32 +715,80 @@ class InnerTubeMusicApi @Inject constructor(
         } else {
             browseRoot("FEmusic_new_releases_albums", authenticated = isAuth)
         }
-        val albums = parsePlaylistRenderers(root)
-        val nextToken = genericContinuationToken(root)
+        val albums = InnerTubeResponseParsers.parsePlaylistRenderers(root)
+        val nextToken = InnerTubeResponseParsers.genericContinuationToken(root)
         albums to nextToken
     }
 
 
     suspend fun fetchCharts(): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
-        cancellableRunCatching {
-            val root = browseRoot(YT_CHARTS_BROWSE_ID, authenticated = false)
-            parseSongRenderers(root)
-        }.getOrDefault(emptyList())
+        val hlGl = getEffectiveHlGl()
+        val cacheKey = "${hlGl.first}_${hlGl.second}"
+        val now = System.currentTimeMillis()
+        cachedCharts?.let { cached ->
+            if (cached.cacheKey == cacheKey && now - cached.cachedAtMs < FEED_METADATA_CACHE_TTL_MS) {
+                return@withContext cached.tracks
+            }
+        }
+        val deferred = inFlightCharts.computeIfAbsent(cacheKey) {
+            lateinit var job: Deferred<List<YouTubeMusicTrack>>
+            job = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                val root = browseRoot(YT_CHARTS_BROWSE_ID, authenticated = false)
+                InnerTubeResponseParsers.parseSongRenderers(root).also { tracks ->
+                    cachedCharts = CachedCharts(cacheKey, System.currentTimeMillis(), tracks)
+                }
+            }
+            job.invokeOnCompletion { inFlightCharts.remove(cacheKey, job) }
+            job
+        }
+        deferred.start()
+        cancellableRunCatching { deferred.await() }.getOrDefault(emptyList())
+    }
+
+    private suspend fun fetchHomeRootCoalesced(authenticated: Boolean): JsonObject {
+        val hlGl = getEffectiveHlGl()
+        val accountKey = if (authenticated) sessionConfig.accountCacheKey() else ANONYMOUS_AUTH_SCOPE
+        val key = "$authenticated|$accountKey|${hlGl.first}_${hlGl.second}"
+        val now = System.currentTimeMillis()
+        cachedHomeRoot?.let { cached ->
+            if (cached.accountKey == key && cached.hlGl == hlGl && now - cached.cachedAtMs < HOME_ROOT_CACHE_TTL_MS) {
+                return cached.root
+            }
+        }
+        val deferred = inFlightHomeRoots.computeIfAbsent(key) {
+            lateinit var job: Deferred<JsonObject>
+            job = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                browseRoot(YT_HOME_BROWSE_ID, authenticated = authenticated).also { root ->
+                    cachedHomeRoot = CachedHomeRoot(
+                        accountKey = key,
+                        hlGl = hlGl,
+                        cachedAtMs = System.currentTimeMillis(),
+                        root = root,
+                    )
+                }
+            }
+            job.invokeOnCompletion {
+                inFlightHomeRoots.remove(key, job)
+            }
+            job
+        }
+        deferred.start()
+        return deferred.await()
     }
 
     suspend fun fetchHomeMixes(): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
         val isAuth = ytAuth.connection.value.isConnected
         cancellableRunCatching {
-            val root = browseRoot(YT_HOME_BROWSE_ID, authenticated = isAuth)
-            parsePlaylistRenderers(root)
+            val root = fetchHomeRootCoalesced(authenticated = isAuth)
+            InnerTubeResponseParsers.parsePlaylistRenderers(root)
         }.getOrDefault(emptyList())
     }
 
     suspend fun fetchHomeSongs(): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
         val isAuth = ytAuth.connection.value.isConnected
         cancellableRunCatching {
-            val root = browseRoot(YT_HOME_BROWSE_ID, authenticated = isAuth)
-            parseHomeFeedSongs(root)
+            val root = fetchHomeRootCoalesced(authenticated = isAuth)
+            InnerTubeResponseParsers.parseHomeFeedSongs(root)
         }.getOrDefault(emptyList())
     }
 
@@ -717,15 +796,53 @@ class InnerTubeMusicApi @Inject constructor(
         val isAuth = ytAuth.connection.value.isConnected
         val root = cancellableRunCatching {
             try {
-                browseRoot(YT_HOME_BROWSE_ID, authenticated = isAuth)
+                fetchHomeRootCoalesced(authenticated = isAuth)
             } catch (c: CancellationException) {
                 throw c
             } catch (error: Throwable) {
-                if (isAuth) browseRoot(YT_HOME_BROWSE_ID, authenticated = false) else throw error
+                if (isAuth) fetchHomeRootCoalesced(authenticated = false) else throw error
             }
         }.getOrNull()
 
-        if (root == null) emptyList() else cancellableRunCatching { parseHomeShelves(root) }.getOrDefault(emptyList())
+        if (root == null) emptyList() else cancellableRunCatching { InnerTubeResponseParsers.parseHomeShelves(root) }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Fetches the default YouTube Music Home page once and parses native shelves,
+     * chips, continuation token, mixes, and tracks from the single browse response.
+     */
+    suspend fun fetchHomeBundle(throwOnError: Boolean = false): HomeBrowseBundle = withContext(Dispatchers.IO) {
+        val isAuth = ytAuth.connection.value.isConnected
+        val rootResult = cancellableRunCatching {
+            try {
+                fetchHomeRootCoalesced(authenticated = isAuth)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (error: Throwable) {
+                if (isAuth) fetchHomeRootCoalesced(authenticated = false) else throw error
+            }
+        }
+        val root = if (throwOnError) rootResult.getOrThrow() else rootResult.getOrNull()
+        if (root == null) return@withContext HomeBrowseBundle()
+
+        val shelves = cancellableRunCatching { InnerTubeResponseParsers.parseHomeShelves(root) }.getOrDefault(emptyList())
+        val chips = cancellableRunCatching { InnerTubeResponseParsers.parseHomeChips(root) }.getOrDefault(emptyList())
+        val continuationToken = cancellableRunCatching { InnerTubeResponseParsers.parseHomeContinuationToken(root) }.getOrNull()
+        val mixes = cancellableRunCatching { InnerTubeResponseParsers.parsePlaylistRenderers(root) }.getOrDefault(emptyList())
+        val songs = if (isAuth) {
+            emptyList()
+        } else {
+            cancellableRunCatching { InnerTubeResponseParsers.parseHomeFeedSongs(root) }.getOrDefault(emptyList())
+        }
+        HomeBrowseBundle(
+            page = HomePage(
+                shelves = shelves,
+                chips = chips,
+                continuationToken = continuationToken,
+            ),
+            mixes = mixes,
+            songs = songs,
+        )
     }
 
     /**
@@ -733,31 +850,8 @@ class InnerTubeMusicApi @Inject constructor(
      * and continuation token for pagination. Reuses the existing shelf parser.
      * Uses the same authenticated/guest handling with automatic fallback to guest mode on auth failure.
      */
-    suspend fun fetchHomePage(throwOnError: Boolean = false): HomePage = withContext(Dispatchers.IO) {
-        val isAuth = ytAuth.connection.value.isConnected
-        val rootResult = cancellableRunCatching {
-            try {
-                browseRoot(YT_HOME_BROWSE_ID, authenticated = isAuth)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (error: Throwable) {
-                if (isAuth) browseRoot(YT_HOME_BROWSE_ID, authenticated = false) else throw error
-            }
-        }
-        val root = if (throwOnError) rootResult.getOrThrow() else rootResult.getOrNull()
-
-        if (root == null) return@withContext HomePage()
-
-        val shelves = cancellableRunCatching { parseHomeShelves(root) }.getOrDefault(emptyList())
-        val chips = cancellableRunCatching { parseHomeChips(root) }.getOrDefault(emptyList())
-        val continuationToken = cancellableRunCatching { parseHomeContinuationToken(root) }.getOrNull()
-
-        HomePage(
-            shelves = shelves,
-            chips = chips,
-            continuationToken = continuationToken,
-        )
-    }
+    suspend fun fetchHomePage(throwOnError: Boolean = false): HomePage =
+        fetchHomeBundle(throwOnError = throwOnError).page
 
     /**
      * Fetches the next page of YouTube Music Home carousel shelves using [token].
@@ -775,9 +869,9 @@ class InnerTubeMusicApi @Inject constructor(
             if (isAuth) browseContinuation(token, authenticated = false) else throw error
         }
 
-        val shelves = cancellableRunCatching { parseHomeContinuationShelves(root) }.getOrDefault(emptyList())
-            .ifEmpty { cancellableRunCatching { parseHomeShelves(root) }.getOrDefault(emptyList()) }
-        val nextToken = cancellableRunCatching { parseHomeContinuationToken(root) }.getOrNull()
+        val shelves = cancellableRunCatching { InnerTubeResponseParsers.parseHomeContinuationShelves(root) }.getOrDefault(emptyList())
+            .ifEmpty { cancellableRunCatching { InnerTubeResponseParsers.parseHomeShelves(root) }.getOrDefault(emptyList()) }
+        val nextToken = cancellableRunCatching { InnerTubeResponseParsers.parseHomeContinuationToken(root) }.getOrNull()
 
         HomePage(
             shelves = shelves,
@@ -804,8 +898,8 @@ class InnerTubeMusicApi @Inject constructor(
             if (isAuth) browseRoot(browseId, authenticated = false, params = params) else throw error
         }
 
-        val shelves = cancellableRunCatching { parseHomeShelves(root) }.getOrDefault(emptyList())
-        val continuationToken = cancellableRunCatching { parseHomeContinuationToken(root) }.getOrNull()
+        val shelves = cancellableRunCatching { InnerTubeResponseParsers.parseHomeShelves(root) }.getOrDefault(emptyList())
+        val continuationToken = cancellableRunCatching { InnerTubeResponseParsers.parseHomeContinuationToken(root) }.getOrNull()
 
         HomePage(
             shelves = shelves,
@@ -835,11 +929,11 @@ class InnerTubeMusicApi @Inject constructor(
      */
     suspend fun fetchHistoryTrackingUrl(videoId: String, account: YtConnection): String? = withContext(Dispatchers.IO) {
         if (!account.isConnected || ytAuth.connection.value != account) return@withContext null
-        val config = getWebConfig()
-        val root = post(
-            url = "$MUSIC_API/player?key=${config.apiKey}&prettyPrint=false",
+        val config = sessionConfig.getWebConfig()
+        val root = sessionConfig.post(
+            url = "$MUSIC_API/player?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
                 put("videoId", videoId)
                 put("playbackContext", buildJsonObject {
                     put("contentPlaybackContext", buildJsonObject {
@@ -907,7 +1001,7 @@ class InnerTubeMusicApi @Inject constructor(
             } else {
                 account.authUserIndex?.let { builder.header("X-Goog-AuthUser", it.toString()) }
             }
-            webConfig?.visitorData?.let { builder.header("X-Goog-Visitor-Id", it) }
+            sessionConfig.currentVisitorData()?.let { builder.header("X-Goog-Visitor-Id", it) }
             val call = http.newCall(builder.build())
             call.timeout().timeout(HISTORY_PING_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             suspendCancellableCoroutine { continuation ->
@@ -926,25 +1020,27 @@ class InnerTubeMusicApi @Inject constructor(
             }
         }
 
-    /** Identity of the signed-in account (account_menu endpoint). */
-    suspend fun fetchAccountInfo(): YtAccountInfo? = withContext(Dispatchers.IO) {
-        if (!ytAuth.connection.value.isConnected) return@withContext null
-        val config = getWebConfig()
+    /** Verify a new login without publishing it or inheriting the old channel's delegation. */
+    internal suspend fun verifyLoginAccount(candidate: YtConnection): YtAccountInfo? = withContext(Dispatchers.IO) {
+        if (ytAuth.sapisid(candidate) == null || candidate.cookies["LOGIN_INFO"].isNullOrBlank()) return@withContext null
+        val config = sessionConfig.getWebConfig()
         val root = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/account/account_menu?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/account/account_menu?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                 },
                 clientName = "WEB_REMIX",
                 clientVersion = config.clientVersion,
                 userAgent = WEB_USER_AGENT,
                 authenticated = true,
+                loginCandidate = candidate,
+                maxAttempts = 1,
             )
         }.getOrNull() ?: return@withContext null
 
         val headers = mutableListOf<JsonObject>()
-        collectObjects(root, "activeAccountHeaderRenderer", headers)
+        InnerTubeResponseParsers.collectObjects(root, "activeAccountHeaderRenderer", headers)
         val header = headers.firstOrNull() ?: return@withContext null
         val accountName = header.obj("accountName")?.array("runs")?.firstOrNull()
             ?.asObject()?.string("text")?.trim().orEmpty()
@@ -971,16 +1067,16 @@ class InnerTubeMusicApi @Inject constructor(
      */
     suspend fun fetchAvailableChannels(): List<YtChannelOption> = withContext(Dispatchers.IO) {
         if (!ytAuth.connection.value.isConnected) return@withContext emptyList()
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         val switcherRoot = cancellableRunCatching { fetchAccountSwitcherRoot(config) }.getOrNull()
-        val switcherOptions = switcherRoot?.let(::parseAccountSwitcherChannels).orEmpty()
-        if (switcherOptions.isNotEmpty()) return@withContext markActiveChannel(switcherOptions)
+        val switcherOptions = switcherRoot?.let(InnerTubeResponseParsers::parseAccountSwitcherChannels).orEmpty()
+        if (switcherOptions.isNotEmpty()) return@withContext InnerTubeResponseParsers.markActiveChannel(switcherOptions, ytAuth.connection.value)
 
         val root = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/account/account_menu?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/account/account_menu?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
                 },
                 clientName = "WEB_REMIX",
                 clientVersion = config.clientVersion,
@@ -992,7 +1088,7 @@ class InnerTubeMusicApi @Inject constructor(
         val options = mutableListOf<YtChannelOption>()
         // Active session channel — the baseline "default" choice.
         val activeHeaders = mutableListOf<JsonObject>()
-        collectObjects(root, "activeAccountHeaderRenderer", activeHeaders)
+        InnerTubeResponseParsers.collectObjects(root, "activeAccountHeaderRenderer", activeHeaders)
         activeHeaders.firstOrNull()?.let { header ->
             val name = header.obj("accountName")?.array("runs")?.firstOrNull()
                 ?.asObject()?.string("text")?.trim().orEmpty()
@@ -1009,17 +1105,17 @@ class InnerTubeMusicApi @Inject constructor(
         }
 
         val items = mutableListOf<JsonObject>()
-        collectObjects(root, "accountItemRenderer", items)
+        InnerTubeResponseParsers.collectObjects(root, "accountItemRenderer", items)
         for (item in items) {
             val name = item.obj("accountName")?.string("simpleText")?.trim()
                 ?: item.obj("accountName")?.array("runs")?.firstOrNull()
                     ?.asObject()?.string("text")?.trim()
                 ?: continue
             if (name.isBlank()) continue
-            val (channelId, authUser) = findChannelToken(item)
+            val (channelId, authUser) = InnerTubeResponseParsers.findChannelToken(item)
             val photo = item.obj("accountPhoto")?.obj("thumbnails")?.array("thumbnails")
                 ?.lastOrNull()?.asObject()?.string("url")
-                ?: extractThumbnailsUrl(item)
+                ?: InnerTubeResponseParsers.extractThumbnailsUrl(item)
             val handle = item.obj("channelHandle")?.array("runs")?.firstOrNull()
                 ?.asObject()?.string("text")
             // Skip the row that merely repeats the active session entry.
@@ -1035,8 +1131,9 @@ class InnerTubeMusicApi @Inject constructor(
                 isActive = false,
             )
         }
-        markActiveChannel(
+        InnerTubeResponseParsers.markActiveChannel(
             options.distinctBy { Triple(it.channelId, it.authUserIndex, it.accountName.lowercase()) },
+            ytAuth.connection.value,
         )
     }
 
@@ -1063,10 +1160,10 @@ class InnerTubeMusicApi @Inject constructor(
         // The web client always sends an explicit authuser here (0 for the
         // first login); brand rows under it carry `authuser=0&pageid=...`.
         builder.header("X-Goog-AuthUser", (account.authUserIndex ?: 0).toString())
-        webConfig?.visitorData?.let { builder.header("X-Goog-Visitor-Id", it) }
+        sessionConfig.currentVisitorData()?.let { builder.header("X-Goog-Visitor-Id", it) }
         val call = http.newCall(builder.build())
         call.timeout().timeout(ACCOUNT_SWITCHER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        val (status, text) = call.readResponseBody()
+        val (status, text) = call.readInnerTubeResponseBody()
         if (status !in 200..299) throw InnerTubeHttpException(status)
         // Anti-hijack prefix (`)]}\'`): the JSON payload starts at the first `{`.
         val body = text.substringAfter('{', missingDelimiterValue = "")
@@ -1082,160 +1179,16 @@ class InnerTubeMusicApi @Inject constructor(
         parsed["data"]?.jsonObject ?: parsed
     }
 
-    /**
-     * Parses `getAccountSwitcherEndpoint` rows (`accountItem`, not
-     * `accountItemRenderer`). Brand channels carry
-     * `supportedTokens[].pageIdToken.pageId`; the main channel has no
-     * `pageIdToken`. Multi-login index comes from
-     * `accountSigninToken.signinUrl`'s `authuser=N` (brand rows under the
-     * first login carry `authuser=0&pageid=...`).
-     */
-    private fun parseAccountSwitcherChannels(root: JsonObject): List<YtChannelOption> {
-        val items = mutableListOf<JsonObject>()
-        collectObjects(root, "accountItem", items)
-        if (items.isEmpty()) return emptyList()
-        val options = mutableListOf<YtChannelOption>()
-        for (item in items) {
-            val name = item.obj("accountName")?.string("simpleText")?.trim()
-                ?: item.obj("accountName")?.array("runs")?.firstOrNull()
-                    ?.asObject()?.string("text")?.trim()
-                ?: continue
-            if (name.isBlank()) continue
-            // "Other accounts" rows without a channel are still useful as
-            // multi-login targets, but nameless rows never are.
-            val (pageId, authUser, isSelected) = findSwitcherToken(item)
-            val photo = item.obj("accountPhoto")?.obj("thumbnails")?.array("thumbnails")
-                ?.lastOrNull()?.asObject()?.string("url")
-                ?: extractThumbnailsUrl(item)
-            val handle = item.obj("channelHandle")?.array("runs")?.firstOrNull()
-                ?.asObject()?.string("text")
-            options += YtChannelOption(
-                channelId = null,
-                authUserIndex = authUser,
-                accountName = name,
-                channelHandle = handle,
-                photoUrl = photo,
-                isActive = isSelected,
-                pageId = pageId.orEmpty(),
-            )
-        }
-        return options.distinctBy { Triple(it.pageId, it.authUserIndex, it.accountName.lowercase()) }
-    }
-
-    /** Marks the locally selected channel active (server `isSelected` is only
-     *  a fallback for fresh logins — we switch per-request, never server-side). */
-    private fun markActiveChannel(options: List<YtChannelOption>): List<YtChannelOption> {
-        if (options.isEmpty()) return options
-        val current = ytAuth.connection.value
-        val matchIndex = options.indexOfFirst { option ->
-            option.pageId == current.pageId &&
-                option.channelId == current.onBehalfOfUser &&
-                option.authUserIndex == current.authUserIndex
-        }
-        val resolved = if (matchIndex >= 0) {
-            options.mapIndexed { index, option -> option.copy(isActive = index == matchIndex) }
-        } else if (options.none { it.isActive }) {
-            // No stored selection and no server hint: default (blank pageId) first.
-            options.mapIndexed { index, option ->
-                option.copy(isActive = index == options.indexOfFirst { it.pageId.isBlank() }.takeIf { it >= 0 } ?: 0)
-            }
-        } else {
-            options
-        }
-        return resolved.sortedByDescending { it.isActive }
-    }
-
-    private data class SwitcherToken(
-        val pageId: String?,
-        val authUserIndex: Int?,
-        val isSelected: Boolean,
-    )
-
-    private fun findSwitcherToken(item: JsonObject): SwitcherToken {
-        var pageId: String? = null
-        var pageIdFromUrl: String? = null
-        var authUser: Int? = null
-        var isSelected = false
-        fun visit(element: JsonElement) {
-            when (element) {
-                is JsonObject -> element.forEach { (key, child) ->
-                    if (child is JsonPrimitive && child.isString) {
-                        val value = child.contentOrNull.orEmpty()
-                        when (key) {
-                            "pageId" -> if (pageId == null && value.isNotBlank()) pageId = value
-                            "signinUrl", "signinurl" -> {
-                                if (authUser == null) {
-                                    AUTH_USER_REGEX.find(value)?.groupValues
-                                        ?.getOrNull(1)?.toIntOrNull()?.let { authUser = it }
-                                }
-                                if (pageIdFromUrl == null) {
-                                    PAGE_ID_REGEX.find(value)?.groupValues
-                                        ?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { pageIdFromUrl = it }
-                                }
-                            }
-                        }
-                        if (authUser == null) {
-                            AUTH_USER_REGEX.find(value)?.groupValues
-                                ?.getOrNull(1)?.toIntOrNull()?.let { authUser = it }
-                        }
-                    } else if (child is JsonPrimitive) {
-                        if (key == "isSelected" && child.toString() == "true") isSelected = true
-                    }
-                    visit(child)
-                }
-                is JsonArray -> element.forEach(::visit)
-                else -> Unit
-            }
-        }
-        visit(item)
-        return SwitcherToken(pageId ?: pageIdFromUrl, authUser, isSelected)
-    }
-
-    /** Scoped search for a channel delegation token inside one menu entry. */
-    private fun findChannelToken(item: JsonObject): Pair<String?, Int?> {
-        var onBehalf: String? = null
-        var channelId: String? = null
-        var browseId: String? = null
-        var authUser: Int? = null
-        fun visit(element: JsonElement) {
-            when (element) {
-                is JsonObject -> element.forEach { (key, child) ->
-                    if (child is JsonPrimitive && child.isString) {
-                        val value = child.contentOrNull.orEmpty()
-                        when (key) {
-                            "onBehalfOfUser" -> if (value.isNotBlank()) onBehalf = value
-                            "channelId" -> if (value.isChannelId()) channelId = value
-                            "browseId" -> if (value.isChannelId()) browseId = value
-                        }
-                        if (authUser == null) {
-                            AUTH_USER_REGEX.find(value)?.groupValues
-                                ?.getOrNull(1)?.toIntOrNull()?.let { authUser = it }
-                        }
-                    }
-                    visit(child)
-                }
-                is JsonArray -> element.forEach(::visit)
-                else -> Unit
-            }
-        }
-        visit(item)
-        return Pair(onBehalf ?: channelId ?: browseId, authUser)
-    }
-
-    private fun String.isChannelId(): Boolean =
-        startsWith("UC") && length >= 20 && all { it.isLetterOrDigit() || it == '_' || it == '-' }
-
-    /** Creates a PRIVATE playlist owned by the connected account; returns its id. */
     suspend fun createRemotePlaylist(title: String): String? = withContext(Dispatchers.IO) {
         if (!ytAuth.connection.value.isConnected) return@withContext null
         val cleanTitle = title.replace("<", "(").replace(">", ")").take(150)
             .ifBlank { "Neon Song Playlist" }
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         val root = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/playlist/create?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/playlist/create?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
                     put("title", cleanTitle)
                     put("privacyStatus", "PRIVATE")
                 },
@@ -1248,7 +1201,7 @@ class InnerTubeMusicApi @Inject constructor(
             android.util.Log.w(PLAYLIST_LOG_TAG, "createRemotePlaylist failed for \"$cleanTitle\"", it)
         }.getOrNull() ?: return@withContext null
         root.string("playlistId")?.takeIf { it.isNotBlank() }
-            ?: findString(root, "playlistId")?.takeIf { it.isNotBlank() }
+            ?: InnerTubeResponseParsers.findString(root, "playlistId")?.takeIf { it.isNotBlank() }
     }
 
     /** Renames an owned remote playlist via ACTION_SET_PLAYLIST_NAME. */
@@ -1265,14 +1218,14 @@ class InnerTubeMusicApi @Inject constructor(
     /** Deletes a remote playlist owned by the connected account. */
     suspend fun deleteRemotePlaylist(playlistId: String): Boolean = withContext(Dispatchers.IO) {
         if (!ytAuth.connection.value.isConnected) return@withContext false
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         // HTTP success is authoritative for this endpoint; some responses omit
         // the "status" field entirely, so don't require it.
         cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/playlist/delete?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/playlist/delete?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
                     put("playlistId", playlistId)
                 },
                 clientName = "WEB_REMIX",
@@ -1349,8 +1302,8 @@ class InnerTubeMusicApi @Inject constructor(
                 return@withContext null
             }
 
-        val header = playlistHeader(root)
-        val title = extractTitleFromHeader(header, root)
+        val header = InnerTubeResponseParsers.playlistHeader(root)
+        val title = InnerTubeResponseParsers.extractTitleFromHeader(header, root)
             ?: root.obj("header")?.obj("musicEditablePlaylistDetailHeaderRenderer")
                 ?.obj("header")?.obj("musicResponsiveHeaderRenderer")?.obj("title")?.array("runs")
                 ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
@@ -1360,21 +1313,21 @@ class InnerTubeMusicApi @Inject constructor(
                 ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
             ?: "Playlist"
 
-        val shelves = playlistTrackContainers(root)
+        val shelves = InnerTubeResponseParsers.playlistTrackContainers(root)
         val containers = if (shelves.isNotEmpty()) shelves else listOf(root)
 
         val items = mutableListOf<YtOwnedPlaylistItem>()
         val seenEntries = mutableSetOf<String>()
         fun absorb(element: JsonElement) {
             val renderers = mutableListOf<JsonObject>()
-            collectObjects(element, "musicResponsiveListItemRenderer", renderers)
-            collectObjects(element, "playlistVideoRenderer", renderers)
+            InnerTubeResponseParsers.collectObjects(element, "musicResponsiveListItemRenderer", renderers)
+            InnerTubeResponseParsers.collectObjects(element, "playlistVideoRenderer", renderers)
             for (renderer in renderers) {
                 val videoId = renderer.obj("playlistItemData")?.string("videoId")
                     ?: (renderer["videoId"] as? JsonPrimitive)?.contentOrNull
-                    ?: findString(renderer, "videoId")
+                    ?: InnerTubeResponseParsers.findString(renderer, "videoId")
                     ?: continue
-                val setVideoId = extractSetVideoId(renderer)
+                val setVideoId = InnerTubeResponseParsers.extractSetVideoId(renderer)
                 val entryKey = setVideoId ?: videoId
                 if (videoId.isBlank() || !seenEntries.add(entryKey)) continue
                 items += YtOwnedPlaylistItem(videoId, setVideoId)
@@ -1382,7 +1335,7 @@ class InnerTubeMusicApi @Inject constructor(
         }
         containers.forEach(::absorb)
 
-        var token = containers.firstNotNullOfOrNull(::playlistTrackContinuationToken)
+        var token = containers.firstNotNullOfOrNull(InnerTubeResponseParsers::playlistTrackContinuationToken)
         val seenTokens = mutableSetOf<String>()
         var page = 0
         var truncated = false
@@ -1404,10 +1357,10 @@ class InnerTubeMusicApi @Inject constructor(
                 truncated = true
                 break
             }
-            val pageContainers = playlistTrackContainers(nextPage)
+            val pageContainers = InnerTubeResponseParsers.playlistTrackContainers(nextPage)
             val effectivePageContainers = if (pageContainers.isNotEmpty()) pageContainers else listOf(nextPage)
             effectivePageContainers.forEach(::absorb)
-            token = effectivePageContainers.firstNotNullOfOrNull(::playlistTrackContinuationToken)
+            token = effectivePageContainers.firstNotNullOfOrNull(InnerTubeResponseParsers::playlistTrackContinuationToken)
             page++
         }
         if (!targetFound() && !token.isNullOrBlank()) truncated = true
@@ -1419,12 +1372,12 @@ class InnerTubeMusicApi @Inject constructor(
         withContext(Dispatchers.IO) {
             if (!ytAuth.connection.value.isConnected) return@withContext false
             val cleanId = playlistId.removePrefix("VL")
-            val config = getWebConfig()
+            val config = sessionConfig.getWebConfig()
             cancellableRunCatching {
-                val root = post(
-                    url = "$MUSIC_API/browse/edit_playlist?key=${config.apiKey}&prettyPrint=false",
+                val root = sessionConfig.post(
+                    url = "$MUSIC_API/browse/edit_playlist?${config.query}",
                     body = buildJsonObject {
-                        put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
+                        put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = true))
                         put("playlistId", cleanId)
                         put("actions", JsonArray(actions))
                     },
@@ -1439,11 +1392,11 @@ class InnerTubeMusicApi @Inject constructor(
         }
 
     private suspend fun browseRoot(browseId: String, authenticated: Boolean, params: String? = null): JsonObject {
-        val config = getWebConfig()
-        return post(
-            url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
+        val config = sessionConfig.getWebConfig()
+        return sessionConfig.post(
+            url = "$MUSIC_API/browse?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = authenticated))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = authenticated))
                 put("browseId", browseId)
                 if (!params.isNullOrBlank()) {
                     put("params", params)
@@ -1457,11 +1410,11 @@ class InnerTubeMusicApi @Inject constructor(
     }
 
     private suspend fun browseContinuation(token: String, authenticated: Boolean): JsonObject {
-        val config = getWebConfig()
-        return post(
-            url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
+        val config = sessionConfig.getWebConfig()
+        return sessionConfig.post(
+            url = "$MUSIC_API/browse?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = authenticated))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData, authenticated = authenticated))
                 put("continuation", token)
             },
             clientName = "WEB_REMIX",
@@ -1471,93 +1424,6 @@ class InnerTubeMusicApi @Inject constructor(
         )
     }
 
-    /** Only playlist rows and their continuation, excluding recommendation shelves. */
-    private fun playlistTrackContainers(root: JsonElement): List<JsonElement> {
-        val shelves = mutableListOf<JsonObject>()
-        collectObjects(root, "musicPlaylistShelfRenderer", shelves)
-        collectObjects(root, "musicPlaylistShelfContinuation", shelves)
-        collectObjects(root, "playlistVideoListRenderer", shelves)
-        collectObjects(root, "playlistVideoListContinuation", shelves)
-        if (shelves.isNotEmpty()) return shelves
-
-        val musicShelves = mutableListOf<JsonObject>()
-        collectObjects(root, "musicShelfRenderer", musicShelves)
-        val validShelves = musicShelves.filter { parseSongRenderers(it).isNotEmpty() }
-        if (validShelves.isNotEmpty()) return validShelves
-
-        val continuations = root.obj("continuationContents")
-        continuations?.obj("musicShelfContinuation")?.let { return listOf(it) }
-        return listOf("onResponseReceivedActions", "onResponseReceivedEndpoints", "onResponseReceivedCommands")
-            .flatMap { key -> root.array(key).orEmpty() }
-            .mapNotNull { action ->
-                (action.obj("appendContinuationItemsAction") ?: action.obj("reloadContinuationItemsCommand"))
-                    ?.array("continuationItems")
-            }
-    }
-
-    private fun playlistTrackContinuationToken(container: JsonElement): String? {
-        val contents = (container as? JsonArray) ?: container.array("contents")
-        if (contents != null) {
-            for (i in contents.indices.reversed()) {
-                val item = contents[i].asObject() ?: continue
-                val continuationItem = item.obj("continuationItemRenderer") ?: continue
-                val commands = mutableListOf<JsonObject>()
-                collectObjects(continuationItem, "continuationCommand", commands)
-                commands.firstNotNullOfOrNull { command ->
-                    command.string("token")?.takeIf(String::isNotBlank)
-                }?.let { return it }
-                val nextData = mutableListOf<JsonObject>()
-                collectObjects(continuationItem, "nextContinuationData", nextData)
-                nextData.firstNotNullOfOrNull {
-                    it.string("continuation")?.takeIf(String::isNotBlank)
-                }?.let { return it }
-            }
-        }
-        val commands = mutableListOf<JsonObject>()
-        collectObjects(container, "continuationCommand", commands)
-        commands.firstNotNullOfOrNull { command ->
-            command.string("token")?.takeIf(String::isNotBlank)
-        }?.let { return it }
-
-        val continuations = mutableListOf<JsonObject>()
-        collectObjects(container, "nextContinuationData", continuations)
-        return continuations.firstNotNullOfOrNull {
-            it.string("continuation")?.takeIf(String::isNotBlank)
-        }
-    }
-
-    /** First continuation token anywhere in the tree (grid/list fallbacks). */
-    private fun genericContinuationToken(root: JsonElement): String? {
-        val commands = mutableListOf<JsonObject>()
-        collectObjects(root, "continuationCommand", commands)
-        commands.firstNotNullOfOrNull { cmd ->
-            cmd.string("token")?.takeIf(String::isNotBlank)
-        }?.let { return it }
-
-        val legacyItems = mutableListOf<JsonObject>()
-        collectObjects(root, "nextContinuationData", legacyItems)
-        return legacyItems.firstNotNullOfOrNull { it.string("continuation")?.takeIf(String::isNotBlank) }
-    }
-
-    private fun extractSetVideoId(renderer: JsonObject): String? {
-        (renderer["setVideoId"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)?.let { return it }
-        renderer.obj("playlistItemData")?.let { data ->
-            (data.string("playlistSetVideoId") ?: data.string("videoSetVideoId") ?: data.string("setVideoId"))
-                ?.takeIf(String::isNotBlank)?.let { return it }
-        }
-        val editEndpoints = mutableListOf<JsonObject>()
-        collectObjects(renderer, "playlistEditEndpoint", editEndpoints)
-        for (ep in editEndpoints) {
-            val actions = ep.array("actions") ?: continue
-            for (action in actions) {
-                val actObj = action.asObject() ?: continue
-                val svId = actObj.string("setVideoId")
-                if (!svId.isNullOrBlank()) return svId
-            }
-        }
-        return findString(renderer, "setVideoId") ?: findString(renderer, "playlistSetVideoId")
-    }
-
     suspend fun searchSongs(
         query: String,
         limit: Int = 30,
@@ -1565,22 +1431,22 @@ class InnerTubeMusicApi @Inject constructor(
         throwOnError: Boolean = false,
     ): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         suspend fun runSearch(params: String?): List<YouTubeMusicTrack> {
             val body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                 put("query", query.trim())
                 if (params != null) put("params", params)
             }
-            val root = post(
-                url = "$MUSIC_API/search?key=${config.apiKey}&prettyPrint=false",
+            val root = sessionConfig.post(
+                url = "$MUSIC_API/search?${config.query}",
                 body = body,
                 clientName = "WEB_REMIX",
                 clientVersion = config.clientVersion,
                 userAgent = WEB_USER_AGENT,
                 callTimeoutMs = SEARCH_REQUEST_TIMEOUT_MS,
             )
-            return parseSongRenderers(root)
+            return InnerTubeResponseParsers.parseSongRenderers(root)
         }
         val filteredResult = cancellableRunCatching { runSearch("EgWKAQIIAWoKEAkQBRAKEAMQBA==") }
         if (throwOnError && filteredResult.isFailure) throw filteredResult.exceptionOrNull()!!
@@ -1611,41 +1477,43 @@ class InnerTubeMusicApi @Inject constructor(
         limit: Int = 10,
     ): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         suspend fun runYtmSearch(params: String?): List<YouTubeMusicTrack> {
             val body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                 put("query", query.trim())
                 if (params != null) put("params", params)
             }
-            val root = post(
-                url = "$MUSIC_API/search?key=${config.apiKey}&prettyPrint=false",
+            val root = sessionConfig.post(
+                url = "$MUSIC_API/search?${config.query}",
                 body = body,
                 clientName = "WEB_REMIX",
                 clientVersion = config.clientVersion,
                 userAgent = WEB_USER_AGENT,
                 callTimeoutMs = SEARCH_REQUEST_TIMEOUT_MS,
             )
-            return parseSongRenderers(root)
+            return InnerTubeResponseParsers.parseSongRenderers(root)
         }
         suspend fun runWebVideoSearch(): List<YouTubeMusicTrack> {
+            val webVisitorData = sessionConfig.ensureWebVisitorData()
             val body = buildJsonObject {
-                put("context", context("WEB", YOUTUBE_WEB_VERSION, config.visitorData))
+                put("context", sessionConfig.context("WEB", YOUTUBE_WEB_VERSION, webVisitorData))
                 put("query", query.trim())
             }
-            val root = post(
-                url = "$YOUTUBE_API/search?key=${config.apiKey}&prettyPrint=false",
+            val root = sessionConfig.post(
+                url = "$YOUTUBE_API/search?${config.query}",
                 body = body,
                 clientName = "WEB",
                 clientVersion = YOUTUBE_WEB_VERSION,
                 userAgent = WEB_USER_AGENT,
                 origin = YOUTUBE_ORIGIN,
                 referer = "$YOUTUBE_ORIGIN/",
+                visitorData = webVisitorData,
                 callTimeoutMs = SEARCH_REQUEST_TIMEOUT_MS,
             )
             val renderers = mutableListOf<JsonObject>()
-            collectObjects(root, "videoRenderer", renderers)
-            return renderers.mapNotNull(::parseVideoRenderer)
+            InnerTubeResponseParsers.collectObjects(root, "videoRenderer", renderers)
+            return renderers.mapNotNull(InnerTubeResponseParsers::parseVideoRenderer)
         }
         val (webResults, ytmResults) = kotlinx.coroutines.coroutineScope {
             val webDeferred = async {
@@ -1671,6 +1539,112 @@ class InnerTubeMusicApi @Inject constructor(
             .take(limit)
     }
 
+    /**
+     * Searches YouTube for Shorts / vertical short-form clips matching a song+artist query
+     * so Spotify-style Canvas can use official moving vertical Shorts when Apple/Tidal miss.
+     */
+    suspend fun searchShorts(
+        query: String,
+        limit: Int = 15,
+    ): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
+        if (query.isBlank() || !trafficGuard.shouldAllowLowPriorityWork()) return@withContext emptyList()
+        val config = sessionConfig.getWebConfig()
+        val webVisitorData = sessionConfig.ensureWebVisitorData()
+        val body = buildJsonObject {
+            put("context", sessionConfig.context("WEB", YOUTUBE_WEB_VERSION, webVisitorData))
+            put("query", query.trim())
+            // Filter: Short (< 4 minutes) on YouTube Search
+            put("params", "EgIYAQ==")
+        }
+        val root = cancellableRunCatching {
+            sessionConfig.post(
+                url = "$YOUTUBE_API/search?${config.query}",
+                body = body,
+                clientName = "WEB",
+                clientVersion = YOUTUBE_WEB_VERSION,
+                userAgent = WEB_USER_AGENT,
+                origin = YOUTUBE_ORIGIN,
+                referer = "$YOUTUBE_ORIGIN/",
+                visitorData = webVisitorData,
+                callTimeoutMs = SEARCH_REQUEST_TIMEOUT_MS,
+            )
+        }.getOrNull() ?: return@withContext emptyList()
+
+        val found = mutableListOf<YouTubeMusicTrack>()
+
+        // Prefer videoRenderer first as it includes uploader channelId & VERIFIED_ARTIST ownerBadges
+        val videoRenderers = mutableListOf<JsonObject>()
+        InnerTubeResponseParsers.collectObjects(root, "videoRenderer", videoRenderers)
+        found += videoRenderers.mapNotNull(InnerTubeResponseParsers::parseVideoRenderer)
+            .filter { it.isShortForm || (it.durationSeconds != null && it.durationSeconds in 3..65) }
+
+        val shortLockups = mutableListOf<JsonObject>()
+        InnerTubeResponseParsers.collectObjects(root, "shortsLockupViewModel", shortLockups)
+        found += shortLockups.mapNotNull(InnerTubeResponseParsers::parseShortsLockup)
+
+        val reelRenderers = mutableListOf<JsonObject>()
+        InnerTubeResponseParsers.collectObjects(root, "reelItemRenderer", reelRenderers)
+        found += reelRenderers.mapNotNull(InnerTubeResponseParsers::parseReelItemRenderer)
+
+        found.distinctBy { it.videoId }
+            .filter { it.videoId.isNotBlank() }
+            .take(limit)
+    }
+
+    /**
+     * Queries YouTube Music `/next` to extract YouTube's official label-linked Music Video
+     * counterpart (`playlistPanelVideoWrapperRenderer.counterpart` / `MUSIC_VIDEO_TYPE_OMV`)
+     * for a given audio track videoId.
+     */
+    suspend fun fetchCounterpartMusicVideo(audioVideoId: String): CounterpartVideoInfo? = withContext(Dispatchers.IO) {
+        if (audioVideoId.isBlank()) return@withContext null
+        val config = sessionConfig.getWebConfig()
+        val root = cancellableRunCatching {
+            sessionConfig.post(
+                url = "$MUSIC_API/next?${config.query}",
+                body = buildJsonObject {
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
+                    put("videoId", audioVideoId)
+                },
+                clientName = "WEB_REMIX",
+                clientVersion = config.clientVersion,
+                userAgent = WEB_USER_AGENT,
+                callTimeoutMs = CONFIG_REQUEST_TIMEOUT_MS,
+            )
+        }.getOrNull() ?: return@withContext null
+
+        val wrappers = mutableListOf<JsonObject>()
+        InnerTubeResponseParsers.collectObjects(root, "playlistPanelVideoWrapperRenderer", wrappers)
+        for (wrapper in wrappers) {
+            val primary = wrapper.obj("primaryRenderer")?.obj("playlistPanelVideoRenderer")
+            val primaryId = primary?.string("videoId")
+            val primaryType = primary?.let(InnerTubeResponseParsers::extractMusicVideoType)
+            val counterparts = wrapper.array("counterpart")?.mapNotNull {
+                it.asObject()?.obj("counterpartRenderer")?.obj("playlistPanelVideoRenderer")
+            }.orEmpty()
+
+            if (primaryId == audioVideoId || primary == null || counterparts.any { it.string("videoId") == audioVideoId }) {
+                if (primary != null && primaryType == "MUSIC_VIDEO_TYPE_OMV" && !primaryId.isNullOrBlank()) {
+                    val channelId = InnerTubeResponseParsers.extractArtistChannelId(primary)
+                    return@withContext CounterpartVideoInfo(primaryId, isOfficialMusicVideo = true, artistChannelId = channelId)
+                }
+                for (cp in counterparts) {
+                    val cpId = cp.string("videoId")?.takeIf { it.isNotBlank() } ?: continue
+                    val cpType = InnerTubeResponseParsers.extractMusicVideoType(cp)
+                    if (cpType == "MUSIC_VIDEO_TYPE_OMV" || cpId != audioVideoId) {
+                        val channelId = InnerTubeResponseParsers.extractArtistChannelId(cp)
+                        return@withContext CounterpartVideoInfo(
+                            videoId = cpId,
+                            isOfficialMusicVideo = cpType == "MUSIC_VIDEO_TYPE_OMV",
+                            artistChannelId = channelId,
+                        )
+                    }
+                }
+            }
+        }
+        null
+    }
+
     /** Anonymous YouTube Music radio for a seed video. This intentionally
      * stays cookie-free so related-song playlists work without an account. */
     suspend fun fetchRelatedSongs(
@@ -1679,11 +1653,11 @@ class InnerTubeMusicApi @Inject constructor(
         prefetchStreams: Boolean = false,
     ): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
         if (videoId.isBlank() || limit <= 0) return@withContext emptyList()
-        val config = getWebConfig()
-        val root = post(
-            url = "$MUSIC_API/next?key=${config.apiKey}&prettyPrint=false",
+        val config = sessionConfig.getWebConfig()
+        val root = sessionConfig.post(
+            url = "$MUSIC_API/next?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                 put("videoId", videoId)
                 put("playlistId", "RDAMVM$videoId")
                 put("params", "wAEB")
@@ -1694,7 +1668,7 @@ class InnerTubeMusicApi @Inject constructor(
             userAgent = WEB_USER_AGENT,
             callTimeoutMs = RELATED_REQUEST_TIMEOUT_MS,
         )
-        val results = parseSongRenderers(root)
+        val results = InnerTubeResponseParsers.parseSongRenderers(root)
             .filterNot { it.videoId == videoId }
             .take(limit)
         if (prefetchStreams) results.take(2).forEach { prefetchStream(it.videoId) }
@@ -1711,22 +1685,60 @@ class InnerTubeMusicApi @Inject constructor(
     suspend fun fetchArtistPage(
         browseId: String,
         artistNameFallback: String = "",
+        includeFullTracklist: Boolean = true,
         onLoaded: (com.neonsong.app.data.model.ArtistPageData) -> Unit = {},
     ): com.neonsong.app.data.model.ArtistPageData? = withContext(Dispatchers.IO) {
         if (browseId.isBlank()) return@withContext null
-        val config = getWebConfig()
+        val hlGl = getEffectiveHlGl()
+        val now = System.currentTimeMillis()
+        val fullKey = "$browseId|${hlGl.first}_${hlGl.second}|full"
+        val liteKey = "$browseId|${hlGl.first}_${hlGl.second}|lite"
+        val cacheKey = if (includeFullTracklist) fullKey else liteKey
+        val cachedHit = synchronized(artistPageCache) {
+            artistPageCache[fullKey]?.takeIf { now - it.first < FEED_METADATA_CACHE_TTL_MS }?.second
+                ?: if (!includeFullTracklist) {
+                    artistPageCache[liteKey]?.takeIf { now - it.first < FEED_METADATA_CACHE_TTL_MS }?.second
+                } else null
+        }
+        if (cachedHit != null) {
+            onLoaded(cachedHit)
+            return@withContext cachedHit
+        }
+        val deferred = inFlightArtistPages.computeIfAbsent(cacheKey) {
+            lateinit var job: Deferred<com.neonsong.app.data.model.ArtistPageData?>
+            job = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                fetchArtistPageUncached(browseId, artistNameFallback, includeFullTracklist, onLoaded)?.also { page ->
+                    synchronized(artistPageCache) {
+                        artistPageCache[cacheKey] = System.currentTimeMillis() to page
+                    }
+                }
+            }
+            job.invokeOnCompletion { inFlightArtistPages.remove(cacheKey, job) }
+            job
+        }
+        deferred.start()
+        cancellableRunCatching { deferred.await() }.getOrNull()
+    }
+
+    private suspend fun fetchArtistPageUncached(
+        browseId: String,
+        artistNameFallback: String,
+        includeFullTracklist: Boolean,
+        onLoaded: (com.neonsong.app.data.model.ArtistPageData) -> Unit,
+    ): com.neonsong.app.data.model.ArtistPageData? {
+        val config = sessionConfig.getWebConfig()
         val root = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/browse?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                     put("browseId", browseId)
                 },
                 clientName = "WEB_REMIX",
                 clientVersion = config.clientVersion,
                 userAgent = WEB_USER_AGENT,
             )
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull() ?: return null
 
         val header = root.obj("header")?.obj("musicVisualHeaderRenderer")
             ?: root.obj("header")?.obj("musicImmersiveHeaderRenderer")
@@ -1751,13 +1763,13 @@ class InnerTubeMusicApi @Inject constructor(
             ?: bannerThumbs
 
         val artworkUrl = avatarThumbs?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
-            ?: header?.let(::extractThumbnailsUrl)
+            ?: header?.let(InnerTubeResponseParsers::extractThumbnailsUrl)
         val bannerUrl = bannerThumbs?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
             ?: artworkUrl
 
         val shelves = mutableListOf<JsonObject>()
-        collectObjects(root, "musicShelfRenderer", shelves)
-        collectObjects(root, "musicCarouselShelfRenderer", shelves)
+        InnerTubeResponseParsers.collectObjects(root, "musicShelfRenderer", shelves)
+        InnerTubeResponseParsers.collectObjects(root, "musicCarouselShelfRenderer", shelves)
 
         var topSongs = emptyList<com.neonsong.app.playback.PlayableTrack>()
         val albums = mutableListOf<com.neonsong.app.data.model.ArtistAlbumItem>()
@@ -1772,7 +1784,7 @@ class InnerTubeMusicApi @Inject constructor(
             when {
                 heading.contains("song", ignoreCase = true) || heading.contains("track", ignoreCase = true) -> {
                     if (topSongs.isEmpty()) {
-                        val parsed = parseSongRenderers(shelf)
+                        val parsed = InnerTubeResponseParsers.parseSongRenderers(shelf)
                         val previewTracks = parsed.map { track ->
                             com.neonsong.app.playback.PlayableTrack(
                                 title = track.title,
@@ -1805,7 +1817,7 @@ class InnerTubeMusicApi @Inject constructor(
                         val moreBrowseId = moreEndpoint?.string("browseId")
                         val moreParams = moreEndpoint?.string("params")
 
-                        val fullTracks = if (!moreBrowseId.isNullOrBlank()) {
+                        val fullTracks = if (includeFullTracklist && !moreBrowseId.isNullOrBlank()) {
                             cancellableRunCatching {
                                 browseSongs(moreBrowseId, params = moreParams, limit = 100).map { track ->
                                     com.neonsong.app.playback.PlayableTrack(
@@ -1828,20 +1840,20 @@ class InnerTubeMusicApi @Inject constructor(
                     }
                 }
                 heading.contains("album", ignoreCase = true) -> {
-                    albums.addAll(parseAlbumTwoRowItems(shelf, defaultType = "Album"))
+                    albums.addAll(InnerTubeResponseParsers.parseAlbumTwoRowItems(shelf, defaultType = "Album"))
                 }
                 heading.contains("single", ignoreCase = true) || heading.contains("ep", ignoreCase = true) -> {
-                    singles.addAll(parseAlbumTwoRowItems(shelf, defaultType = "Single"))
+                    singles.addAll(InnerTubeResponseParsers.parseAlbumTwoRowItems(shelf, defaultType = "Single"))
                 }
                 heading.contains("similar", ignoreCase = true) || heading.contains("fans", ignoreCase = true) || heading.contains("like", ignoreCase = true) -> {
-                    similarArtists.addAll(parseArtistTwoRowItems(shelf))
+                    similarArtists.addAll(InnerTubeResponseParsers.parseArtistTwoRowItems(shelf))
                 }
             }
         }
 
         // Fallback: If no top songs shelf was explicitly labelled, try parsing songs from whole root
         if (topSongs.isEmpty()) {
-            val parsed = parseSongRenderers(root)
+            val parsed = InnerTubeResponseParsers.parseSongRenderers(root)
             topSongs = parsed.map { track ->
                 com.neonsong.app.playback.PlayableTrack(
                     title = track.title,
@@ -1857,7 +1869,7 @@ class InnerTubeMusicApi @Inject constructor(
         // Catalog pages do not resolve audio. Playback resolves the selected
         // track and, at most, the next one.
 
-        com.neonsong.app.data.model.ArtistPageData(
+        return com.neonsong.app.data.model.ArtistPageData(
             name = title,
             browseId = browseId,
             artworkUrl = artworkUrl,
@@ -1872,25 +1884,63 @@ class InnerTubeMusicApi @Inject constructor(
     }
 
     /** Loads and parses complete album details including ordered tracklist and metadata. */
-    suspend fun fetchAlbumPage(browseId: String, albumTitleFallback: String = "", artistFallback: String = ""): com.neonsong.app.data.model.AlbumPageData? = withContext(Dispatchers.IO) {
+    suspend fun fetchAlbumPage(
+        browseId: String,
+        albumTitleFallback: String = "",
+        artistFallback: String = "",
+        includeTracklist: Boolean = true,
+    ): com.neonsong.app.data.model.AlbumPageData? = withContext(Dispatchers.IO) {
         if (browseId.isBlank()) return@withContext null
+        val hlGl = getEffectiveHlGl()
+        val now = System.currentTimeMillis()
+        val fullKey = "$browseId|${hlGl.first}_${hlGl.second}|full"
+        val liteKey = "$browseId|${hlGl.first}_${hlGl.second}|lite"
+        val cacheKey = if (includeTracklist) fullKey else liteKey
+        synchronized(albumPageCache) {
+            albumPageCache[fullKey]?.takeIf { now - it.first < FEED_METADATA_CACHE_TTL_MS }?.second
+                ?: if (!includeTracklist) {
+                    albumPageCache[liteKey]?.takeIf { now - it.first < FEED_METADATA_CACHE_TTL_MS }?.second
+                } else null
+        }?.let { return@withContext it }
+        val deferred = inFlightAlbumPages.computeIfAbsent(cacheKey) {
+            lateinit var job: Deferred<com.neonsong.app.data.model.AlbumPageData?>
+            job = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                fetchAlbumPageUncached(browseId, albumTitleFallback, artistFallback, includeTracklist)?.also { page ->
+                    synchronized(albumPageCache) {
+                        albumPageCache[cacheKey] = System.currentTimeMillis() to page
+                    }
+                }
+            }
+            job.invokeOnCompletion { inFlightAlbumPages.remove(cacheKey, job) }
+            job
+        }
+        deferred.start()
+        cancellableRunCatching { deferred.await() }.getOrNull()
+    }
+
+    private suspend fun fetchAlbumPageUncached(
+        browseId: String,
+        albumTitleFallback: String,
+        artistFallback: String,
+        includeTracklist: Boolean,
+    ): com.neonsong.app.data.model.AlbumPageData? {
         val normalizedBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("OLAK")) "VL$browseId" else browseId
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         val root = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/browse?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                     put("browseId", normalizedBrowseId)
                 },
                 clientName = "WEB_REMIX",
                 clientVersion = config.clientVersion,
                 userAgent = WEB_USER_AGENT,
             )
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull() ?: return null
 
         val responsiveHeaders = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveHeaderRenderer", responsiveHeaders)
+        InnerTubeResponseParsers.collectObjects(root, "musicResponsiveHeaderRenderer", responsiveHeaders)
         val header = root.obj("header")?.obj("musicDetailHeaderRenderer")
             ?: root.obj("header")?.obj("musicResponsiveHeaderRenderer")
             ?: root.obj("header")?.obj("musicEditablePlaylistDetailHeaderRenderer")?.obj("header")?.obj("musicResponsiveHeaderRenderer")
@@ -1906,7 +1956,7 @@ class InnerTubeMusicApi @Inject constructor(
         val artist = artistRun?.string("text") ?: header?.obj("straplineTextOne")?.array("runs")?.firstOrNull()?.asObject()?.string("text") ?: artistFallback.ifBlank { "Various Artists" }
         val artistBrowseId = artistRun?.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")
 
-        val releaseYear = subRuns.mapNotNull { it.string("text") }.firstOrNull { it.trim().matches(YEAR_REGEX) }
+        val releaseYear = subRuns.mapNotNull { it.string("text") }.firstOrNull { it.trim().matches(InnerTubeResponseParsers.YEAR_REGEX) }
 
         val secondSubtitleRuns = header?.obj("secondSubtitle")?.array("runs")?.mapNotNull { it.asObject()?.string("text") }.orEmpty()
         val durationText = secondSubtitleRuns.firstOrNull { "min" in it.lowercase() || "hour" in it.lowercase() || "sec" in it.lowercase() }
@@ -1918,7 +1968,7 @@ class InnerTubeMusicApi @Inject constructor(
             ?: header?.obj("thumbnail")?.array("thumbnails")
         val artworkUrl = thumbs?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
 
-        val songPages = collectBrowseSongPages(root, limit = 100)
+        val songPages = if (includeTracklist) collectBrowseSongPages(root, limit = 100) else BrowseSongPages(emptyList(), isComplete = false)
         val tracks = songPages.tracks.map { track ->
             val cleanArtist = track.artist.trim()
             val resolvedArtist = if (com.neonsong.app.util.ArtistHelper.isPlayCountOrStat(cleanArtist) ||
@@ -1944,16 +1994,16 @@ class InnerTubeMusicApi @Inject constructor(
 
         val otherAlbums = mutableListOf<com.neonsong.app.data.model.ArtistAlbumItem>()
         val shelves = mutableListOf<JsonObject>()
-        collectObjects(root, "musicCarouselShelfRenderer", shelves)
+        InnerTubeResponseParsers.collectObjects(root, "musicCarouselShelfRenderer", shelves)
         for (shelf in shelves) {
             val heading = shelf.obj("header")?.obj("musicCarouselShelfBasicHeaderRenderer")?.obj("title")?.array("runs")
                 ?.joinToString("") { it.asObject()?.string("text").orEmpty() } ?: ""
             if (heading.contains("album", ignoreCase = true) || heading.contains("more by", ignoreCase = true)) {
-                otherAlbums.addAll(parseAlbumTwoRowItems(shelf, defaultType = "Album"))
+                otherAlbums.addAll(InnerTubeResponseParsers.parseAlbumTwoRowItems(shelf, defaultType = "Album"))
             }
         }
 
-        com.neonsong.app.data.model.AlbumPageData(
+        return com.neonsong.app.data.model.AlbumPageData(
             title = title,
             artist = artist,
             artistBrowseId = artistBrowseId,
@@ -1968,68 +2018,14 @@ class InnerTubeMusicApi @Inject constructor(
         )
     }
 
-    private fun parseAlbumTwoRowItems(container: JsonObject, defaultType: String): List<com.neonsong.app.data.model.ArtistAlbumItem> {
-        val items = mutableListOf<JsonObject>()
-        collectObjects(container, "musicTwoRowItemRenderer", items)
-        return items.mapNotNull { item ->
-            val title = item.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                ?: item.obj("title")?.string("simpleText")
-                ?: return@mapNotNull null
-            val nav = item.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?: item.obj("title")?.array("runs")?.firstOrNull()?.asObject()?.obj("navigationEndpoint")?.obj("browseEndpoint")
-            val browseId = nav?.string("browseId") ?: ""
-            val subtitleRuns = item.obj("subtitle")?.array("runs")?.mapNotNull { it.asObject()?.string("text") }.orEmpty()
-            val year = subtitleRuns.firstOrNull { it.trim().matches(YEAR_REGEX) }
-            val type = subtitleRuns.firstOrNull { it.equals("Single", true) || it.equals("EP", true) || it.equals("Album", true) } ?: defaultType
-            val thumbs = item.obj("thumbnailRenderer")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.array("thumbnails")
-                ?: item.obj("thumbnail")?.array("thumbnails")
-            val artworkUrl = thumbs?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
-
-            com.neonsong.app.data.model.ArtistAlbumItem(
-                title = title.trim(),
-                browseId = browseId,
-                year = year,
-                type = type,
-                artworkUrl = artworkUrl,
-            )
-        }
-    }
-
-    private fun parseArtistTwoRowItems(container: JsonObject): List<com.neonsong.app.data.model.ArtistSummaryItem> {
-        val items = mutableListOf<JsonObject>()
-        collectObjects(container, "musicTwoRowItemRenderer", items)
-        return items.flatMap { item ->
-            val title = item.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                ?: item.obj("title")?.string("simpleText")
-                ?: return@flatMap emptyList()
-            val nav = item.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?: item.obj("title")?.array("runs")?.firstOrNull()?.asObject()?.obj("navigationEndpoint")?.obj("browseEndpoint")
-            val browseId = nav?.string("browseId") ?: ""
-            val subtitle = item.obj("subtitle")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            val thumbs = item.obj("thumbnailRenderer")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.array("thumbnails")
-                ?: item.obj("thumbnail")?.array("thumbnails")
-            val artworkUrl = thumbs?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
-
-            val split = com.neonsong.app.util.ArtistHelper.splitArtists(title)
-            split.mapIndexed { index, singleName ->
-                com.neonsong.app.data.model.ArtistSummaryItem(
-                    name = singleName,
-                    browseId = if (split.size == 1 || index == 0) browseId else "",
-                    artworkUrl = artworkUrl,
-                    subtitle = subtitle?.takeIf { it.isNotBlank() },
-                )
-            }
-        }.distinctBy { it.name.lowercase().trim() }
-    }
-
     /** Loads playable songs for an artist or album without opening YouTube. */
     suspend fun browseSongs(browseId: String, params: String? = null, limit: Int? = null): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
         require(browseId.isNotBlank()) { "Missing YouTube Music browse id" }
-        val config = getWebConfig()
-        val root = post(
-            url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
+        val config = sessionConfig.getWebConfig()
+        val root = sessionConfig.post(
+            url = "$MUSIC_API/browse?${config.query}",
             body = buildJsonObject {
-                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                 put("browseId", browseId)
                 if (!params.isNullOrBlank()) {
                     put("params", params)
@@ -2047,8 +2043,8 @@ class InnerTubeMusicApi @Inject constructor(
 
     private suspend fun collectBrowseSongPages(root: JsonElement, limit: Int?): BrowseSongPages {
         val shelves = mutableListOf<JsonObject>()
-        collectObjects(root, "musicPlaylistShelfRenderer", shelves)
-        if (shelves.isEmpty()) collectObjects(root, "musicShelfRenderer", shelves)
+        InnerTubeResponseParsers.collectObjects(root, "musicPlaylistShelfRenderer", shelves)
+        if (shelves.isEmpty()) InnerTubeResponseParsers.collectObjects(root, "musicShelfRenderer", shelves)
         val primaryShelf = shelves.firstOrNull { shelf ->
             val heading = shelf.obj("title")?.array("runs")
                 ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
@@ -2056,10 +2052,10 @@ class InnerTubeMusicApi @Inject constructor(
         } ?: shelves.firstOrNull()
 
         val songs = mutableListOf<YouTubeMusicTrack>()
-        songs.addAll(parseSongRenderers(primaryShelf ?: root))
+        songs.addAll(InnerTubeResponseParsers.parseSongRenderers(primaryShelf ?: root))
         if (primaryShelf == null) return BrowseSongPages(songs.take(limit ?: songs.size), isComplete = false)
 
-        var token = playlistTrackContinuationToken(primaryShelf)
+        var token = InnerTubeResponseParsers.playlistTrackContinuationToken(primaryShelf)
         val seenTokens = mutableSetOf<String>()
         val knownVideoIds = songs.mapTo(mutableSetOf()) { it.videoId }
         var page = 0
@@ -2070,11 +2066,11 @@ class InnerTubeMusicApi @Inject constructor(
             val nextPage = cancellableRunCatching {
                 browseContinuation(currentToken, authenticated = false)
             }.getOrNull() ?: break
-            val containers = playlistTrackContainers(nextPage)
+            val containers = InnerTubeResponseParsers.playlistTrackContainers(nextPage)
             if (containers.isEmpty()) break
-            val pageSongs = containers.flatMap(::parseSongRenderers)
+            val pageSongs = containers.flatMap(InnerTubeResponseParsers::parseSongRenderers)
             songs.addAll(pageSongs.filter { knownVideoIds.add(it.videoId) })
-            token = containers.firstNotNullOfOrNull(::playlistTrackContinuationToken)
+            token = containers.firstNotNullOfOrNull(InnerTubeResponseParsers::playlistTrackContinuationToken)
             page++
         }
 
@@ -2089,23 +2085,51 @@ class InnerTubeMusicApi @Inject constructor(
         limit: Int,
         throwOnError: Boolean = false,
     ): List<YouTubeMusicEntity> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        val config = getWebConfig()
-        val rootResult = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/search?key=${config.apiKey}&prettyPrint=false",
-                body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
-                    put("query", query.trim())
-                    put("params", filter)
-                },
-                clientName = "WEB_REMIX",
-                clientVersion = config.clientVersion,
-                userAgent = WEB_USER_AGENT,
-            )
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext emptyList()
+        val hlGl = getEffectiveHlGl()
+        val cacheKey = "${kind.name}|${trimmed.lowercase()}|${hlGl.first}_${hlGl.second}"
+        val now = System.currentTimeMillis()
+        if (!throwOnError) {
+            synchronized(entitySearchCache) {
+                entitySearchCache[cacheKey]?.takeIf {
+                    now - it.cachedAtMs < FEED_METADATA_CACHE_TTL_MS &&
+                        (it.requestedLimit >= limit || it.items.size < it.requestedLimit)
+                }?.items?.take(limit)
+            }?.let { return@withContext it }
         }
-        val root = if (throwOnError) rootResult.getOrThrow() else rootResult.getOrNull() ?: return@withContext emptyList()
-        parseEntityRenderers(root, kind).take(limit)
+        val flightKey = "$cacheKey|$limit|$throwOnError"
+        val deferred = inFlightEntitySearches.computeIfAbsent(flightKey) {
+            lateinit var job: Deferred<List<YouTubeMusicEntity>>
+            job = streamResolver.apiScope.async(start = CoroutineStart.LAZY) {
+                val config = sessionConfig.getWebConfig()
+                val root = sessionConfig.post(
+                    url = "$MUSIC_API/search?${config.query}",
+                    body = buildJsonObject {
+                        put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
+                        put("query", trimmed)
+                        put("params", filter)
+                    },
+                    clientName = "WEB_REMIX",
+                    clientVersion = config.clientVersion,
+                    userAgent = WEB_USER_AGENT,
+                )
+                val parsed = InnerTubeResponseParsers.parseEntityRenderers(root, kind)
+                synchronized(entitySearchCache) {
+                    entitySearchCache[cacheKey] = CachedEntitySearch(
+                        cachedAtMs = System.currentTimeMillis(),
+                        requestedLimit = limit,
+                        items = parsed,
+                    )
+                }
+                parsed.take(limit)
+            }
+            job.invokeOnCompletion { inFlightEntitySearches.remove(flightKey, job) }
+            job
+        }
+        deferred.start()
+        val result = cancellableRunCatching { deferred.await() }
+        if (throwOnError) result.getOrThrow() else result.getOrDefault(emptyList())
     }
 
     suspend fun searchPlaylists(
@@ -2114,12 +2138,12 @@ class InnerTubeMusicApi @Inject constructor(
         throwOnError: Boolean = false,
     ): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        val config = getWebConfig()
+        val config = sessionConfig.getWebConfig()
         val rootResult = cancellableRunCatching {
-            post(
-                url = "$MUSIC_API/search?key=${config.apiKey}&prettyPrint=false",
+            sessionConfig.post(
+                url = "$MUSIC_API/search?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                     put("query", query.trim())
                     put("params", "Eg-KAQwIABAAGAAgACgB")
                 },
@@ -2129,7 +2153,7 @@ class InnerTubeMusicApi @Inject constructor(
             )
         }
         val root = if (throwOnError) rootResult.getOrThrow() else rootResult.getOrNull() ?: return@withContext emptyList()
-        parsePlaylistRenderers(root).take(limit)
+        InnerTubeResponseParsers.parsePlaylistRenderers(root).take(limit)
     }
 
     /** Fetches rich metadata (title, artist, album, artwork) for a single YouTube video ID */
@@ -2138,11 +2162,11 @@ class InnerTubeMusicApi @Inject constructor(
 
         // 1. Try InnerTube /player or /next (returns exact artist, title, album, artwork from YouTube Music)
         try {
-            val config = getWebConfig()
-            val root = post(
-                url = "$MUSIC_API/player?key=${config.apiKey}&prettyPrint=false",
+            val config = sessionConfig.getWebConfig()
+            val root = sessionConfig.post(
+                url = "$MUSIC_API/player?${config.query}",
                 body = buildJsonObject {
-                    put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                    put("context", sessionConfig.context("WEB_REMIX", config.clientVersion, config.visitorData))
                     put("videoId", videoId)
                 },
                 clientName = "WEB_REMIX",
@@ -2189,7 +2213,7 @@ class InnerTubeMusicApi @Inject constructor(
             val call = http.newCall(request).apply {
                 timeout().timeout(OEMBED_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             }
-            val (status, jsonStr) = call.readResponseBody()
+            val (status, jsonStr) = call.readInnerTubeResponseBody()
             if (status in 200..299 && jsonStr.isNotBlank()) {
                 val obj = json.parseToJsonElement(jsonStr).jsonObject
                 val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -2220,711 +2244,6 @@ class InnerTubeMusicApi @Inject constructor(
         null
     }
 
-    /** Instant in-memory stream peek for 0ms playback (Desktop way). Returns null if not cached/fresh. */
-    fun peekCachedStream(videoId: String): YouTubeAudioStream? {
-        if (videoId.isBlank()) return null
-        val now = System.currentTimeMillis()
-        val authScope = playbackAuthScope()
-        val entry = streamCache.entries
-            .asSequence()
-            .filter { it.key.videoId == videoId && it.key.authScope == authScope }
-            .sortedByDescending { it.value.cachedAtEpochMs }
-            .firstOrNull() ?: return null
-        val cached = entry.value
-        return if (cached.stream.isFresh(cached.cachedAtEpochMs, now)) {
-            cached.stream
-        } else {
-            null
-        }
-    }
-
-    /** Resolves and byte-probes an expiring googlevideo URL immediately before use. */
-    suspend fun resolveAudioStream(videoId: String): YouTubeAudioStream = withContext(Dispatchers.IO) {
-        require(videoId.isNotBlank()) { "Missing YouTube Music video id" }
-        val startedAt = SystemClock.elapsedRealtime()
-        logStage(videoId, "start")
-        val now = System.currentTimeMillis()
-        val authScope = playbackAuthScope()
-
-        streamCache.entries
-            .asSequence()
-            .filter { it.key.videoId == videoId && it.key.authScope == authScope }
-            .sortedByDescending { it.value.cachedAtEpochMs }
-            .firstOrNull()
-            ?.let { entry ->
-                val cached = entry.value
-                val stream = cached.stream
-                if (stream.isFresh(cached.cachedAtEpochMs, now)) {
-                    lastResolvedStreams[resolutionKey(videoId, authScope)] = stream
-                    logStreamEvent("cache-hit", stream)
-                    return@withContext stream
-                }
-                streamCache.remove(entry.key, entry.value)
-                lastResolvedStreams.remove(resolutionKey(videoId, authScope), stream)
-                if (stream.expiresAtEpochMs == null || stream.expiresAtEpochMs - now > URL_EXPIRY_MARGIN_MS) {
-                    reportPlaybackFailure(videoId, stream)
-                }
-                logStreamEvent("cache-rejected", stream)
-            }
-
-        val requestKey = resolutionKey(videoId, authScope)
-        val shared = activeStreamRequests.computeIfAbsent(requestKey) {
-            lateinit var request: SharedStreamRequest
-            val deferred = apiScope.async(start = CoroutineStart.LAZY) {
-                try {
-                    kotlinx.coroutines.withTimeout(STREAM_RESOLVE_TOTAL_TIMEOUT_MS) {
-                        resolveAudioStreamInternal(videoId, authScope, startedAt)
-                    }
-                } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                    throw IOException("Timed out resolving audio stream for $videoId", timeout)
-                }
-            }
-            request = SharedStreamRequest(deferred)
-            deferred.invokeOnCompletion {
-                activeStreamRequests.remove(requestKey, request)
-            }
-            request
-        }
-        shared.waiters.incrementAndGet()
-        shared.deferred.start()
-        try {
-            // Hard cap on one full resolution: without it a bad network could
-            // chain every fallback stage into a 60-90s wait before the caller
-            // ever got a chance to retry with fresh state.
-            kotlinx.coroutines.withTimeoutOrNull(STREAM_RESOLVE_TOTAL_TIMEOUT_MS) {
-                shared.deferred.await()
-            } ?: throw IOException("Timed out resolving audio stream for $videoId")
-        } finally {
-            shared.waiters.decrementAndGet()
-            // Do not cancel the shared deferred when the last waiter leaves.
-            // Prefetch is cancelled the moment the user taps that same track,
-            // which used to abort a player response that had already arrived
-            // and force a second 2s youtubei/player round trip. The request
-            // lives on apiScope, writes the stream cache, and the next waiter
-            // joins it via activeStreamRequests.
-        }
-    }
-
-    /**
-     * Download-only NewPipe extraction preferring the Opus (WebM) rendition, which
-     * the download pipeline remuxes losslessly into a fully tagged .opus file.
-     * No fallback to [resolveAudioStream]: the download path already tried it.
-     */
-    suspend fun resolveDownloadStream(videoId: String): YouTubeAudioStream = withContext(Dispatchers.IO) {
-        require(videoId.isNotBlank()) { "Missing YouTube Music video id" }
-        streamExtractor.resolveAudioStream(videoId, preferOpus = true)
-    }
-
-    /**
-     * One youtubei/player POST. The client that served the previous song goes
-     * first; the next client runs only if this one returns no direct URL.
-     * Parallel hedges used to open VISIONOS, ANDROID_VR, and TVHTML5 together
-     * and cancel the losers after the winner, which showed up as several
-     * player requests and a cancellation immediately after a ~2s extract.
-     */
-    private suspend fun resolveDirectUrlFastPath(
-        videoId: String,
-        authScope: String,
-    ): YouTubeAudioStream? {
-        // Cached-only visitor data: never fetch the web config here — the
-        // fast path must stay a pure player POST per client. Startup pre-warm
-        // (preWarmPlayback) keeps this populated from the first song.
-        val visitorData = webConfig?.visitorData
-        val nowMs = System.currentTimeMillis()
-        val ordered = DIRECT_FAST_CLIENT_ORDER
-            .mapNotNull { name -> PLAYER_CLIENTS.firstOrNull { it.name == name } }
-            .filter { nowMs >= (failedClientsUntil[clientFailureKey(videoId, it.key, authScope)] ?: 0L) }
-            .sortedByDescending { it.name == lastSuccessfulClientName }
-        if (ordered.isEmpty()) {
-            noteAttempt("direct-fast=no-clients")
-            return null
-        }
-
-        val deadline = SystemClock.elapsedRealtime() + DIRECT_FAST_PATH_BUDGET_MS
-        for (client in ordered) {
-            val remaining = deadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0L) {
-                noteAttempt("direct-fast=budget-exhausted")
-                return null
-            }
-            var failed = false
-            val stream = try {
-                kotlinx.coroutines.withTimeoutOrNull(minOf(DIRECT_FAST_CLIENT_TIMEOUT_MS, remaining)) {
-                    resolveDirectClientStream(
-                        videoId = videoId,
-                        client = client,
-                        visitorData = visitorData,
-                        signatureTimestamp = null,
-                        playerPoToken = null,
-                        gvsPoToken = null,
-                        authScope = authScope,
-                        probeCandidates = true,
-                        allowCipherFormats = false,
-                        maxAttempts = 1,
-                    )
-                }
-            } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                failed = true
-                failedClientsUntil[clientFailureKey(videoId, client.key, authScope)] =
-                    System.currentTimeMillis() + CLIENT_COOLDOWN_MS
-                if (lastSuccessfulClientName == client.name) {
-                    lastSuccessfulClientName = null
-                }
-                noteAttempt("client=${client.name} outcome=error ${resolutionFailureDetail(error)}")
-                null
-            }
-            if (stream != null) {
-                noteAttempt("client=${client.name} outcome=probed-url itag=${stream.itag ?: -1}")
-                lastSuccessfulClientName = client.name
-                return stream
-            }
-            if (!failed) noteAttempt("client=${client.name} outcome=timeout")
-        }
-        noteAttempt("direct-fast=exhausted")
-        return null
-    }
-
-    private suspend fun resolveAudioStreamInternal(
-        videoId: String,
-        authScope: String,
-        startedAt: Long,
-    ): YouTubeAudioStream = kotlinx.coroutines.withContext(ResolutionAttemptLog()) {
-        kotlinx.coroutines.coroutineScope {
-        val now = System.currentTimeMillis()
-
-        // Direct clients and the NewPipe/InnerTubeX race start together.
-        // The direct clients often return HTTP 200 with no playable URL; waiting
-        // for that miss before starting NewPipe added the whole fast-path RTT
-        // to every cold song.
-        val fallback = async { racePlayableFallback(videoId, authScope, now, startedAt) }
-        val fast = resolveDirectUrlFastPath(videoId, authScope)
-        if (fast != null) {
-            fallback.cancel()
-            cacheResolvedStream(fast, now)
-            lastResolvedStreams[resolutionKey(videoId, authScope)] = fast
-            logStreamEvent("direct-fast-resolved", fast)
-            logStage(videoId, "direct-fast", startedAt)
-            noteAttempt("fallback=cancelled-after-direct")
-            logResolveAttempts(videoId, failed = false)
-            return@coroutineScope fast
-        }
-        val resolved = try {
-            fallback.await()
-        } catch (error: Throwable) {
-            if (error.isCooperativeCancellation()) throw error
-            noteAttempt("fallback=failed ${resolutionFailureDetail(error)}")
-            logResolveAttempts(videoId, failed = true)
-            throw error
-        }
-        if (resolved == null) {
-            noteAttempt("fallback=exhausted")
-            logResolveAttempts(videoId, failed = true)
-            throw IOException("Unable to resolve a playable audio stream for $videoId")
-        }
-        logResolveAttempts(videoId, failed = false)
-        resolved
-        }
-    }
-
-    private suspend fun racePlayableFallback(
-        videoId: String,
-        authScope: String,
-        now: Long,
-        startedAt: Long,
-    ): YouTubeAudioStream? = kotlinx.coroutines.coroutineScope {
-        val channel = kotlinx.coroutines.channels.Channel<YouTubeAudioStream>(2)
-        val jobs = listOf(
-            launch(Dispatchers.IO) {
-                var failed = false
-                val candidate = try {
-                    kotlinx.coroutines.withTimeoutOrNull(INNERTUBEX_STAGE_TIMEOUT_MS) {
-                        val visitorData = try {
-                            getWebConfig().visitorData
-                        } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                            throw cancellation
-                        } catch (_: Exception) {
-                            null
-                        }
-                        innerTubeXExtractor.resolve(videoId, visitorData, authScope)
-                    }
-                } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                    throw cancellation
-                } catch (failure: Throwable) {
-                    failed = true
-                    logClientFailure(videoId, "INNERTUBEX", failure)
-                    noteAttempt("client=INNERTUBEX outcome=error ${resolutionFailureDetail(failure)}")
-                    null
-                }
-                if (candidate == null) {
-                    if (!failed) noteAttempt("client=INNERTUBEX outcome=empty")
-                    return@launch
-                }
-                val compatible = candidate.isAdaptive || isCompatibleAudioCandidate(candidate)
-                if (!compatible) {
-                    noteAttempt("client=INNERTUBEX outcome=incompatible itag=${candidate.itag ?: -1}")
-                    logStreamEvent("innertubex-rejected", candidate, detail = "compatible=false")
-                    innerTubeXExtractor.reportPlaybackFailure(
-                        videoId = videoId,
-                        authScope = authScope,
-                        clientProfile = candidate.clientProfile,
-                    )
-                    return@launch
-                }
-                if (probeStream(candidate, "innertubex-probe")) {
-                    channel.trySend(candidate)
-                } else {
-                    noteAttempt("client=INNERTUBEX outcome=probe-failed itag=${candidate.itag ?: -1}")
-                    logStreamEvent("innertubex-probe-failed", candidate)
-                    innerTubeXExtractor.reportPlaybackFailure(
-                        videoId = videoId,
-                        authScope = authScope,
-                        clientProfile = candidate.clientProfile,
-                    )
-                }
-            },
-            launch(Dispatchers.IO) {
-                var failed = false
-                val stream = try {
-                    kotlinx.coroutines.withTimeoutOrNull(NEWPIPE_FALLBACK_TIMEOUT_MS) {
-                        streamExtractor.resolveAudioStream(videoId, preferOpus = true)
-                    }
-                } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                    throw cancellation
-                } catch (failure: Throwable) {
-                    failed = true
-                    logClientFailure(videoId, "NEWPIPE", failure)
-                    noteAttempt("client=NEWPIPE outcome=error ${resolutionFailureDetail(failure)}")
-                    null
-                }
-                // resolveAudioStream already rejected URLs that answer 403.
-                if (stream != null) {
-                    noteAttempt("client=NEWPIPE outcome=accepted itag=${stream.itag ?: -1} mime=${stream.mimeType.orEmpty()}")
-                    channel.trySend(stream)
-                } else if (!failed) {
-                    noteAttempt("client=NEWPIPE outcome=empty")
-                }
-            },
-        )
-        val remaining = AtomicInteger(jobs.size)
-        jobs.forEach { job ->
-            job.invokeOnCompletion {
-                if (remaining.decrementAndGet() == 0) channel.close()
-            }
-        }
-        try {
-            val winner = kotlinx.coroutines.withTimeoutOrNull(NEWPIPE_FALLBACK_TIMEOUT_MS) {
-                channel.receiveCatching().getOrNull()
-            } ?: return@coroutineScope null
-            cacheResolvedStream(winner, now)
-            lastResolvedStreams[resolutionKey(videoId, authScope)] = winner
-            val stage = if (winner.clientProfile == NEWPIPE_SOURCE) "newpipe" else "innertubex"
-            logStreamEvent("resolved", winner)
-            logStage(videoId, stage, startedAt)
-            winner
-        } finally {
-            channel.close()
-            jobs.forEach { it.cancel() }
-        }
-    }
-
-    private suspend fun resolveDirectClientStream(
-        videoId: String,
-        client: PlayerClient,
-        visitorData: String?,
-        signatureTimestamp: Int?,
-        playerPoToken: String?,
-        gvsPoToken: String?,
-        authScope: String,
-        probeCandidates: Boolean = true,
-        allowCipherFormats: Boolean = true,
-        maxAttempts: Int = MAX_PLAYER_REQUEST_ATTEMPTS,
-    ): YouTubeAudioStream {
-        val body = buildJsonObject {
-            put("context", buildJsonObject {
-                put("client", buildJsonObject {
-                    put("clientName", client.name)
-                    put("clientVersion", client.version)
-                    val (hl, gl) = getEffectiveHlGl()
-                    put("hl", hl)
-                    put("gl", gl)
-                    if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
-                    if (!client.osName.isNullOrBlank()) put("osName", client.osName)
-                    if (!client.osVersion.isNullOrBlank()) put("osVersion", client.osVersion)
-                    if (!client.deviceMake.isNullOrBlank()) put("deviceMake", client.deviceMake)
-                    if (!client.deviceModel.isNullOrBlank()) put("deviceModel", client.deviceModel)
-                    if (!client.androidSdkVersion.isNullOrBlank()) {
-                        put("androidSdkVersion", client.androidSdkVersion)
-                    }
-                })
-                if (!playerPoToken.isNullOrBlank()) {
-                    put("serviceIntegrityDimensions", buildJsonObject {
-                        put("poToken", playerPoToken)
-                    })
-                }
-            })
-            put("videoId", videoId)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
-            if (signatureTimestamp != null) {
-                put("playbackContext", buildJsonObject {
-                    put("contentPlaybackContext", buildJsonObject {
-                        put("signatureTimestamp", signatureTimestamp)
-                    })
-                })
-            }
-        }
-        val playerApi = if (client.name == "WEB_REMIX") MUSIC_API else YOUTUBE_API
-        val root = post(
-            url = "$playerApi/player?key=${client.apiKey}&prettyPrint=false",
-            body = body,
-            clientName = client.name,
-            clientVersion = client.version,
-            userAgent = client.userAgent,
-            authenticated = client.name == "WEB_REMIX" && ytAuth.connection.value.isConnected,
-            origin = client.origin,
-            referer = client.referer,
-            visitorData = visitorData,
-            maxAttempts = maxAttempts,
-            // Whole-call cap (connect + read + body): the injected client's
-            // 15s socket timeouts otherwise let one hung POST stall a hedged
-            // racer for 30s+ across its two attempts.
-            callTimeoutMs = PLAYER_REQUEST_CALL_TIMEOUT_MS,
-        )
-        val status = root.obj("playabilityStatus")
-        val state = status?.string("status")
-        if (state != "OK") {
-            val reason = status?.string("reason").orEmpty()
-            if (state == "UNPLAYABLE" && reason.isConfirmedUnavailableReason()) {
-                throw ConfirmedUnplayableMediaException(reason.ifBlank { state.orEmpty() })
-            }
-            throw IOException(reason.ifBlank { "Player status ${state ?: "missing"}" })
-        }
-
-        val streaming = root.obj("streamingData")
-        val streamRequestHeaders = buildMap {
-            putAll(client.streamRequestHeaders)
-            if (!visitorData.isNullOrBlank()) put("X-Goog-Visitor-Id", visitorData)
-            if (client.name == "WEB_REMIX" && ytAuth.connection.value.isConnected) {
-                ytAuth.cookieHeaderValue()?.let { put("Cookie", it) }
-                ytAuth.authorizationHeaderValue()?.let { put("Authorization", it) }
-            }
-        }
-        val responseExpiry = streaming?.string("expiresInSeconds")
-            ?.toLongOrNull()
-            ?.let { System.currentTimeMillis() + it.coerceAtLeast(1L) * 1_000L }
-        val formats = buildList {
-            streaming?.array("formats").orEmpty().forEach { add(it to false) }
-            streaming?.array("adaptiveFormats").orEmpty().forEach { add(it to true) }
-        }
-        val candidates = formats.mapNotNull { (element, isAdaptive) ->
-                val format = element as? JsonObject ?: return@mapNotNull null
-                val url = format.string("url")
-                    ?: if (allowCipherFormats) {
-                        (format.string("signatureCipher") ?: format.string("cipher"))
-                            ?.let { streamExtractor.decipherStreamUrl(videoId, it) }
-                    } else {
-                        null
-                    }
-                    ?: return@mapNotNull null
-                val mime = format.string("mimeType")
-                if (mime?.startsWith("audio/") != true) return@mapNotNull null
-                val finalUrl = appendPoToken(url, gvsPoToken)
-                YouTubeAudioStream(
-                    videoId = videoId,
-                    url = finalUrl,
-                    itag = format.int("itag"),
-                    mimeType = mime.substringBefore(';'),
-                    codec = extractCodec(mime),
-                    bitrate = format.int("bitrate") ?: 0,
-                    sampleRateHz = format.string("audioSampleRate")?.toIntOrNull(),
-                    durationMs = format.string("approxDurationMs")?.toLongOrNull(),
-                    contentLength = format.string("contentLength")?.toLongOrNull(),
-                    isAdaptive = isAdaptive,
-                    clientProfile = client.key,
-                    authScope = authScope,
-                    requestHeaders = streamRequestHeaders,
-                    expiresAtEpochMs = listOfNotNull(streamExpiryEpochMs(finalUrl), responseExpiry).minOrNull()
-                        ?: System.currentTimeMillis() + UNKNOWN_STREAM_EXPIRY_TTL_MS,
-                )
-            }
-            .filter(::isCompatibleAudioCandidate)
-            // IOS-app formats only serve bounded-Range requests and 403 the
-            // open-ended opens ExoPlayer (and plain probes) use — never play
-            // them, on any path.
-            .filter { !it.clientProfile.startsWith("IOS@") }
-            .sortedWith(
-                compareByDescending<YouTubeAudioStream> { it.isAdaptive }
-                    .thenByDescending { it.codec?.contains("opus", ignoreCase = true) == true || it.mimeType?.contains("webm") == true || it.itag == 251 }
-                    .thenByDescending { it.bitrate },
-            )
-        // Direct fast path: no probeCandidates. Stage 2 still probes defensively for cipher clients.
-        if (!probeCandidates) {
-            return candidates.firstOrNull()
-                ?: throw IOException("${client.key} returned no usable audio URL")
-        }
-        for (candidate in candidates.take(MAX_FORMAT_PROBES_PER_CLIENT)) {
-            if (probeStream(candidate, "client-probe")) return candidate
-        }
-        throw IOException("${client.key} returned no usable audio URL")
-    }
-
-    private fun cacheResolvedStream(stream: YouTubeAudioStream, cachedAt: Long) {
-        streamCache[StreamCacheKey.from(stream)] = CachedStream(cachedAt, stream)
-        pruneStreamCache()
-    }
-
-    private suspend fun probeStream(
-        stream: YouTubeAudioStream,
-        stage: String,
-        retry: Int = 0,
-    ): Boolean {
-        val now = System.currentTimeMillis()
-        if (stream.expiresAtEpochMs != null && stream.expiresAtEpochMs - now <= URL_EXPIRY_MARGIN_MS) {
-            logStreamEvent(stage, stream, retry = retry, detail = "expired=true")
-            noteAttempt("probe stage=$stage client=${stream.clientProfile} itag=${stream.itag ?: -1} outcome=expired")
-            return false
-        }
-        val isHls = stream.mimeType?.contains("mpegurl", true) == true ||
-            stream.url.substringBefore('?').endsWith(".m3u8", true) ||
-            stream.codec?.equals("hls", true) == true
-        val requestBuilder = Request.Builder()
-            .url(stream.url)
-            .header("Accept-Encoding", "identity")
-            .apply {
-                if (!isHls) header("Range", "bytes=0-1")
-                stream.requestHeaders.forEach { (name, value) -> header(name, value) }
-            }
-        val request = requestBuilder.build()
-        val call = http.newCall(request)
-        call.timeout().timeout(STREAM_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        return try {
-            suspendCancellableCoroutine { continuation ->
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : okhttp3.Callback {
-                    override fun onFailure(call: okhttp3.Call, e: IOException) {
-                        if (continuation.isActive) continuation.resumeWithException(e)
-                    }
-
-                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                        val valid = try {
-                            response.use {
-                                val contentType = it.header("Content-Type").orEmpty().lowercase()
-                                val validType = !contentType.contains("text/html") &&
-                                    !contentType.contains("application/json") &&
-                                    !contentType.contains("text/plain")
-                                val ok = (it.code == 200 || it.code == 206) &&
-                                    validType && it.body?.source()?.request(1L) == true
-                                logStreamEvent(
-                                    stage = stage,
-                                    stream = stream,
-                                    httpStatus = it.code,
-                                    retry = retry,
-                                    detail = "valid=$ok type=${contentType.substringBefore(';').take(40)}",
-                                )
-                                ok
-                            }
-                        } catch (_: Throwable) {
-                            false
-                        }
-                        if (continuation.isActive) continuation.resume(valid)
-                    }
-                })
-            }.also { valid ->
-                noteAttempt("probe stage=$stage client=${stream.clientProfile} itag=${stream.itag ?: -1} valid=$valid")
-            }
-        } catch (cancellation: kotlinx.coroutines.CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            logStreamEvent(stage, stream, retry = retry, detail = "error=${error::class.java.simpleName}")
-            noteAttempt(
-                "probe stage=$stage client=${stream.clientProfile} itag=${stream.itag ?: -1} " +
-                    resolutionFailureDetail(error),
-            )
-            false
-        }
-    }
-
-    private fun YouTubeAudioStream.isFresh(cachedAt: Long, now: Long): Boolean =
-        now - cachedAt < STREAM_TTL_MS &&
-            (expiresAtEpochMs == null || expiresAtEpochMs - now > URL_EXPIRY_MARGIN_MS)
-
-    private fun appendPoToken(url: String, token: String?): String {
-        if (token.isNullOrBlank()) return url
-        val parsed = url.toHttpUrlOrNull() ?: return url
-        if (parsed.queryParameter("pot") != null) return url
-        val fragmentIndex = url.indexOf('#').takeIf { it >= 0 } ?: url.length
-        val base = url.substring(0, fragmentIndex)
-        val fragment = url.substring(fragmentIndex)
-        val separator = when {
-            base.endsWith('?') || base.endsWith('&') -> ""
-            '?' in base -> "&"
-            else -> "?"
-        }
-        return "$base${separator}${Uri.encode("pot")}=${Uri.encode(token)}$fragment"
-    }
-
-    private fun streamExpiryEpochMs(url: String): Long? {
-        val parsed = url.toHttpUrlOrNull()
-        val queryExpire = parsed?.queryParameter("expire")?.toLongOrNull()
-        if (queryExpire != null) return queryExpire * 1_000L
-        val pathExpire = Regex("""/expire/(\d+)""")
-            .find(parsed?.encodedPath ?: url)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.toLongOrNull()
-        return pathExpire?.times(1_000L)
-    }
-
-    private fun clientFailureKey(videoId: String, clientKey: String, authScope: String): String =
-        "$videoId|$clientKey|$authScope"
-
-    private fun resolutionKey(videoId: String, authScope: String): String = "$videoId|$authScope"
-
-    private fun playbackAuthScope(): String {
-        val connection = ytAuth.connection.value
-        if (!connection.isConnected) return ANONYMOUS_AUTH_SCOPE
-        val cookie = ytAuth.cookieHeaderValue().orEmpty()
-        val key = connection.connectedAtMillis to cookie
-        if (cachedAuthScopeKey == key) return cachedAuthScopeValue
-        val digest = if (cookie.isNotEmpty()) {
-            MessageDigest.getInstance("SHA-256")
-                .digest(cookie.toByteArray())
-                .take(8)
-                .joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }
-        } else {
-            "none"
-        }
-        val scope = "account:${connection.connectedAtMillis}:$digest"
-        cachedAuthScopeKey = key
-        cachedAuthScopeValue = scope
-        return scope
-    }
-
-    private fun extractCodec(mimeType: String): String? = CODEC_PATTERN
-        .find(mimeType)
-        ?.groupValues
-        ?.getOrNull(1)
-        ?.substringBefore(',')
-        ?.trim()
-
-    private fun isCompatibleAudioCandidate(stream: YouTubeAudioStream): Boolean {
-        val mime = stream.mimeType.orEmpty().lowercase()
-        val codec = stream.codec.orEmpty().lowercase()
-        return when {
-            mime == "audio/webm" -> codec.isBlank() || codec.contains("opus") || codec.contains("vorbis")
-            mime == "audio/mp4" || mime == "audio/m4a" -> codec.isBlank() || codec.contains("mp4a") || codec.contains("aac")
-            mime == "audio/ogg" -> codec.isBlank() || codec.contains("opus") || codec.contains("vorbis")
-            mime == "audio/mpeg" -> true
-            else -> false
-        }
-    }
-
-    private fun logStreamEvent(
-        stage: String,
-        stream: YouTubeAudioStream,
-        httpStatus: Int? = null,
-        retry: Int = 0,
-        detail: String? = null,
-    ) {
-        android.util.Log.i(STREAM_LOG_TAG, "[YOUTUBE] stage=$stage videoId=${stream.videoId} client=${stream.clientProfile} status=$httpStatus retry=$retry detail=$detail")
-        val now = System.currentTimeMillis()
-        val expiryState = when {
-            stream.expiresAtEpochMs == null -> "unknown"
-            stream.expiresAtEpochMs <= now -> "expired"
-            else -> "fresh"
-        }
-        android.util.Log.d(
-            STREAM_LOG_TAG,
-            "stage=$stage videoId=${stream.videoId} client=${stream.clientProfile} " +
-                "itag=${stream.itag ?: -1} mime=${stream.mimeType.orEmpty()} " +
-                "expiry=$expiryState retry=$retry http=${httpStatus ?: 0} ${detail?.take(80).orEmpty()}",
-        )
-    }
-
-    private suspend fun noteAttempt(entry: String) {
-        currentCoroutineContext()[ResolutionAttemptLog]?.record(entry)
-    }
-
-    private suspend fun logResolveAttempts(videoId: String, failed: Boolean) {
-        val summary = currentCoroutineContext()[ResolutionAttemptLog]?.summary() ?: "none"
-        android.util.Log.i(
-            STREAM_LOG_TAG,
-            "[YOUTUBE] id=$videoId resolve=${if (failed) "failed" else "ok"} $summary",
-        )
-    }
-
-    private fun logStage(videoId: String, stage: String, startedAt: Long? = null) {
-        val elapsed = startedAt?.let { SystemClock.elapsedRealtime() - it }
-        android.util.Log.i(STREAM_LOG_TAG, "[YOUTUBE] id=$videoId stage=$stage" + (elapsed?.let { " +${it}ms" } ?: ""))
-    }
-
-    private fun logClientFailure(videoId: String, client: String, error: Throwable?) {
-        val status = generateSequence(error) { it.cause }
-            .filterIsInstance<InnerTubeHttpException>()
-            .firstOrNull()
-            ?.responseCode ?: 0
-        android.util.Log.d(
-            STREAM_LOG_TAG,
-            "stage=client-resolve-failed videoId=$videoId client=$client itag=-1 " +
-                "mime=unknown expiry=unknown retry=0 http=$status error=${error?.javaClass?.simpleName.orEmpty()}",
-        )
-    }
-
-    private fun playerClients(config: WebConfig): List<PlayerClient> = PLAYER_CLIENTS.map { client ->
-        if (client.name == "WEB_REMIX") {
-            client.copy(version = config.clientVersion, apiKey = config.apiKey)
-        } else {
-            client
-        }
-    }
-
-    private fun Throwable.confirmedUnavailableReasonOrNull(): String? {
-        val causes = generateSequence(this) { it.cause }.take(10).toList()
-        causes.filterIsInstance<ConfirmedUnplayableMediaException>()
-            .firstOrNull()
-            ?.message
-            ?.takeIf(String::isNotBlank)
-            ?.let { return it }
-        return causes.firstNotNullOfOrNull { cause ->
-            cause.message?.takeIf { it.isConfirmedUnavailableReason() }
-        }
-    }
-
-    private fun String.isConfirmedUnavailableReason(): Boolean {
-        val reason = lowercase()
-        return CONFIRMED_UNAVAILABLE_REASONS.any(reason::contains)
-    }
-
-    /** Keeps the stream cache from growing without bound over long sessions:
-     *  drops expired entries first, then trims the oldest inserts. */
-    private fun pruneStreamCache() {
-        val now = System.currentTimeMillis()
-        if (failedClientsUntil.size > 64) {
-            failedClientsUntil.entries.removeIf { it.value <= now }
-        }
-        if (lastResolvedStreams.size > MAX_LAST_RESOLVED_ENTRIES) {
-            lastResolvedStreams.entries.removeIf { (_, stream) ->
-                stream.expiresAtEpochMs?.let { exp -> exp - now <= URL_EXPIRY_MARGIN_MS } ?: false
-            }
-            if (lastResolvedStreams.size > MAX_LAST_RESOLVED_ENTRIES) {
-                lastResolvedStreams.entries
-                    .sortedBy { it.value.expiresAtEpochMs ?: Long.MAX_VALUE }
-                    .take(lastResolvedStreams.size - MAX_LAST_RESOLVED_ENTRIES)
-                    .forEach { lastResolvedStreams.remove(it.key, it.value) }
-            }
-        }
-        if (streamCache.size <= MAX_STREAM_CACHE_ENTRIES) return
-        streamCache.entries.removeIf { !it.value.stream.isFresh(it.value.cachedAtEpochMs, now) }
-        if (streamCache.size > MAX_STREAM_CACHE_ENTRIES) {
-            streamCache.entries
-                .sortedBy { it.value.cachedAtEpochMs }
-                .take(streamCache.size - MAX_STREAM_CACHE_ENTRIES)
-                .forEach { streamCache.remove(it.key, it.value) }
-        }
-    }
-
     suspend fun findBestMatch(
         title: String,
         artist: String,
@@ -2933,7 +2252,7 @@ class InnerTubeMusicApi @Inject constructor(
         excludedVideoIds: Set<String> = emptySet(),
     ): YouTubeMusicTrack {
         val cleanArtist = artist.takeUnless { it.equals("Unknown artist", ignoreCase = true) }.orEmpty()
-        val cacheKey = "${normalize(cleanArtist)}|${normalize(title)}"
+        val cacheKey = "${InnerTubeResponseParsers.normalize(cleanArtist)}|${InnerTubeResponseParsers.normalize(title)}"
         matchCache[cacheKey]?.takeIf { it.videoId != excludedVideoId && it.videoId !in excludedVideoIds }?.let { return it }
         val results = searchSongs(
             query = listOf(title, cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
@@ -2950,15 +2269,15 @@ class InnerTubeMusicApi @Inject constructor(
                 // and minus 4.2.4's loosening (>= 30 + fuzzy subset matcher),
                 // which substituted wrong tracks. Strict misses throw below.
                 maxOf(
-                    similarity(candidate.title, title),
-                    similarity(baseTitle(candidate.title), baseTitle(title)),
+                    InnerTubeResponseParsers.similarity(candidate.title, title),
+                    InnerTubeResponseParsers.similarity(InnerTubeResponseParsers.baseTitle(candidate.title), InnerTubeResponseParsers.baseTitle(title)),
                 ) >= 60 &&
                     (cleanArtist.isBlank() ||
-                        similarity(candidate.artist, cleanArtist) >= 35 ||
-                        normalize(candidate.artist).contains(normalize(cleanArtist)) ||
-                        normalize(candidate.title).contains(normalize(cleanArtist)))
+                        InnerTubeResponseParsers.similarity(candidate.artist, cleanArtist) >= 35 ||
+                        InnerTubeResponseParsers.normalize(candidate.artist).contains(InnerTubeResponseParsers.normalize(cleanArtist)) ||
+                        InnerTubeResponseParsers.normalize(candidate.title).contains(InnerTubeResponseParsers.normalize(cleanArtist)))
             }
-            .maxByOrNull { candidate -> matchScore(candidate, title, cleanArtist) }
+            .maxByOrNull { candidate -> InnerTubeResponseParsers.matchScore(candidate, title, cleanArtist) }
             ?: throw IOException("No reliable YouTube Music match found for $title by $artist")
         return best.also {
             if (matchCache.size > MAX_MATCH_CACHE_ENTRIES) matchCache.clear()
@@ -2996,7 +2315,7 @@ class InnerTubeMusicApi @Inject constructor(
         val cleanArtist = artist.takeUnless {
             it.isBlank() || it.equals("Unknown artist", ignoreCase = true)
         }.orEmpty()
-        val cleanTitle = baseTitle(title).trim().ifBlank { title.trim() }
+        val cleanTitle = InnerTubeResponseParsers.baseTitle(title).trim().ifBlank { title.trim() }
         val queries = linkedSetOf(
             listOf(title.trim(), cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
             title.trim(),
@@ -3021,7 +2340,7 @@ class InnerTubeMusicApi @Inject constructor(
             if (merged.size >= 10) break
         }
         if (merged.isEmpty()) return@withContext emptyList()
-        val ranked = merged.values.sortedByDescending { matchScore(it, title, cleanArtist) }
+        val ranked = merged.values.sortedByDescending { InnerTubeResponseParsers.matchScore(it, title, cleanArtist) }
         val plausible = ranked.filter { candidate ->
             TextMatch.isSafeTitleMatch(candidate.title, title, cleanArtist)
         }
@@ -3031,1120 +2350,52 @@ class InnerTubeMusicApi @Inject constructor(
     suspend fun isPlayable(title: String, artist: String): Boolean =
         findBestMatchOrNull(title, artist) != null
 
-    /** Warms the cached web config (api key/version/visitor data) so the
-     *  first playback's fast path can attach visitor data without an extra
-     *  blocking fetch. Safe to call from a startup coroutine; never throws. */
-    suspend fun preWarmPlayback() {
-        cancellableRunCatching { getWebConfig() }
-    }
-
-    private suspend fun getWebConfig(): WebConfig {
-        webConfig?.let { return it }
-        val now = System.currentTimeMillis()
-        if (now < webConfigRetryAfterMs) {
-            return WebConfig(FALLBACK_WEB_KEY, FALLBACK_WEB_VERSION, null)
-        }
-        return configMutex.withLock {
-            webConfig?.let { return@withLock it }
-            val currentNow = System.currentTimeMillis()
-            if (currentNow < webConfigRetryAfterMs) {
-                return@withLock WebConfig(FALLBACK_WEB_KEY, FALLBACK_WEB_VERSION, null)
-            }
-            val fetched = cancellableRunCatching { fetchWebConfig() }.getOrNull()
-            if (fetched != null) {
-                webConfig = fetched
-                webConfigRetryAfterMs = 0L
-                fetched
-            } else {
-                // Retry after a short cooldown instead of pinning fallback config forever.
-                webConfigRetryAfterMs = System.currentTimeMillis() + 30_000L
-                WebConfig(FALLBACK_WEB_KEY, FALLBACK_WEB_VERSION, null)
-            }
-        }
-    }
-
-    private suspend fun fetchWebConfig(): WebConfig {
-        val request = Request.Builder()
-            .url("$YOUTUBE_MUSIC_ORIGIN/")
-            .header("User-Agent", WEB_USER_AGENT)
-            .header("Cookie", "SOCS=CAESEwgDEgk2ODE4NDk5NzAaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20210328-17-p0.en+FX+999")
-            .build()
-        val call = http.newCall(request).apply {
-            timeout().timeout(CONFIG_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        }
-        val (status, html) = call.readResponseBody()
-        if (status !in 200..299) throw IOException("YouTube Music config HTTP $status")
-        return WebConfig(
-            apiKey = findConfig(html, "INNERTUBE_API_KEY") ?: FALLBACK_WEB_KEY,
-            clientVersion = findConfig(html, "INNERTUBE_CONTEXT_CLIENT_VERSION") ?: FALLBACK_WEB_VERSION,
-            visitorData = findConfig(html, "VISITOR_DATA"),
-        )
-    }
-
-    private fun findConfig(html: String, key: String): String? {
-        if (html.isBlank()) return null
-        val escaped = Regex("\\\"$key\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
-            .find(html)?.groupValues?.getOrNull(1)
-        return escaped
-            ?.replace("\\u003d", "=")
-            ?.replace("\\x3d", "=")
-            ?.replace("\\/", "/")
-    }
-
-    private suspend fun post(
-        url: String,
-        body: JsonObject,
-        clientName: String,
-        clientVersion: String,
-        userAgent: String,
-        authenticated: Boolean = false,
-        origin: String = YOUTUBE_MUSIC_ORIGIN,
-        referer: String = "$YOUTUBE_MUSIC_ORIGIN/",
-        visitorData: String? = null,
-        maxAttempts: Int = 2,
-        callTimeoutMs: Long? = null,
-        authenticatedAccount: YtConnection? = null,
-    ): JsonObject {
-        fun buildRequest(): Request {
-            val sanitizedBody = if (!authenticated && body["context"]?.jsonObject?.contains("user") == true) {
-                val origContext = body["context"]?.jsonObject
-                if (origContext != null) {
-                    val cleanContext = JsonObject(origContext.filterKeys { it != "user" })
-                    JsonObject(body.toMutableMap().apply { put("context", cleanContext) })
-                } else body
-            } else body
-
-            val builder = Request.Builder()
-                .url(url)
-                .header("Content-Type", "application/json")
-                .header("User-Agent", userAgent)
-                .header("Origin", origin)
-                .header("X-Origin", origin)
-                .header("Referer", referer)
-                .header("X-Goog-Api-Format-Version", "1")
-                .header("X-YouTube-Client-Name", CLIENT_IDS[clientName] ?: clientName)
-                .header("X-YouTube-Client-Version", clientVersion)
-                .apply {
-                    val (hl, gl) = getEffectiveHlGl()
-                    header("Accept-Language", "$hl-$gl,$hl;q=0.9,en;q=0.8")
-                }
-
-            if (!visitorData.isNullOrBlank()) {
-                builder.header("X-Goog-Visitor-Id", visitorData)
-            }
-
-            // Account-authenticated surface: cookies + per-request SAPISIDHASH.
-            // Only applied when explicitly requested AND a connection exists —
-            // anonymous endpoints must stay cookie-free so playback never
-            // depends on login state.
-            if (authenticated) {
-                val account = authenticatedAccount ?: ytAuth.connection.value
-                if (authenticatedAccount != null && ytAuth.connection.value != account) {
-                    throw kotlinx.coroutines.CancellationException("YouTube account changed")
-                }
-                ytAuth.cookieHeaderValue(account)?.let { builder.header("Cookie", it) }
-                ytAuth.authorizationHeaderValue(account = account)?.let { builder.header("Authorization", it) }
-                // Brand-channel delegation: same cookies, but YouTube answers as
-                // the selected channel instead of the default (first) one.
-                // Mirrors music.youtube.com, which sends `pageid=` on its switcher
-                // `signin` request and `X-Goog-PageId` per API call afterwards.
-                val pageId = account.pageId.takeIf { it.isNotBlank() }
-                if (pageId != null) {
-                    builder.header("X-Goog-PageId", pageId)
-                    builder.header("X-Goog-AuthUser", (account.authUserIndex ?: 0).toString())
-                } else {
-                    // Multi-login session index: cookies are shared across the
-                    // session's Google accounts, this flag picks which one answers.
-                    account.authUserIndex?.let { builder.header("X-Goog-AuthUser", it.toString()) }
-                }
-            }
-
-            return builder
-                .post(sanitizedBody.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-        }
-
-        var lastException: Exception? = null
-        for (attempt in 1..maxAttempts) {
-            currentCoroutineContext().ensureActive()
-            val request = buildRequest()
-            try {
-                val call = http.newCall(request)
-                callTimeoutMs?.let { call.timeout().timeout(it, TimeUnit.MILLISECONDS) }
-                val (status, text) = call.readResponseBody()
-                if (status !in 200..299) {
-                    if (status == 400 || status == 403 || status == 429) webConfig = null
-                    if (authenticated && (status == 401 || status == 403)) {
-                        if (attempt < maxAttempts && ytAuth.refreshCookiesFromCookieManager()) {
-                            android.util.Log.i(PLAYLIST_LOG_TAG, "Auto-refreshed YouTube cookies from CookieManager after HTTP $status; retrying request")
-                            continue
-                        }
-                    }
-                    throw InnerTubeHttpException(status)
-                }
-                return try {
-                    json.parseToJsonElement(text).jsonObject
-                } catch (error: Exception) {
-                    throw IOException("Invalid InnerTube response", error)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastException = e
-                if (attempt >= maxAttempts || !e.isTransientRequestFailure()) break
-                val exponential = REQUEST_RETRY_BASE_DELAY_MS * (1L shl (attempt - 1).coerceAtMost(3))
-                delay(exponential + Random.nextLong(REQUEST_RETRY_JITTER_MS + 1L))
-            }
-        }
-        throw (lastException as? IOException) ?: IOException("InnerTube call failed: ${lastException}")
-    }
-
-    private suspend fun okhttp3.Call.readResponseBody(): Pair<Int, String> =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel() }
-            enqueue(object : okhttp3.Callback {
-                override fun onFailure(call: okhttp3.Call, error: IOException) {
-                    continuation.resumeWithException(error)
-                }
-
-                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                    val result = runCatching {
-                        response.use { it.code to it.body?.string().orEmpty() }
-                    }
-                    continuation.resumeWith(result)
-                }
-            })
-        }
-
-    private fun Exception.isTransientRequestFailure(): Boolean = when (this) {
-        // Only HTTP-level transient statuses retry. Broad `IOException -> true`
-        // used to retry connection resets/DNS for a full second per call on the
-        // interactive path; keep connect timeouts classified as transient below.
-        is InnerTubeHttpException -> responseCode == 408 || responseCode == 429 || responseCode in 500..599
-        is java.net.SocketTimeoutException, is java.net.ConnectException -> true
-        is IOException -> this is java.io.InterruptedIOException
-        else -> false
-    }
-
-    fun getEffectiveHlGl(): Pair<String, String> {
-        val languageTag = runCatching { settingsPreferences.readLanguageTagSync() }.getOrNull()
-        val language = AppLanguage.fromTag(languageTag)
-        val locale = language.appLocale()
-        val hl = when (language) {
-            AppLanguage.SYSTEM -> {
-                val sysLang = locale.language.ifBlank { "en" }
-                val sysCountry = locale.country
-                if (sysCountry.isNotBlank() && (sysLang.equals("zh", ignoreCase = true) || sysLang.equals("pt", ignoreCase = true))) {
-                    "$sysLang-$sysCountry"
-                } else sysLang
-            }
-            AppLanguage.CHINESE_SIMPLIFIED -> "zh-CN"
-            AppLanguage.PORTUGUESE_BRAZIL -> "pt-BR"
-            else -> language.tag
-        }
-        val gl = resolveRegionCode(language, locale)
-        return hl to gl
-    }
-
-
-    private fun resolveRegionCode(language: AppLanguage, locale: Locale): String {
-        val sysCountry = runCatching { Locale.getDefault().country }.getOrDefault("")
-        val localeCountry = locale.country
-        val resolved = if (localeCountry.length == 2 && localeCountry.all { it.isLetter() }) {
-            localeCountry.uppercase()
-        } else {
-            when (language) {
-                AppLanguage.TURKISH -> "TR"
-                AppLanguage.CHINESE_SIMPLIFIED -> "CN"
-                AppLanguage.RUSSIAN -> "RU"
-                AppLanguage.PORTUGUESE_BRAZIL -> "BR"
-                AppLanguage.SPANISH -> if (sysCountry in LATIN_AMERICA_OR_SPAIN) sysCountry else "ES"
-                AppLanguage.INDONESIAN -> "ID"
-                AppLanguage.HINDI -> "IN"
-                AppLanguage.GERMAN -> if (sysCountry in GERMAN_COUNTRIES) sysCountry else "DE"
-                AppLanguage.FRENCH -> if (sysCountry in FRENCH_COUNTRIES) sysCountry else "FR"
-                AppLanguage.JAPANESE -> "JP"
-                AppLanguage.KOREAN -> "KR"
-                AppLanguage.ARABIC -> if (sysCountry in ARABIC_COUNTRIES) sysCountry else "SA"
-                AppLanguage.ENGLISH -> if (sysCountry in ENGLISH_COUNTRIES) sysCountry else "US"
-                AppLanguage.SYSTEM -> if (sysCountry.length == 2 && sysCountry.all { it.isLetter() }) sysCountry.uppercase() else "US"
-            }
-        }
-        return if (resolved in UNSUPPORTED_YT_REGIONS || resolved.isBlank()) "US" else resolved
-    }
-
-    private fun context(
-        name: String,
-        version: String,
-        visitorData: String?,
-        osVersion: String? = null,
-        authenticated: Boolean = false,
-    ): JsonObject {
-        val (hl, gl) = getEffectiveHlGl()
-        return buildJsonObject {
-            put("client", buildJsonObject {
-                put("clientName", name)
-                put("clientVersion", version)
-                put("hl", hl)
-                put("gl", gl)
-                if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
-                if (!osVersion.isNullOrBlank()) put("osVersion", osVersion)
-            })
-            // Brand-channel delegation: same session cookies, but YouTube
-            // renders the selected channel's library/history/likes instead of
-            // the default (first) channel's. Only attach when authenticated!
-            if (authenticated) {
-                ytAuth.connection.value.onBehalfOfUser?.takeIf { it.isNotBlank() }?.let { delegate ->
-                    put("user", buildJsonObject {
-                        put("lockedSafetyMode", false)
-                        put("onBehalfOfUser", delegate)
-                    })
-                }
-            }
-        }
-    }
-
-    private fun parseSongRenderers(root: JsonElement): List<YouTubeMusicTrack> {
-        val songs = mutableListOf<YouTubeMusicTrack>()
-        val cardRenderers = mutableListOf<JsonObject>()
-        collectObjects(root, "musicCardShelfRenderer", cardRenderers)
-        songs.addAll(cardRenderers.mapNotNull(::parseCardShelfSong))
-
-        val renderers = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveListItemRenderer", renderers)
-        songs.addAll(renderers.mapNotNull(::parseSong))
-
-
-        val queueRenderers = mutableListOf<JsonObject>()
-        collectObjects(root, "playlistPanelVideoRenderer", queueRenderers)
-        songs.addAll(queueRenderers.mapNotNull(::parsePlaylistPanelSong))
-
-        if (songs.isEmpty()) {
-            val ytVideos = mutableListOf<JsonObject>()
-            collectObjects(root, "playlistVideoRenderer", ytVideos)
-            songs.addAll(ytVideos.mapNotNull(::parsePlaylistVideoRenderer))
-        }
-
-        if (songs.isEmpty()) {
-            val generalVideos = mutableListOf<JsonObject>()
-            collectObjects(root, "videoRenderer", generalVideos)
-            collectObjects(root, "compactVideoRenderer", generalVideos)
-            songs.addAll(generalVideos.mapNotNull(::parseVideoRenderer))
-        }
-        return songs.distinctBy { it.videoId }.filter { it.videoId.isNotBlank() }
-    }
-
-    private fun parseVideoRenderer(renderer: JsonObject): YouTubeMusicTrack? {
-        val videoId = renderer.string("videoId") ?: return null
-        val title = renderer.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            ?: renderer.obj("title")?.string("simpleText")
-            ?: return null
-        val artist = renderer.obj("ownerText")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-            ?: renderer.obj("shortBylineText")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-            ?: "Unknown artist"
-        val duration = renderer.obj("lengthText")?.string("simpleText")?.let(::parseDuration)
-            ?: renderer.string("lengthSeconds")?.toIntOrNull()
-        val thumbnails = renderer.obj("thumbnail")?.array("thumbnails")
-        val artwork = thumbnails?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
-        return YouTubeMusicTrack(videoId, title, artist, null, artwork, duration)
-    }
-
-    /** Home carousels use compact two-row cards. Only cards whose own
-     * navigation is a direct watch endpoint are songs; album, artist and
-     * playlist cards are deliberately ignored. */
-    private fun parseHomeFeedSongs(root: JsonElement): List<YouTubeMusicTrack> {
-        val rows = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveListItemRenderer", rows)
-        val songs = rows.filter { row ->
-            directWatchVideoId(row) != null
-        }.mapNotNull(::parseSong).toMutableList()
-        val renderers = mutableListOf<JsonObject>()
-        collectObjects(root, "musicTwoRowItemRenderer", renderers)
-        songs += renderers.mapNotNull(::parseTwoRowSong)
-        return songs.distinctBy { it.videoId }.filter { it.videoId.isNotBlank() }
-    }
-
-    /**
-     * Extracts the shelf title, optional strapline/subtitle, and the "more"
-     * chevron's browse destination from a carousel renderer header.
-     * Pattern follows YouTube Music's musicCarouselShelfBasicHeaderRenderer.
-     * The triple is (title, subtitle, moreBrowseId); subtitle folds strapline
-     * and subtitle the same way the previous Pair returned it.
-     */
-    internal fun parseCarouselShelfHeaderFull(carouselRenderer: JsonObject): Triple<String, String?, String?>? {
-        val header = carouselRenderer.obj("header")?.obj("musicCarouselShelfBasicHeaderRenderer")
-            ?: carouselRenderer.obj("header")?.obj("musicShelfHeaderRenderer")
-            ?: return null
-        val title = header.obj("title")?.array("runs")?.joinToString("") {
-            it.asObject()?.string("text").orEmpty()
-        }?.trim()?.takeIf { it.isNotBlank() }
-            ?: header.obj("title")?.string("simpleText")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return null
-
-        val subtitle = (header.obj("strapline") ?: header.obj("subtitle"))?.array("runs")?.joinToString("") {
-            it.asObject()?.string("text").orEmpty()
-        }?.trim()?.takeIf { it.isNotBlank() }
-            ?: (header.obj("strapline") ?: header.obj("subtitle"))?.string("simpleText")?.trim()?.takeIf { it.isNotBlank() }
-
-        val moreBrowseId = header.obj("moreContentButton")
-            ?.obj("buttonRenderer")
-            ?.obj("navigationEndpoint")
-            ?.obj("browseEndpoint")
-            ?.string("browseId")
-            ?.takeIf { it.isNotBlank() }
-
-        return Triple(title, subtitle, moreBrowseId)
-    }
-
-    internal fun parseCarouselShelfHeader(carouselRenderer: JsonObject): Pair<String, String?>? {
-        val full = parseCarouselShelfHeaderFull(carouselRenderer) ?: return null
-        return full.first to full.second
-    }
-
-    /**
-     * Parses a single musicCarouselShelfRenderer into a HomeShelf.
-     * Extracts title and subtitle via [parseCarouselShelfHeader], then parses
-     * child items (musicTwoRowItemRenderer and musicResponsiveListItemRenderer) into
-     * [HomeShelfItem.Track] or [HomeShelfItem.Playlist], skipping items without a usable ID.
-     *
-     * Adapted from Metrolist's HomePage.Section.fromMusicCarouselShelfRenderer (GPL-3.0).
-     */
-    internal fun parseCarouselShelf(carouselRenderer: JsonObject): HomeShelf? {
-        val headerFull = parseCarouselShelfHeaderFull(carouselRenderer) ?: return null
-        val title = headerFull.first
-        val subtitle = headerFull.second
-        val moreBrowseId = headerFull.third
-        val contents = carouselRenderer.array("contents") ?: return null
-        val items = mutableListOf<HomeShelfItem>()
-
-        for (contentElement in contents) {
-            val contentObj = contentElement.asObject() ?: continue
-            val twoRow = contentObj.obj("musicTwoRowItemRenderer")
-            if (twoRow != null) {
-                val twoRowNav = twoRow.obj("navigationEndpoint")
-                val extras = parseHomeItemExtras(twoRow, twoRowNav, ::parseSong)
-                val cardData = parseHomeCardData(twoRow)
-                // Check if this two-row card is a playable song
-                val song = parseTwoRowSong(twoRow)
-                if (song != null && song.videoId.isNotBlank()) {
-                    items.add(
-                        HomeShelfItem.Track(
-                            song,
-                            aspectRatio = extras.aspectRatio,
-                            itemType = extras.itemType,
-                            caption = extras.caption,
-                            cardData = cardData,
-                        )
-                    )
-                    continue
-                }
-
-                // Otherwise check if it's a playlist or album card
-                val nav = twoRowNav?.obj("browseEndpoint")
-                    ?: twoRow.obj("title")?.array("runs")?.firstOrNull()?.asObject()?.obj("navigationEndpoint")?.obj("browseEndpoint")
-                    ?: twoRow.obj("thumbnailOverlay")?.obj("musicItemThumbnailOverlayRenderer")?.obj("content")
-                        ?.obj("musicPlayButtonRenderer")?.obj("playNavigationEndpoint")?.obj("watchEndpoint")
-                    ?: twoRow.obj("onTap")?.obj("browseEndpoint")
-                val browseId = nav?.string("browseId") ?: nav?.string("playlistId")
-
-                // Skip cards with no id or artist cards (UC-prefixed browse IDs)
-                if (browseId.isNullOrBlank() || browseId.startsWith("UC")) continue
-
-                val playlistId = if (browseId.startsWith("VL")) browseId.removePrefix("VL") else browseId
-                val itemTitle = twoRow.obj("title")?.array("runs")?.joinToString("") {
-                    it.asObject()?.string("text").orEmpty()
-                }?.trim()?.takeIf { it.isNotBlank() }
-                    ?: twoRow.obj("title")?.string("simpleText")?.trim()?.takeIf { it.isNotBlank() }
-                    ?: continue
-
-                val subtitleRuns = twoRow.obj("subtitle")?.array("runs")?.mapNotNull { it.asObject() }.orEmpty()
-                val author = subtitleRuns.firstOrNull {
-                    it.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("UC") == true
-                }?.string("text") ?: subtitleRuns.firstOrNull()?.string("text")
-                    ?.takeUnless { it.equals("Playlist", ignoreCase = true) }
-                val trackCountText = subtitleRuns.mapNotNull { it.string("text") }
-                    .lastOrNull { "song" in it.lowercase() || "track" in it.lowercase() }
-                val artwork = extractThumbnailsUrl(twoRow)
-
-                items.add(
-                    HomeShelfItem.Playlist(
-                        YouTubePlaylistSummary(
-                            id = playlistId,
-                            title = itemTitle,
-                            author = author?.trim(),
-                            trackCountText = trackCountText,
-                            artworkUrl = artwork,
-                        ),
-                        aspectRatio = extras.aspectRatio,
-                        itemType = extras.itemType ?: "playlist",
-                        caption = extras.caption,
-                        collageArtworkUrls = extras.collageArtworkUrls,
-                        previewSongs = extras.previewSongs,
-                        cardData = cardData,
-                    )
-                )
-                continue
-            }
-
-            val responsive = contentObj.obj("musicResponsiveListItemRenderer")
-            if (responsive != null) {
-                val song = parseSong(responsive)
-                if (song != null && song.videoId.isNotBlank()) {
-                    items.add(HomeShelfItem.Track(song))
-                    continue
-                }
-
-                // Check for playlist/album responsive row
-                val nav = responsive.array("flexColumns")?.firstOrNull()?.asObject()
-                    ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")
-                    ?.array("runs")?.firstOrNull()?.asObject()
-                    ?.obj("navigationEndpoint")?.obj("browseEndpoint")
-                    ?: responsive.obj("navigationEndpoint")?.obj("browseEndpoint")
-                val browseId = nav?.string("browseId") ?: nav?.string("playlistId")
-                if (browseId.isNullOrBlank() || browseId.startsWith("UC")) continue
-
-                val playlistId = if (browseId.startsWith("VL")) browseId.removePrefix("VL") else browseId
-                val itemTitle = responsive.array("flexColumns")?.firstOrNull()?.asObject()
-                    ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")
-                    ?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }?.trim()
-                    ?: continue
-                if (itemTitle.isBlank()) continue
-
-                val subtitleRuns = responsive.array("flexColumns")?.getOrNull(1)?.asObject()
-                    ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-                    ?.mapNotNull { it.asObject() }.orEmpty()
-                val author = subtitleRuns.firstOrNull {
-                    it.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("UC") == true
-                }?.string("text") ?: subtitleRuns.firstOrNull()?.string("text")
-                val artwork = extractThumbnailsUrl(responsive)
-
-                items.add(
-                    HomeShelfItem.Playlist(
-                        YouTubePlaylistSummary(
-                            id = playlistId,
-                            title = itemTitle,
-                            author = author?.trim(),
-                            trackCountText = null,
-                            artworkUrl = artwork,
-                        ),
-                        itemType = "playlist",
-                    )
-                )
-            }
-        }
-
-        if (items.isEmpty()) return null
-        return HomeShelf(
-            title = title,
-            subtitle = subtitle,
-            items = items,
-            strapline = subtitle,
-            moreBrowseId = moreBrowseId,
-            playAllButton = parseHomePlayAllButton(carouselRenderer),
-            sourceItemCount = contents.size,
-        )
-    }
-
-    /**
-     * Parses the Home feed response into native YouTube Music carousel shelves in original order.
-     * Walks contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents
-     * and maps each musicCarouselShelfRenderer using [parseCarouselShelf].
-     */
-    internal fun parseHomeShelves(root: JsonElement): List<HomeShelf> {
-        val rootObj = root.asObject() ?: return emptyList()
-        val sectionContents = rootObj.obj("contents")
-            ?.obj("singleColumnBrowseResultsRenderer")
-            ?.array("tabs")
-            ?.firstOrNull()?.asObject()
-            ?.obj("tabRenderer")
-            ?.obj("content")
-            ?.obj("sectionListRenderer")
-            ?.array("contents")
-
-        val carousels = if (sectionContents != null) {
-            sectionContents.mapNotNull { it.asObject()?.obj("musicCarouselShelfRenderer") }
-        } else {
-            val collected = mutableListOf<JsonObject>()
-            collectObjects(root, "musicCarouselShelfRenderer", collected)
-            collected
-        }
-
-        return carousels.mapNotNull { parseCarouselShelf(it) }
-    }
-
-    /**
-     * Parses the mood/activity chips row from YouTube Music Home response.
-     * Walks sectionListRenderer.header.chipCloudRenderer.chips and extracts
-     * title and browse parameters. Chips with missing title or params are skipped safely.
-     */
-    internal fun parseHomeChips(root: JsonElement): List<HomeChip> {
-        val rootObj = root.asObject() ?: return emptyList()
-        val secList = rootObj.obj("contents")
-            ?.obj("singleColumnBrowseResultsRenderer")
-            ?.array("tabs")
-            ?.firstOrNull()?.asObject()
-            ?.obj("tabRenderer")
-            ?.obj("content")
-            ?.obj("sectionListRenderer")
-
-        val chipElements = secList?.obj("header")?.obj("chipCloudRenderer")?.array("chips")
-            ?: run {
-                val collected = mutableListOf<JsonObject>()
-                collectObjects(root, "chipCloudRenderer", collected)
-                collected.firstOrNull()?.array("chips")
-            } ?: return emptyList()
-
-        return chipElements.mapNotNull { element ->
-            val renderer = element.asObject()?.obj("chipCloudChipRenderer") ?: return@mapNotNull null
-            val title = renderer.obj("text")?.array("runs")?.firstOrNull()?.asObject()?.string("text")?.trim()
-                ?: renderer.obj("text")?.string("simpleText")?.trim()
-            if (title.isNullOrBlank()) return@mapNotNull null
-
-            val endpoint = renderer.obj("navigationEndpoint")?.obj("browseEndpoint")
-            val params = endpoint?.string("params")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val browseId = endpoint.string("browseId")?.takeIf { it.isNotBlank() }
-
-            HomeChip(
-                title = title,
-                params = params,
-                browseId = browseId,
-            )
-        }
-    }
-
-    /**
-     * Extracts the Home continuation token for pagination.
-     * Checks sectionListRenderer.continuations on page 1,
-     * sectionListContinuation.continuations on subsequent continuation pages,
-     * with fallback to [genericContinuationToken].
-     */
-    internal fun parseHomeContinuationToken(root: JsonElement): String? {
-        val rootObj = root.asObject() ?: return null
-
-        // 1. Check page 1 sectionListRenderer.continuations
-        val page1Continuations = rootObj.obj("contents")
-            ?.obj("singleColumnBrowseResultsRenderer")
-            ?.array("tabs")
-            ?.firstOrNull()?.asObject()
-            ?.obj("tabRenderer")
-            ?.obj("content")
-            ?.obj("sectionListRenderer")
-            ?.array("continuations")
-
-        page1Continuations?.mapNotNull { it.asObject() }?.firstNotNullOfOrNull {
-            it.obj("nextContinuationData")?.string("continuation")?.takeIf(String::isNotBlank)
-        }?.let { return it }
-
-        // 2. Check continuation page sectionListContinuation.continuations
-        val contContinuations = rootObj.obj("continuationContents")
-            ?.obj("sectionListContinuation")
-            ?.array("continuations")
-
-        contContinuations?.mapNotNull { it.asObject() }?.firstNotNullOfOrNull {
-            it.obj("nextContinuationData")?.string("continuation")?.takeIf(String::isNotBlank)
-        }?.let { return it }
-
-        // 3. Fallback to generic continuation token anywhere in tree
-        return genericContinuationToken(root)
-    }
-
-    /**
-     * Parses additional carousel shelves from a Home continuation response.
-     * Walks continuationContents.sectionListContinuation.contents and maps each
-     * musicCarouselShelfRenderer using [parseCarouselShelf].
-     */
-    internal fun parseHomeContinuationShelves(root: JsonElement): List<HomeShelf> {
-        val rootObj = root.asObject() ?: return emptyList()
-        val secContContents = rootObj.obj("continuationContents")
-            ?.obj("sectionListContinuation")
-            ?.array("contents")
-
-        val carousels = if (secContContents != null) {
-            secContContents.mapNotNull { it.asObject()?.obj("musicCarouselShelfRenderer") }
-        } else {
-            val collected = mutableListOf<JsonObject>()
-            collectObjects(root, "musicCarouselShelfRenderer", collected)
-            collected
-        }
-
-        return carousels.mapNotNull { parseCarouselShelf(it) }
-    }
-
-    private fun directWatchVideoId(renderer: JsonObject): String? =
-        renderer.obj("playlistItemData")?.string("videoId")
-            ?: renderer.obj("navigationEndpoint")?.obj("watchEndpoint")?.string("videoId")
-            ?: (renderer.obj("overlay") ?: renderer.obj("thumbnailOverlay"))
-                ?.obj("musicItemThumbnailOverlayRenderer")
-                ?.obj("content")?.obj("musicPlayButtonRenderer")
-                ?.obj("playNavigationEndpoint")?.obj("watchEndpoint")?.string("videoId")
-            ?: renderer.obj("onTap")?.obj("watchEndpoint")?.string("videoId")
-            ?: renderer.array("flexColumns")?.firstOrNull()?.asObject()
-                ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")
-                ?.array("runs")?.firstOrNull()?.asObject()
-                ?.obj("navigationEndpoint")?.obj("watchEndpoint")?.string("videoId")
-            ?: renderer.obj("doubleTapCommand")?.obj("watchEndpoint")?.string("videoId")
-
-    private fun parseCardShelfSong(renderer: JsonObject): YouTubeMusicTrack? {
-        val videoId = directWatchVideoId(renderer)
-            ?: renderer.obj("title")?.array("runs")?.firstOrNull()?.asObject()
-                ?.obj("navigationEndpoint")?.obj("watchEndpoint")?.string("videoId")
-            ?: renderer.obj("onTap")?.obj("watchEndpoint")?.string("videoId")
-            ?: findString(renderer, "videoId")
-            ?: return null
-        val titleRuns = renderer.obj("title")?.array("runs")
-        val title = titleRuns?.joinToString("") { it.asObject()?.string("text").orEmpty() }?.trim()?.takeIf(String::isNotBlank)
-            ?: renderer.obj("title")?.string("simpleText")?.trim()?.takeIf(String::isNotBlank)
-            ?: return null
-        val subRuns = renderer.obj("subtitle")?.array("runs")?.mapNotNull { it.asObject() }.orEmpty()
-        val artist = subRuns.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("UC") == true
-        }?.string("text") ?: subRuns.mapNotNull { it.string("text") }
-            .firstOrNull { it.isLikelyArtistDetail() }
-            ?: "Unknown artist"
-        val album = subRuns.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("MPRE") == true
-        }?.string("text")
-        val duration = subRuns.mapNotNull { it.string("text") }.firstNotNullOfOrNull(::parseDuration)
-        val artwork = extractThumbnailsUrl(renderer)
-        return YouTubeMusicTrack(videoId, title, artist, album, artwork, duration)
-    }
-
-    private fun parseTwoRowSong(renderer: JsonObject): YouTubeMusicTrack? {
-        val titleRuns = renderer.obj("title")?.array("runs")
-        val videoId = directWatchVideoId(renderer)
-            ?: titleRuns?.firstOrNull()?.asObject()
-                ?.obj("navigationEndpoint")?.obj("watchEndpoint")?.string("videoId")
-            ?: return null
-        val title = titleRuns?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            ?.trim()?.takeIf(String::isNotBlank)
-            ?: renderer.obj("title")?.string("simpleText")?.trim()?.takeIf(String::isNotBlank)
-            ?: return null
-        val details = renderer.obj("subtitle")?.array("runs")
-            ?.mapNotNull { it.asObject() }.orEmpty()
-        val artist = details.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?.string("browseId")?.startsWith("UC") == true
-        }?.string("text") ?: details.mapNotNull { it.string("text") }
-            .firstOrNull { it.isLikelyArtistDetail() }
-            ?: "Unknown artist"
-        val album = details.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?.string("browseId")?.startsWith("MPRE") == true
-        }?.string("text")
-        val duration = details.mapNotNull { it.string("text") }.firstNotNullOfOrNull(::parseDuration)
-        val artwork = extractThumbnailsUrl(renderer)
-            ?: (renderer.obj("thumbnailRenderer") ?: renderer.obj("thumbnail"))
-                ?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.array("thumbnails")
-                ?.lastOrNull()?.asObject()?.string("url")?.let {
-                    if (it.startsWith("//")) "https:$it" else it
-                }?.highResolutionArtwork()
-        return YouTubeMusicTrack(videoId, title, artist, album, artwork, duration)
-    }
-
-    private fun parsePlaylistVideoRenderer(renderer: JsonObject): YouTubeMusicTrack? {
-        val videoId = renderer.string("videoId") ?: return null
-        val title = renderer.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            ?: renderer.obj("title")?.string("simpleText")
-            ?: return null
-        val artist = renderer.obj("shortBylineText")?.array("runs")?.firstOrNull()?.asObject()?.string("text")
-            ?: "Unknown artist"
-        val duration = renderer.string("lengthSeconds")?.toIntOrNull()
-        val thumbnails = renderer.obj("thumbnail")?.array("thumbnails")
-        val artwork = thumbnails?.lastOrNull()?.asObject()?.string("url")?.highResolutionArtwork()
-            ?: extractThumbnailsUrl(renderer)
-        return YouTubeMusicTrack(videoId, title, artist, null, artwork, duration)
-    }
-
-    private fun parsePlaylistPanelSong(renderer: JsonObject): YouTubeMusicTrack? {
-        if (renderer.obj("unplayableText") != null) return null
-        val videoId = renderer.string("videoId")
-            ?: renderer.obj("navigationEndpoint")?.obj("watchEndpoint")?.string("videoId")
-            ?: return null
-        val title = renderer.obj("title")?.array("runs")
-            ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            ?.trim()?.takeIf(String::isNotBlank)
-            ?: renderer.obj("title")?.string("simpleText")?.trim()?.takeIf(String::isNotBlank)
-            ?: return null
-        val detailRuns = (renderer.obj("longBylineText") ?: renderer.obj("shortBylineText"))
-            ?.array("runs")?.mapNotNull { it.asObject() }.orEmpty()
-        val artist = detailRuns.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?.string("browseId")?.startsWith("UC") == true
-        }?.string("text") ?: detailRuns.mapNotNull { it.string("text") }
-            .firstOrNull { it.isLikelyArtistDetail() }
-            ?: "Unknown artist"
-        val album = detailRuns.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?.string("browseId")?.startsWith("MPRE") == true
-        }?.string("text")
-        val duration = renderer.obj("lengthText")?.array("runs")
-            ?.mapNotNull { it.asObject()?.string("text") }
-            ?.firstNotNullOfOrNull(::parseDuration)
-        val artwork = extractThumbnailsUrl(renderer)
-            ?: renderer.obj("thumbnail")?.array("thumbnails")
-                ?.lastOrNull()?.asObject()?.string("url")?.let {
-                    if (it.startsWith("//")) "https:$it" else it
-                }?.highResolutionArtwork()
-        return YouTubeMusicTrack(videoId, title, artist, album, artwork, duration)
-    }
-
-    private fun parseSong(renderer: JsonObject): YouTubeMusicTrack? {
-        val videoId = directWatchVideoId(renderer)
-            ?: findString(renderer, "videoId")
-            ?: return null
-        val columns = renderer.array("flexColumns")
-        val titleRuns = columns?.getOrNull(0)?.asObject()
-            ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-        val title = titleRuns?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            ?.trim()?.takeIf { it.isNotBlank() }
-            ?: columns?.getOrNull(0)?.asObject()
-                ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.string("simpleText")
-                ?.trim()?.takeIf { it.isNotBlank() }
-            ?: renderer.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                ?.trim()?.takeIf { it.isNotBlank() }
-            ?: renderer.obj("title")?.string("simpleText")?.trim()?.takeIf { it.isNotBlank() }
-            ?: return null
-
-        val detailRuns = (1 until (columns?.size ?: 0)).flatMap { idx ->
-            columns?.getOrNull(idx)?.asObject()
-                ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-                ?.mapNotNull { it.asObject() }.orEmpty()
-        }
-        val fixedRuns = renderer.array("fixedColumns")?.flatMap { col ->
-            col.asObject()?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.array("runs")
-                ?.mapNotNull { it.asObject() }.orEmpty()
-        }.orEmpty()
-        val allDetailRuns = detailRuns + fixedRuns + (renderer.obj("subtitle")?.array("runs")?.mapNotNull { it.asObject() }.orEmpty())
-
-        val artist = allDetailRuns.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("UC") == true
-        }?.string("text") ?: allDetailRuns.mapNotNull { it.string("text") }
-            .firstOrNull { it.isLikelyArtistDetail() }
-            ?: "Unknown artist"
-        val album = allDetailRuns.firstOrNull { run ->
-            run.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("MPRE") == true
-        }?.string("text")
-        val duration = allDetailRuns.mapNotNull { it.string("text") }.firstNotNullOfOrNull(::parseDuration)
-            ?: renderer.string("lengthSeconds")?.toIntOrNull()
-        val artwork = extractThumbnailsUrl(renderer)
-        return YouTubeMusicTrack(videoId, title, artist, album, artwork, duration)
-    }
-
-    private fun parseEntityRenderers(root: JsonElement, kind: YouTubeMusicEntityKind): List<YouTubeMusicEntity> {
-        val renderers = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveListItemRenderer", renderers)
-        return renderers.mapNotNull { renderer -> parseEntity(renderer, kind) }
-            .distinctBy { it.browseId }
-    }
-
-    private fun parseEntity(renderer: JsonObject, kind: YouTubeMusicEntityKind): YouTubeMusicEntity? {
-        val navigation = renderer.obj("navigationEndpoint")?.obj("browseEndpoint") ?: return null
-        val browseId = navigation.string("browseId") ?: return null
-        if (kind == YouTubeMusicEntityKind.ARTIST && !browseId.startsWith("UC")) return null
-        if (kind == YouTubeMusicEntityKind.ALBUM && !browseId.startsWith("MPRE")) return null
-
-        val columns = renderer.array("flexColumns")
-        val name = columns?.getOrNull(0)?.asObject()
-            ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-            ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-            ?.trim()?.takeIf(String::isNotBlank) ?: return null
-        val details = columns?.getOrNull(1)?.asObject()
-            ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-            ?.mapNotNull { it.asObject() }.orEmpty()
-        val artist = if (kind == YouTubeMusicEntityKind.ALBUM) {
-            details.firstOrNull { run ->
-                run.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("UC") == true
-            }?.string("text")
-        } else null
-        val subtitle = details.mapNotNull { it.string("text")?.trim() }
-            .filter { it.isNotBlank() && it !in IGNORED_ENTITY_DETAILS }
-            .joinToString(" · ")
-            .trim()
-            .takeIf(String::isNotBlank)
-        val thumbnails = renderer.obj("thumbnail")?.obj("musicThumbnailRenderer")
-            ?.obj("thumbnail")?.array("thumbnails")
-        val artwork = thumbnails?.lastOrNull()?.asObject()?.string("url")?.let {
-            (if (it.startsWith("//")) "https:$it" else it).highResolutionArtwork()
-        }
-        return YouTubeMusicEntity(
-            kind = kind,
-            name = name,
-            artist = artist,
-            subtitle = subtitle,
-            browseId = browseId,
-            playlistId = findString(renderer, "playlistId"),
-            artworkUrl = artwork,
-        )
-    }
-
-    private fun parsePlaylistRenderers(root: JsonElement): List<YouTubePlaylistSummary> {
-        val renderers = mutableListOf<JsonObject>()
-        collectObjects(root, "musicResponsiveListItemRenderer", renderers)
-        collectObjects(root, "musicTwoRowItemRenderer", renderers)
-        collectObjects(root, "gridPlaylistRenderer", renderers)
-        collectObjects(root, "musicGridItemRenderer", renderers)
-        collectObjects(root, "playlistRenderer", renderers)
-        return renderers.mapNotNull { renderer ->
-            val nav = renderer.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?: renderer.obj("title")?.array("runs")?.firstOrNull()?.asObject()?.obj("navigationEndpoint")?.obj("browseEndpoint")
-                ?: renderer.obj("thumbnailOverlay")?.obj("musicItemThumbnailOverlayRenderer")?.obj("content")?.obj("musicPlayButtonRenderer")?.obj("playNavigationEndpoint")?.obj("watchEndpoint")
-                ?: renderer.obj("onTap")?.obj("browseEndpoint")
-            val browseId = nav?.string("browseId") ?: nav?.string("playlistId") ?: return@mapNotNull null
-            val playlistId = if (browseId.startsWith("VL")) browseId.removePrefix("VL") else browseId
-
-            val title = renderer.array("flexColumns")?.getOrNull(0)?.asObject()
-                ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-                ?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                ?: renderer.obj("title")?.array("runs")?.joinToString("") { it.asObject()?.string("text").orEmpty() }
-                ?: renderer.obj("title")?.string("simpleText")
-                ?: return@mapNotNull null
-
-            val subtitleRuns = renderer.array("flexColumns")?.getOrNull(1)?.asObject()
-                ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs")
-                ?: renderer.obj("subtitle")?.array("runs")
-            val author = subtitleRuns?.firstOrNull {
-                it.obj("navigationEndpoint")?.obj("browseEndpoint")?.string("browseId")?.startsWith("UC") == true
-            }?.string("text") ?: subtitleRuns?.firstOrNull()?.string("text")
-                ?.takeUnless { it.equals("Playlist", ignoreCase = true) }
-
-            val trackCountText = subtitleRuns?.mapNotNull { it.asObject()?.string("text") }?.lastOrNull { "song" in it.lowercase() || "track" in it.lowercase() }
-
-            val artwork = extractThumbnailsUrl(renderer)
-
-            YouTubePlaylistSummary(
-                id = playlistId,
-                title = title.trim(),
-                author = author?.trim(),
-                trackCountText = trackCountText,
-                artworkUrl = artwork,
-            )
-        }.distinctBy { it.id }
-    }
-
-    private fun extractThumbnailsUrl(renderer: JsonElement): String? {
-        val foundArrays = mutableListOf<JsonArray>()
-        fun findThumbnails(el: JsonElement) {
-            when (el) {
-                is JsonObject -> {
-                    el.array("thumbnails")?.takeIf { it.isNotEmpty() }?.let { foundArrays += it }
-                    el.values.forEach { findThumbnails(it) }
-                }
-                is JsonArray -> el.forEach { findThumbnails(it) }
-                else -> Unit
-            }
-        }
-        val thumbnailNode = renderer.asObject()?.let {
-            it.obj("thumbnail") ?: it.obj("thumbnailRenderer") ?: it
-        } ?: renderer
-        findThumbnails(thumbnailNode)
-        val bestArray = foundArrays.firstOrNull { it.isNotEmpty() } ?: return null
-        val bestUrl = bestArray.lastOrNull()?.asObject()?.string("url")
-            ?: bestArray.firstOrNull()?.asObject()?.string("url")
-            ?: return null
-        val formatted = if (bestUrl.startsWith("//")) "https:$bestUrl" else bestUrl
-        return formatted.highResolutionArtwork()
-    }
-
-    private fun collectObjects(element: JsonElement, key: String, output: MutableList<JsonObject>) {
-        when (element) {
-            is JsonObject -> element.forEach { (name, child) ->
-                if (name == key && child is JsonObject) output += child
-                collectObjects(child, key, output)
-            }
-            is JsonArray -> element.forEach { collectObjects(it, key, output) }
-            else -> Unit
-        }
-    }
-
-    private fun findString(element: JsonElement, key: String): String? = when (element) {
-        is JsonObject -> {
-            (element[key] as? JsonPrimitive)?.contentOrNull
-                ?: element.values.firstNotNullOfOrNull { findString(it, key) }
-        }
-        is JsonArray -> element.firstNotNullOfOrNull { findString(it, key) }
-        else -> null
-    }
-
-    private fun String.isUsefulDetail(): Boolean =
-        trim().isNotBlank() && trim() !in IGNORED_TRACK_DETAILS
-
-    private fun String.isLikelyArtistDetail(): Boolean {
-        val value = trim()
-        if (!value.isUsefulDetail()) return false
-        if (value.equals("Album", true) || value.equals("Single", true) ||
-            value.equals("EP", true) || value.equals("Playlist", true)
-        ) return false
-        if (parseDuration(value) != null || value.matches(YEAR_REGEX)) return false
-        // Centralized stat detection covers "15M listens", "15 ml listens",
-        // "2.3M monthly listeners", "10K subscribers", "Track 16", etc.
-        // The explicit contains-checks below stay as a fast pre-filter so a
-        // future ArtistHelper regression can never leak counters as artists.
-        if (value.contains(" view", ignoreCase = true) ||
-            value.contains(" views", ignoreCase = true) ||
-            value.contains(" song", ignoreCase = true) ||
-            value.contains(" play", ignoreCase = true) ||
-            value.contains(" plays", ignoreCase = true) ||
-            value.contains(" stream", ignoreCase = true) ||
-            value.contains(" track", ignoreCase = true) ||
-            value.contains(" listen", ignoreCase = true) ||
-            value.contains(" subscrib", ignoreCase = true) ||
-            value.contains(" follow", ignoreCase = true) ||
-            value.contains(" monthly", ignoreCase = true) ||
-            value.contains(" fan", ignoreCase = true)
-        ) return false
-        if (com.neonsong.app.util.ArtistHelper.isPlayCountOrStat(value)) return false
-        // Leading digit + stat word anywhere ("15 ml listens") is never an artist.
-        // Real artists starting with digits ("1975", "21 Savage", "30 Seconds")
-        // don't contain counter words, so this is safe.
-        val lower = value.lowercase()
-        if (value.firstOrNull()?.isDigit() == true &&
-            (lower.contains("listen") || lower.contains("subscrib") ||
-                lower.contains("follow") || lower.contains("monthly") ||
-                lower.contains("play") || lower.contains("view") ||
-                lower.contains("stream") || lower.contains("scrobbl"))
-        ) return false
-        return true
-    }
-
-    private fun parseDuration(value: String): Int? {
-        val parts = value.trim().split(':').mapNotNull(String::toIntOrNull)
-        if (parts.size !in 2..3) return null
-        return parts.fold(0) { total, part -> total * 60 + part }
-    }
-
-    private fun similarity(a: String, b: String): Int = TextMatch.similarity(a, b)
-
-    private fun matchScore(candidate: YouTubeMusicTrack, title: String, artist: String): Int =
-        TextMatch.matchScore(candidate, title, artist)
-
-    private fun tokens(value: String): Set<String> = TextMatch.tokens(value)
-
-    private fun baseTitle(value: String): String = TextMatch.baseTitle(value)
-
-    private fun String.highResolutionArtwork(): String {
-        val url = if (startsWith("//")) "https:$this" else this
-        return when {
-            (url.contains("googleusercontent.com") || url.contains("ggpht.com")) && '=' in url ->
-                url.substringBeforeLast('=') + "=w512-h512-l90-rj"
-            else -> url
-        }
-    }
-
-    private fun normalize(value: String): String = TextMatch.normalize(value)
-
-    private data class SharedStreamRequest(
-        val deferred: Deferred<YouTubeAudioStream>,
-        val waiters: AtomicInteger = AtomicInteger(0),
+    private data class CachedNewReleases(
+        val cacheKey: String,
+        val cachedAtMs: Long,
+        val items: List<YouTubePlaylistSummary>,
     )
 
-    private data class CachedStream(
-        val cachedAtEpochMs: Long,
-        val stream: YouTubeAudioStream,
+    private data class CachedCharts(
+        val cacheKey: String,
+        val cachedAtMs: Long,
+        val tracks: List<YouTubeMusicTrack>,
     )
 
-    private data class StreamCacheKey(
-        val videoId: String,
-        val clientProfile: String,
-        val itag: Int?,
-        val authScope: String,
-        val expiresAtEpochMs: Long?,
-    ) {
-        fun matches(stream: YouTubeAudioStream): Boolean =
-            clientProfile == stream.clientProfile &&
-                itag == stream.itag &&
-                authScope == stream.authScope &&
-                expiresAtEpochMs == stream.expiresAtEpochMs
+    private data class CachedEntitySearch(
+        val cachedAtMs: Long,
+        val requestedLimit: Int,
+        val items: List<YouTubeMusicEntity>,
+    )
 
-        companion object {
-            fun from(stream: YouTubeAudioStream) = StreamCacheKey(
-                videoId = stream.videoId,
-                clientProfile = stream.clientProfile,
-                itag = stream.itag,
-                authScope = stream.authScope,
-                expiresAtEpochMs = stream.expiresAtEpochMs,
-            )
-        }
-    }
+    private data class CachedHomeRoot(
+        val accountKey: String,
+        val hlGl: Pair<String, String>,
+        val cachedAtMs: Long,
+        val root: JsonObject,
+    )
+
+    private data class CachedTasteSignals(
+        val accountKey: String,
+        val recentLimit: Int,
+        val likedLimit: Int,
+        val feedLimit: Int,
+        val cachedAtMs: Long,
+        val signals: YtMusicTasteSignals,
+    )
 
     /** Visible to the history-sync manager so it can tell auth failures
      *  (drop, never retry) apart from transient ones (bounded retry). */
     internal class InnerTubeHttpException(val responseCode: Int) :
         IOException("InnerTube HTTP $responseCode")
 
-    private data class WebConfig(val apiKey: String, val clientVersion: String, val visitorData: String?)
-
-    private data class PlayerClient(
-        val name: String,
-        val version: String,
-        val apiKey: String,
-        val userAgent: String,
-        val osName: String? = null,
-        val osVersion: String? = null,
-        val deviceMake: String? = null,
-        val deviceModel: String? = null,
-        val androidSdkVersion: String? = null,
-    ) {
-        val key = "$name@$version"
-        /** Web clients must present a signatureTimestamp in the player
-         *  request; app/TV clients resolve fine without one. */
-        val needsSignatureTimestamp: Boolean
-            get() = name == "WEB_REMIX" || name == "WEB_EMBEDDED_PLAYER" || name == "MWEB"
-        val needsPoToken: Boolean
-            get() = name == "WEB_REMIX" || name == "WEB_EMBEDDED_PLAYER" || name == "MWEB" || name == "ANDROID_MUSIC" || name == "ANDROID"
-        val origin = if (name == "WEB_REMIX") YOUTUBE_MUSIC_ORIGIN else YOUTUBE_ORIGIN
-        val referer = when (name) {
-            "WEB_REMIX" -> "$YOUTUBE_MUSIC_ORIGIN/"
-            "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> "$YOUTUBE_ORIGIN/tv"
-            "WEB_EMBEDDED_PLAYER" -> "$YOUTUBE_ORIGIN/embed"
-            else -> "$YOUTUBE_ORIGIN/"
-        }
-        val streamRequestHeaders = buildMap {
-            put("User-Agent", userAgent)
-            put("X-YouTube-Client-Name", CLIENT_IDS[name] ?: name)
-            put("X-YouTube-Client-Version", version)
-            if (name == "WEB_REMIX" || name == "TVHTML5" || name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" || name == "WEB_EMBEDDED_PLAYER" || name == "MWEB") {
-                put("Origin", origin)
-                put("Referer", referer)
-            }
-        }
-    }
-
     private companion object {
-        val UNSUPPORTED_YT_REGIONS = setOf("CN", "RU", "IR", "KP", "CU", "SY", "BY")
-        val GERMAN_COUNTRIES = setOf("DE", "AT", "CH")
-        val FRENCH_COUNTRIES = setOf("FR", "BE", "CH", "CA")
-        val IGNORED_ENTITY_DETAILS = setOf("Artist", "Album", "Single", "EP", "Playlist", "·", "•")
-        val IGNORED_TRACK_DETAILS = setOf("Song", "Video", "Explicit", "E", "·", "•")
-        val YEAR_REGEX = Regex("""^\d{4}$""")
-        val AUTH_USER_REGEX = Regex("""(?:authuser[=/]|/u/)(\d+)""", RegexOption.IGNORE_CASE)
-        val PAGE_ID_REGEX = Regex("""pageid=([^&]+)""", RegexOption.IGNORE_CASE)
-        const val MAX_LAST_RESOLVED_ENTRIES = 64
         const val OEMBED_TIMEOUT_MS = 5_000L
-        val LATIN_AMERICA_OR_SPAIN = setOf("ES", "MX", "AR", "CO", "CL", "PE", "VE", "EC", "GT", "CU", "BO", "DO", "HN", "PY", "SV", "NI", "CR", "PR", "PA", "UY")
-        val ARABIC_COUNTRIES = setOf("SA", "EG", "AE", "IQ", "MA", "DZ", "SD", "YE", "SY", "TN", "JO", "LY", "LB", "OM", "KW", "QA", "BH")
-        val ENGLISH_COUNTRIES = setOf("US", "GB", "CA", "AU", "NZ", "IE", "ZA")
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        val CLIENT_IDS = mapOf(
-            "WEB" to "1",
-            "WEB_REMIX" to "67",
-            "IOS" to "5",
-            "IOS_MUSIC" to "26",
-            "IOS_CREATOR" to "15",
-            "ANDROID" to "3",
-            "ANDROID_MUSIC" to "21",
-            "ANDROID_VR" to "28",
-            "ANDROID_TESTSUITE" to "30",
-            "ANDROID_CREATOR" to "14",
-            "TVHTML5" to "7",
-            "TVHTML5_SIMPLY_EMBEDDED_PLAYER" to "85",
-            "VISIONOS" to "101",
-            "WEB_EMBEDDED_PLAYER" to "56",
-            "MWEB" to "62",
-        )
-        const val YOUTUBE_MUSIC_ORIGIN = "https://music.youtube.com"
-        const val YOUTUBE_ORIGIN = "https://www.youtube.com"
-        const val MUSIC_API = "https://music.youtube.com/youtubei/v1"
-        const val YOUTUBE_API = "https://www.youtube.com/youtubei/v1"
+        const val CONFIG_REQUEST_TIMEOUT_MS = InnerTubeConfig.CONFIG_REQUEST_TIMEOUT_MS
+        val CLIENT_IDS = InnerTubeConfig.CLIENT_IDS
+        const val YOUTUBE_MUSIC_ORIGIN = InnerTubeConfig.YOUTUBE_MUSIC_ORIGIN
+        const val MUSIC_API = InnerTubeConfig.MUSIC_API
+        const val YOUTUBE_API = InnerTubeConfig.YOUTUBE_API
         const val LIBRARY_PLAYLISTS_BROWSE_ID = "FEmusic_liked_playlists"
         const val YT_HISTORY_BROWSE_ID = "FEmusic_history"
         const val YT_LIKED_BROWSE_ID = "VLLM"
@@ -4153,201 +2404,19 @@ class InnerTubeMusicApi @Inject constructor(
         const val YT_CHARTS_BROWSE_ID = "FEmusic_charts"
         const val MAX_CONTINUATION_PAGES = 600
         const val WRITE_ACTIONS_PER_REQUEST = 50
-
-        const val HEDGED_CLIENT_STAGGER_DELAY_MS = 300L
-        /** Per-client bound for the direct-URL fast path (single POST, no extras). */
-        const val DIRECT_FAST_CLIENT_TIMEOUT_MS = 2_500L
-        /** Whole fast path must settle inside this budget before heavier stages run. */
-        const val DIRECT_FAST_PATH_BUDGET_MS = 4_000L
-        /** Whole-call cap for one player-API POST (connect + read + body). */
-        const val PLAYER_REQUEST_CALL_TIMEOUT_MS = 6_000L
-        /** Max wait on the direct-client/NewPipe race before the last-resort stage. */
-        const val CLIENT_RACE_TIMEOUT_MS = 8_000L
-        /** Hard cap for one full stream resolution; callers retry with fresh state. */
-        const val STREAM_RESOLVE_TOTAL_TIMEOUT_MS = 12_000L
-        /** Bound for the InnerTubeX cipher stage so a hung resolve fails fast. */
-        const val INNERTUBEX_STAGE_TIMEOUT_MS = 4_000L
-        /** Bound for the last-resort NewPipe stage. */
-        const val NEWPIPE_FALLBACK_TIMEOUT_MS = 6_000L
-        /** Overall budget for promoting a staged YouTube stream from MusicPlayer. */
-        const val YOUTUBE_PROMOTE_BUDGET_MS = 12_000L
-        /** No-cipher clients tried first, in order (mirrors limusic's fallback order). */
-        val DIRECT_FAST_CLIENT_ORDER = listOf("VISIONOS", "ANDROID_VR", "TVHTML5")
-        const val MAX_FORMAT_PROBES_PER_CLIENT = 2
-        const val MAX_PLAYER_REQUEST_ATTEMPTS = 2
-        const val CONFIG_REQUEST_TIMEOUT_MS = 4_000L
         const val RELATED_REQUEST_TIMEOUT_MS = 8_000L
-        /** Per-call cap for interactive search POSTs: without it a hanging
-         *  search burns both socket timeouts per attempt and stalls playback
-         *  resolution with no error. Normal searches answer in ~1s. */
         const val SEARCH_REQUEST_TIMEOUT_MS = 10_000L
         const val ACCOUNT_SWITCHER_TIMEOUT_MS = 15_000L
-        /** Per-probe socket timeout for the 0-1 byte stream validity check. */
-        const val STREAM_PROBE_TIMEOUT_MS = 4_000L
         const val HISTORY_PING_TIMEOUT_MS = 15_000L
-        const val URL_EXPIRY_MARGIN_MS = 2 * 60 * 1000L
-        const val REQUEST_RETRY_BASE_DELAY_MS = 250L
-        const val REQUEST_RETRY_JITTER_MS = 180L
-        const val NEWPIPE_RETRY_BASE_DELAY_MS = 300L
-        const val NEWPIPE_RETRY_JITTER_MS = 220L
-        const val UNKNOWN_STREAM_EXPIRY_TTL_MS = 5 * 60 * 1000L
-
-        val CONFIRMED_UNAVAILABLE_REASONS = listOf(
-            "video has been removed",
-            "video has been deleted",
-            "video was removed",
-            "video was deleted",
-            "this video is private",
-            "this is a private video",
-            "not available in your country",
-            "blocked in your country",
-            "copyright claim",
-        )
-
-        /** How long a failed player client is skipped by the racer. */
-        const val CLIENT_COOLDOWN_MS = 60_000L
-
-        /** Hard cap so long sessions can't grow the caches without bound. */
-        const val MAX_STREAM_CACHE_ENTRIES = 64
-        const val STREAM_TTL_MS = 4 * 60 * 60 * 1000L
+        const val HOME_ROOT_CACHE_TTL_MS = 15 * 60_000L
+        const val TASTE_SIGNALS_CACHE_TTL_MS = 15 * 60_000L
+        const val FEED_METADATA_CACHE_TTL_MS = 15 * 60_000L
         const val MAX_MATCH_CACHE_ENTRIES = 1024
-        const val FALLBACK_TOKEN_SESSION = "neonsong_session"
-        const val NEWPIPE_SOURCE = "NEWPIPE"
-        const val ANONYMOUS_AUTH_SCOPE = "anonymous"
-        const val STREAM_LOG_TAG = "NeonSongStream"
-        const val PLAYLIST_LOG_TAG = "NeonSongPlaylist"
-        const val WEB_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-        const val FALLBACK_WEB_KEY = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
-        const val FALLBACK_WEB_VERSION = "1.20260707.12.00"
-        const val YOUTUBE_WEB_VERSION = "2.20260707.01.00"
+        const val ANONYMOUS_AUTH_SCOPE = InnerTubeConfig.ANONYMOUS_AUTH_SCOPE
+        const val PLAYLIST_LOG_TAG = InnerTubeConfig.PLAYLIST_LOG_TAG
+        const val WEB_USER_AGENT = InnerTubeConfig.WEB_USER_AGENT
+        const val YOUTUBE_WEB_VERSION = InnerTubeConfig.YOUTUBE_WEB_VERSION
         const val ARTIST_SEARCH_FILTER = "EgWKAQIgAWoKEAkQBRAKEAMQBA=="
         const val ALBUM_SEARCH_FILTER = "EgWKAQIYAWoKEAkQBRAKEAMQBA=="
-        val CODEC_PATTERN = Regex("""codecs?=[\"']([^\"']+)[\"']""", RegexOption.IGNORE_CASE)
-        val PLAYER_CLIENTS = listOf(
-            PlayerClient(
-                name = "ANDROID_VR",
-                version = "1.65.10",
-                apiKey = "AIzaSyD-p045F_WzU-vA_YgX20SCx4KAo",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                osName = "Android",
-                osVersion = "12",
-                deviceMake = "Oculus",
-                deviceModel = "Quest 3",
-                androidSdkVersion = "32",
-            ),
-            PlayerClient(
-                name = "VISIONOS",
-                version = "0.1",
-                apiKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
-                userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-                osName = "visionOS",
-                osVersion = "1.3.21O771",
-                deviceMake = "Apple",
-                deviceModel = "RealityDevice14,1",
-            ),
-            PlayerClient(
-                name = "TVHTML5",
-                version = "7.20260308.08.00",
-                apiKey = "AIzaSyAO_FJ2SlqAz8GlBg1fA54p0wDE7Xk80mU",
-                userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.146 TV Safari/537.36",
-            ),
-            PlayerClient(
-                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                version = "2.0",
-                apiKey = "AIzaSyAO_FJ2SlqAz8GlBg1fA54p0wDE7Xk80mU",
-                userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.146 TV Safari/537.36",
-            ),
-            PlayerClient(
-                name = "ANDROID_TESTSUITE",
-                version = "1.9",
-                apiKey = "AIzaSyD-p045F_WzU-vA_YgX20SCx4KAo",
-                userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 12) gzip",
-                osName = "Android",
-                osVersion = "12",
-            ),
-            PlayerClient(
-                name = "IOS_MUSIC",
-                version = "7.27.0",
-                apiKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
-                userAgent = "com.google.ios.youtubemusic/7.27.0 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
-                osName = "iOS",
-                osVersion = "17.5.1.21F90",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-            ),
-            PlayerClient(
-                name = "ANDROID_MUSIC",
-                version = "7.27.52",
-                apiKey = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
-                userAgent = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14; en_US; Pixel 8; Build/UD1A.230803.041) gzip",
-                osName = "Android",
-                osVersion = "14",
-                deviceMake = "Google",
-                deviceModel = "Pixel 8",
-                androidSdkVersion = "34",
-            ),
-            PlayerClient(
-                name = "IOS",
-                version = "21.26.4",
-                apiKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
-                userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2;)",
-                osName = "iPhone",
-                osVersion = "18.3.2.22D82",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-            ),
-            PlayerClient(
-                name = "ANDROID",
-                version = "21.26.364",
-                apiKey = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
-                userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
-                osName = "Android",
-                osVersion = "11",
-            ),
-            PlayerClient(
-                name = "ANDROID_CREATOR",
-                version = "24.32.100",
-                apiKey = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
-                userAgent = "com.google.android.apps.youtube.creator/24.32.100 (Linux; U; Android 13; en_US) gzip",
-                osName = "Android",
-                osVersion = "13",
-            ),
-            PlayerClient(
-                name = "IOS_CREATOR",
-                version = "24.32.100",
-                apiKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
-                userAgent = "com.google.ios.creator/24.32.100 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
-                osName = "iOS",
-                osVersion = "17.5.1.21F90",
-            ),
-            PlayerClient(
-                name = "WEB_REMIX",
-                version = FALLBACK_WEB_VERSION,
-                apiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
-                userAgent = WEB_USER_AGENT,
-            ),
-            PlayerClient(
-                name = "WEB_EMBEDDED_PLAYER",
-                version = FALLBACK_WEB_VERSION,
-                apiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
-                userAgent = WEB_USER_AGENT,
-            ),
-            PlayerClient(
-                name = "MWEB",
-                version = "2.20260707.01.00",
-                apiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
-                userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
-            ),
-        )
     }
 }
-
-internal fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
-internal fun JsonObject.array(key: String): JsonArray? = this[key] as? JsonArray
-internal fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
-internal fun JsonObject.int(key: String): Int? = string(key)?.toIntOrNull()
-internal fun JsonElement.asObject(): JsonObject? = this as? JsonObject
-internal fun JsonElement.obj(key: String): JsonObject? = (this as? JsonObject)?.obj(key)
-internal fun JsonElement.array(key: String): JsonArray? = (this as? JsonObject)?.array(key)
-internal fun JsonElement.string(key: String): String? = (this as? JsonObject)?.string(key)
-internal fun JsonElement.int(key: String): Int? = (this as? JsonObject)?.int(key)

@@ -3,6 +3,7 @@ package com.neonsong.app.presence
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import com.neonsong.app.data.artwork.ArtworkNormalizer
 import com.neonsong.app.data.artwork.ArtworkRepository
 import com.neonsong.app.data.artwork.DeferredArtworkLookup
@@ -16,11 +17,31 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+enum class DiscordConnectionPhase {
+    DISABLED,
+    IDLE,
+    CONNECTING,
+    CONNECTED,
+    DISCORD_NOT_INSTALLED,
+    ERROR,
+}
+
+@Immutable
+data class DiscordConnectionStatus(
+    val phase: DiscordConnectionPhase = DiscordConnectionPhase.IDLE,
+    val detail: String = "Waiting for playback",
+    val lastError: String? = null,
+    val installedPackage: String? = null,
+)
 
 /**
  * Publishes what is playing to Discord as a Rich Presence activity.
@@ -58,10 +79,19 @@ class DiscordPresenceManager @Inject constructor(
     private var transport: DiscordTransport? = null
     private var started = false
 
+    private val _status = MutableStateFlow(DiscordConnectionStatus())
+    val status: StateFlow<DiscordConnectionStatus> = _status.asStateFlow()
+
     @Volatile private var enabled = true
+    @Volatile private var lastRemoteError: String? = null
     private var lastAttemptMs = 0L
     private var lastKey = ""
     private var lastPushMs = 0L
+    private var lastPushedTrackKey = ""
+    private var lastPushedPosMs = 0L
+    private var lastPushedWallMs = 0L
+    private var lastPushedPlaying = false
+    private var lastPushedSpeed = 1f
     private val deferredArtwork = DeferredArtworkLookup(
         scope = applicationScope,
         source = "discord",
@@ -115,19 +145,49 @@ class DiscordPresenceManager @Inject constructor(
         }
     }
 
+    /** Forces an immediate reconnect attempt without waiting for the 15s cooldown. */
+    fun reconnectNow() {
+        applicationScope.launch(Dispatchers.Default) {
+            lock.withLock {
+                lastAttemptMs = 0L
+                lastKey = ""
+                lastPushedTrackKey = ""
+                lastPushedWallMs = 0L
+                lastRemoteError = null
+                runCatching { transport?.close() }
+                transport = null
+            }
+            evaluate(musicPlayer.state.value, artworkRepository.resolved.value)
+        }
+    }
+
     private suspend fun evaluate(state: MusicPlayerState, resolvedArt: Map<String, String>) {
         val now = SystemClock.elapsedRealtime()
         lock.withLock {
+            val installedPkg = runCatching {
+                DiscordIpcTransport.findDiscordPackage(context)
+                    ?: DiscordIpcTransport.findInstalledDiscordPackage(context)
+            }.getOrNull()
             // Disabled or unconfigured: hide anything still on the profile.
             if (!enabled || !DiscordPresence.isConfigured()) {
                 deferredArtwork.cancel()
                 clearQuiet()
+                _status.value = DiscordConnectionStatus(
+                    phase = DiscordConnectionPhase.DISABLED,
+                    detail = if (!enabled) "Rich Presence turned off" else "Missing Discord Application ID",
+                    installedPackage = installedPkg,
+                )
                 return
             }
             val track = state.current
             if (track == null || track.title.isBlank()) {
                 deferredArtwork.cancel()
                 clearQuiet()
+                _status.value = DiscordConnectionStatus(
+                    phase = if (installedPkg == null) DiscordConnectionPhase.DISCORD_NOT_INSTALLED else DiscordConnectionPhase.IDLE,
+                    detail = if (installedPkg == null) "Install Discord to show activity" else "Play a song to show on Discord",
+                    installedPackage = installedPkg,
+                )
                 return
             }
             // The track's own http(s) art is exact; otherwise take whatever
@@ -151,12 +211,26 @@ class DiscordPresenceManager @Inject constructor(
                     state
                 }
             val key = DiscordPresence.signature(effectiveState)
-            if (key == lastKey && now - lastPushMs < DiscordPresence.PUSH_INTERVAL_MS) {
-                return // Position ticks must not become frames.
+            val trackKey = "${track.videoId.orEmpty()}|${track.title}|${track.artist}"
+            val keyMatches = key == lastKey
+            val sameTrackAndPlaying = trackKey == lastPushedTrackKey && state.isPlaying == lastPushedPlaying
+            if (keyMatches && !shouldPushSameSignature(
+                    sameTrackAndPlaying = sameTrackAndPlaying,
+                    isPlaying = state.isPlaying,
+                    positionMs = state.positionMs,
+                    lastPushedPosMs = lastPushedPosMs,
+                    lastPushedWallMs = lastPushedWallMs,
+                    lastPushedPlaying = lastPushedPlaying,
+                    lastPushedSpeed = lastPushedSpeed,
+                    lastPushMs = lastPushMs,
+                    nowMs = now,
+                )
+            ) {
+                return // Position ticks stay off the wire while timeline matches Discord's bar.
             }
-            val active = ensureConnected(now)
+            val active = ensureConnected(now, installedPkg)
             if (active == null) {
-                // ensureConnected already logged why (throttled vs missing).
+                // ensureConnected already updated status and logged why (throttled vs missing).
                 return
             }
             val sent = runCatching {
@@ -171,15 +245,47 @@ class DiscordPresenceManager @Inject constructor(
                 runCatching { active.close() }
                 transport = null
                 lastAttemptMs = SystemClock.elapsedRealtime()
+                _status.value = DiscordConnectionStatus(
+                    phase = DiscordConnectionPhase.ERROR,
+                    detail = "Discord rejected frame; retrying soon",
+                    lastError = lastRemoteError ?: "sendFrame failed",
+                    installedPackage = installedPkg,
+                )
                 return
             }
             lastKey = key
             lastPushMs = now
+            lastPushedTrackKey = trackKey
+            lastPushedPosMs = state.positionMs
+            lastPushedWallMs = now
+            lastPushedPlaying = state.isPlaying
+            lastPushedSpeed = state.speed
+            val remoteErr = lastRemoteError
+            _status.value = if (remoteErr != null) {
+                DiscordConnectionStatus(
+                    phase = DiscordConnectionPhase.ERROR,
+                    detail = remoteErr,
+                    lastError = remoteErr,
+                    installedPackage = installedPkg,
+                )
+            } else {
+                val durMs = DiscordPresence.durationMs(effectiveState)
+                val statusDetail = if (state.isPlaying) {
+                    "Sharing: ${track.title}"
+                } else {
+                    "${DiscordPresence.pauseBadge(state.positionMs, durMs)} • ${track.title}"
+                }
+                DiscordConnectionStatus(
+                    phase = DiscordConnectionPhase.CONNECTED,
+                    detail = statusDetail,
+                    installedPackage = installedPkg,
+                )
+            }
         }
     }
 
     /** Existing connection, or a new one if the retry throttle allows it. */
-    private suspend fun ensureConnected(now: Long): DiscordTransport? {
+    private suspend fun ensureConnected(now: Long, installedPkg: String?): DiscordTransport? {
         val existing = transport
         if (existing != null && existing.isOpen) return existing
         if (existing != null && !existing.isOpen) {
@@ -187,13 +293,58 @@ class DiscordPresenceManager @Inject constructor(
             runCatching { existing.close() }
             transport = null
         }
+        val rpcComponent = runCatching { DiscordIpcTransport.findRpcComponent(context) }.getOrNull()
+        if (rpcComponent == null) {
+            _status.value = DiscordConnectionStatus(
+                phase = DiscordConnectionPhase.DISCORD_NOT_INSTALLED,
+                detail = if (installedPkg == null) {
+                    "Discord app not installed"
+                } else {
+                    "Update Discord to expose RPC service"
+                },
+                installedPackage = installedPkg,
+            )
+            return null
+        }
         if (now - lastAttemptMs < DiscordPresence.RETRY_INTERVAL_MS) return null
         runCatching { existing?.close() }
         transport = null
         lastAttemptMs = now
-        val fresh = DiscordIpcTransport.connectOrNull(context)
+        lastRemoteError = null
+        _status.value = DiscordConnectionStatus(
+            phase = DiscordConnectionPhase.CONNECTING,
+            detail = "Connecting to ${rpcComponent.packageName}...",
+            installedPackage = rpcComponent.packageName,
+        )
+        val fresh = DiscordIpcTransport.connectOrNull(
+            context = context,
+            onFrameCallback = { frame ->
+                if (frame.contains("\"ERROR\"", ignoreCase = true)) {
+                    val errMsg = Regex(""""message"\s*:\s*"([^"]+)"""").find(frame)?.groupValues?.getOrNull(1)
+                        ?: "Discord RPC returned error"
+                    lastRemoteError = errMsg
+                    _status.value = _status.value.copy(
+                        phase = DiscordConnectionPhase.ERROR,
+                        detail = errMsg,
+                        lastError = errMsg,
+                    )
+                } else if (frame.contains("\"READY\"", ignoreCase = true)) {
+                    lastRemoteError = null
+                }
+            },
+            onClosedCallback = { code, message ->
+                Log.w(TAG, "Discord transport closed ($code: $message)")
+                transport = null
+            },
+        )
         if (fresh == null) {
             Log.w(TAG, "Discord connect failed (app missing/signed-out/refusing?); retry in 15s")
+            _status.value = DiscordConnectionStatus(
+                phase = DiscordConnectionPhase.ERROR,
+                detail = "Open Discord once or allow background activity",
+                lastError = "RPC handshake timed out or refused",
+                installedPackage = rpcComponent.packageName,
+            )
         }
         return fresh?.also { transport = it }
     }
@@ -204,6 +355,8 @@ class DiscordPresenceManager @Inject constructor(
      */
     private fun clearQuiet() {
         lastKey = ""
+        lastPushedTrackKey = ""
+        lastPushedWallMs = 0L
         val active = transport ?: return
         runCatching { active.clearActivity() }
             .onFailure { Log.d(TAG, "Discord presence clear ignored", it) }
@@ -223,7 +376,44 @@ class DiscordPresenceManager @Inject constructor(
         started = false
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "DiscordPresence"
+        const val SEEK_SYNC_THRESHOLD_MS = 2_000L
+        const val MIN_SEEK_PUSH_GAP_MS = 400L
+        const val TIMELINE_DRIFT_RESYNC_MS = 2_000L
+
+        internal fun shouldPushSameSignature(
+            sameTrackAndPlaying: Boolean,
+            isPlaying: Boolean,
+            positionMs: Long,
+            lastPushedPosMs: Long,
+            lastPushedWallMs: Long,
+            lastPushedPlaying: Boolean,
+            lastPushedSpeed: Float,
+            lastPushMs: Long,
+            nowMs: Long,
+        ): Boolean {
+            val songExpectedPosMs = if (lastPushedPlaying && lastPushedWallMs > 0L) {
+                (lastPushedPosMs + ((nowMs - lastPushedWallMs) * lastPushedSpeed).toLong()).coerceAtLeast(0L)
+            } else {
+                lastPushedPosMs
+            }
+            // Discord's progress bar advances at 1.0x wall clock; periodic drift checks against 1.0x
+            // wall time to re-align stalls or non-1.0x playback speeds without spamming mid-interval.
+            val discordBarExpectedPosMs = if (lastPushedPlaying && lastPushedWallMs > 0L) {
+                (lastPushedPosMs + (nowMs - lastPushedWallMs)).coerceAtLeast(0L)
+            } else {
+                lastPushedPosMs
+            }
+            val seekDriftMs = kotlin.math.abs(positionMs - songExpectedPosMs)
+            val discordDriftMs = kotlin.math.abs(positionMs - discordBarExpectedPosMs)
+            val userSeeked = sameTrackAndPlaying &&
+                isPlaying &&
+                seekDriftMs >= SEEK_SYNC_THRESHOLD_MS &&
+                nowMs - lastPushMs >= MIN_SEEK_PUSH_GAP_MS
+            val timelineDrifted = nowMs - lastPushMs >= DiscordPresence.PUSH_INTERVAL_MS &&
+                (discordDriftMs >= TIMELINE_DRIFT_RESYNC_MS || !isPlaying)
+            return userSeeked || timelineDrifted
+        }
     }
 }

@@ -22,6 +22,9 @@ internal object Mp4EncryptionScanner {
 
     fun isEncrypted(file: File): Boolean {
         if (!file.isFile || file.length() <= 0L) return false
+        if (NativeMediaBridge.isLoaded) {
+            return NativeMediaBridge.isMp4Encrypted(file.absolutePath)
+        }
         return try {
             RandomAccessFile(file, "r").use { raf ->
                 walk(raf, 0L, raf.length())

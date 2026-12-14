@@ -48,7 +48,9 @@ class MusicPlayerRegressionTest {
             segBridge = mockk(relaxed = true),
             settingsPreferences = mockk(relaxed = true),
             equalizerPreferences = mockk(relaxed = true),
-            discoverRepository = mockk(relaxed = true),
+            discoverRepository = mockk<com.neonsong.app.data.discover.DiscoverRepository>(relaxed = true).apply {
+                every { feed } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+            },
             nativeAudioEngine = dagger.Lazy { mockk(relaxed = true) },
             audioEffectsEngine = mockk(relaxed = true),
             applicationScope = CoroutineScope(Dispatchers.Unconfined),
@@ -63,6 +65,7 @@ class MusicPlayerRegressionTest {
             autoEqController = mockk(relaxed = true),
             networkMonitor = mockk(relaxed = true),
             loudnessPrefs = mockk(relaxed = true),
+            neonAudioGatewayClient = mockk(relaxed = true),
         )
     }
 

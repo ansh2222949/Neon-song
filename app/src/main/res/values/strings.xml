@@ -14,6 +14,7 @@
 
     <!-- Bottom navigation -->
     <string name="nav_feed">Home</string>
+    <string name="nav_watch">Watch</string>
     <string name="nav_stats">Stats</string>
     <string name="nav_playlists">Playlists</string>
     <string name="nav_create_playlist">Create / Generate Playlist</string>
@@ -92,9 +93,9 @@
     <string name="video_quality_auto_recommended">Auto (Recommended)</string>
     <string name="settings_liquid_glass">Liquid Glass</string>
     <string name="settings_liquid_glass_sub">iOS-style translucent materials across the app</string>
-    <string name="settings_lyrics_animation">Lyrics Animation</string>
+    <string name="settings_lyrics_animation">Lyrics appearance</string>
     <string name="settings_lyrics_provider">Lyrics provider</string>
-    <string name="settings_lyrics_provider_desc">Tried first for every song. If it returns nothing, the app automatically falls through to the other providers.</string>
+    <string name="settings_lyrics_provider_desc">Auto tries a short list in order. Select one provider to limit lookups or choose Offline only to use downloaded lyrics.</string>
     <string name="settings_equalizer">Equalizer</string>
     <string name="settings_equalizer_sub">Shape your sound across 15 frequencies</string>
     <string name="settings_wavy_seekbar">Wavy Seekbar</string>
@@ -261,6 +262,22 @@
     <string name="dl_struct_artist_album_singles_flat_title">Artist / Album (Singles flat)</string>
     <string name="dl_struct_artist_album_singles_flat_short">Artist/Album (flat singles)</string>
 
+    <!-- Full-player dock -->
+    <string name="player_dock_lyrics">Lyrics</string>
+    <string name="player_dock_queue">Queue</string>
+    <string name="player_dock_timer">Sleep timer</string>
+    <string name="player_dock_timer_off">Off</string>
+    <string name="player_dock_audio_controls">Open audio controls</string>
+    <string name="player_dock_minutes_short">%1$dm</string>
+    <plurals name="player_dock_queue_count">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
+    <plurals name="player_dock_time_remaining">
+        <item quantity="one">%1$d minute remaining</item>
+        <item quantity="other">%1$d minutes remaining</item>
+    </plurals>
+
     <!-- Signal path dialog -->
     <string name="signal_title">Signal path</string>
     <string name="signal_health">Stream health</string>
@@ -354,6 +371,7 @@
 
     <!-- Feed / Home Screen Strings -->
     <string name="feed_home">Home</string>
+    <string name="feed_infinite_radio">Infinite Radio</string>
     <string name="feed_greeting_morning">Good morning</string>
     <string name="feed_greeting_afternoon">Good afternoon</string>
     <string name="feed_greeting_evening">Good evening</string>
@@ -463,4 +481,84 @@
     <string name="signal_detail_bt_headroom_disabled">Disabled in Settings (0.0 dBFS unity gain • risk of inter-sample clipping on %1$s)</string>
     <string name="signal_label_spatial_immersion">3D Spatial Immersion</string>
     <string name="signal_detail_spatial_immersion_active">Active (Phase-pure vocal lock anchor, pinna air &amp; Haas 3D soundstage)</string>
+    <string name="start_station">Start Station</string>
+    <string name="shuffle_station">Shuffle Station</string>
+    <plurals name="download_song_count">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
+    <string name="auto_mix_details">Show AutoMix transition</string>
+    <string name="auto_mix_title">AutoMix</string>
+    <string name="auto_mix_duration">Fade duration</string>
+    <string name="auto_mix_auto">Auto</string>
+    <string name="auto_mix_manual">Manual</string>
+    <string name="auto_mix_seconds">%1$d seconds</string>
+    <string name="auto_mix_waiting">A preview appears when two queued tracks have a transition planned.</string>
+    <string name="auto_mix_off_hint">Turn on AutoMix to blend the next two tracks.</string>
+    <string name="auto_mix_graph">Mix preview</string>
+    <string name="auto_mix_recovery">Recovery mode</string>
+    <string name="auto_mix_recovery_hint">Retry stalled audio and resume from the same position</string>
+    <string name="auto_mix_recovering">Recovering playback…</string>
+    <string name="auto_mix_now">Mix now</string>
+    <string name="auto_mix_preparing">Preparing the next track…</string>
+    <string name="auto_mix_beat_sync">Beat sync · %1$d BPM</string>
+    <string name="auto_mix_axis_seconds">%1$.1f s</string>
+    <string name="auto_mix_upcoming">Upcoming mix</string>
+    <string name="auto_mix_in_progress">Mix in progress</string>
+    <string name="auto_mix_from">From %1$s · %2$s</string>
+    <string name="auto_mix_to">Into %1$s · %2$s</string>
+    <string name="auto_mix_timing">Mix at %1$s · Enter at %2$s · %3$.1f s overlap</string>
+    <string name="auto_mix_percent">%1$d%% complete</string>
+    <string name="cast_menu_title">Cast &amp; TV Display</string>
+    <string name="cast_choose_device">Chromecast, Smart TV, or browser</string>
+    <string name="cast_connected_to">Connected to %1$s</string>
+    <string name="cast_unavailable">Google Play services unavailable</string>
+    <string name="cast_tv_display_active">TV Display live • %1$s</string>
+    <string name="cast_sheet_title">Cast &amp; TV Experience</string>
+    <string name="watch_resume_at">Resume at %1$s</string>
+    <string name="artist_about_title">About the artist</string>
+    <string name="artist_about_bio_missing">No biography is available yet for %1$s.</string>
+    <string name="artist_about_genres">Genres</string>
+    <string name="artist_about_links">Links</string>
+    <string name="auto_mix_presets">Mix presets</string>
+    <string name="auto_mix_presets_custom">Mix presets · Custom</string>
+    <string name="auto_mix_preset_adaptive">Smart</string>
+    <string name="auto_mix_preset_random">Random</string>
+    <string name="logo_choose">Choose a photo</string>
+    <string name="logo_change">Change logo photo</string>
+    <string name="logo_hint">Use your photo for launch, login and Home</string>
+    <string name="logo_crop">Crop logo</string>
+    <string name="logo_picker_unavailable">No photo picker available</string>
+    <string name="logo_shortcut">Pin photo shortcut to Home screen</string>
+    <string name="logo_shortcut_failed">Could not add the shortcut</string>
+    <string name="launcher_icon_hint">Choose the icon on your phone. Your launch photo stays the same.</string>
+    <string name="launcher_icon_updated">Icon updated. Your launcher may take a moment to refresh.</string>
+    <string name="launcher_icon_failed">Couldn’t change the launcher icon</string>
+    <string name="in_app_logo">Launch, login and Home logo</string>
+    <string name="auto_mix_random_hint">Mixes early on a matching beat. The next song starts on a random downbeat. If beats don’t match, Smart handles the ending.</string>
+    <string name="auto_mix_preset_smooth">Smooth</string>
+    <string name="auto_mix_preset_club">Club</string>
+    <string name="auto_mix_preset_drop">Drop</string>
+    <string name="auto_mix_preset_seconds">s</string>
+    <string name="auto_mix_cancel">Cancel pending mix</string>
+    <string name="login_intro">Connect your YouTube Music library or start listening as a guest.</string>
+    <string name="login_youtube">Sign in with YouTube Music</string>
+    <string name="login_guest">Continue as guest</string>
+    <string name="login_later">You can sign in later in Settings.</string>
+    <string name="login_restore">Restore backup</string>
+    <string name="login_restoring">Restoring your library…</string>
+    <string name="login_downloads">Offline downloads</string>
+    <string name="login_backup_error">Could not read this backup. Choose a Neon Song file up to 16 MB.</string>
+    <string name="login_dismiss">Dismiss</string>
+    <string name="login_connect">Connect YouTube Music</string>
+    <string name="login_google">Sign in with your Google account</string>
+    <string name="login_verifying">Checking your account…</string>
+    <string name="login_check">Check sign-in</string>
+    <string name="login_connected">Connected</string>
+    <string name="login_continue">Continue</string>
+    <string name="login_page_error">Could not load the sign-in page. Check your connection and try again.</string>
+    <string name="login_retry">Try again</string>
+    <string name="neon_loading">Loading</string>
+    <string name="watch_resume_chip">Resume</string>
+    <string name="watch_feed_guest">Sign in for your feed, subscriptions and playlists.</string>
 </resources>

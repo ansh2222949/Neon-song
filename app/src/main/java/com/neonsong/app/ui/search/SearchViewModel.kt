@@ -3,6 +3,7 @@ package com.neonsong.app.ui.search
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.neonsong.app.data.local.SettingsPreferences
 import com.neonsong.app.data.search.SearchHistoryRepository
 import com.neonsong.app.data.search.SearchRepository
 import com.neonsong.app.data.search.SearchResultItem
@@ -15,8 +16,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -35,6 +40,16 @@ data class SearchUiState(
     val errorMessage: String? = null,
 )
 
+internal fun SearchUiState.forQuery(text: String) = copy(
+    query = text,
+    status = SearchStatus.IDLE,
+    results = emptyList(),
+    suggestions = emptyList(),
+    isShowingSuggestions = text.isNotBlank(),
+    errorMessage = null,
+)
+
+
 /**
  * YouTube Music & Last.fm search with live auto-complete suggestions,
  * persistent search history, debounced search, and multi-tab results.
@@ -44,10 +59,16 @@ class SearchViewModel @Inject constructor(
     private val repository: SearchRepository,
     private val historyRepository: SearchHistoryRepository,
     private val musicPlayer: MusicPlayer,
+    private val settingsPreferences: SettingsPreferences,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
+
+    val isWatchEnabled: StateFlow<Boolean> = settingsPreferences.settings
+        .map { it.generalYouTubeVideosEnabled }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private var debounceJob: Job? = null
     private var searchJob: Job? = null
@@ -61,26 +82,22 @@ class SearchViewModel @Inject constructor(
                 _uiState.update { it.copy(recentSearches = history) }
             }
         }
+        viewModelScope.launch {
+            isWatchEnabled.collect { enabled ->
+                if (!enabled && _uiState.value.tab == SearchTab.VIDEOS) {
+                    setTab(SearchTab.TRACKS)
+                }
+            }
+        }
     }
 
     fun setQuery(query: String) {
-        _uiState.update { it.copy(query = query, isShowingSuggestions = query.isNotBlank(), errorMessage = null) }
+        _uiState.update { it.forQuery(query) }
         debounceJob?.cancel()
         searchJob?.cancel()
         suggestionsJob?.cancel()
 
-        if (query.isBlank()) {
-            _uiState.update {
-                it.copy(
-                    status = SearchStatus.IDLE,
-                    results = emptyList(),
-                    suggestions = emptyList(),
-                    isShowingSuggestions = false,
-                    errorMessage = null,
-                )
-            }
-            return
-        }
+        if (query.isBlank()) return
 
         // Fast suggestions debounce (60ms for instant feel)
         suggestionsJob = viewModelScope.launch {
@@ -130,10 +147,11 @@ class SearchViewModel @Inject constructor(
         debounceJob?.cancel()
         searchJob?.cancel()
         suggestionsJob?.cancel()
-        historyRepository.add(trimmed)
         _uiState.update {
             it.copy(
                 query = trimmed,
+                status = SearchStatus.LOADING,
+                results = emptyList(),
                 isShowingSuggestions = false,
                 errorMessage = null,
             )
@@ -186,7 +204,7 @@ class SearchViewModel @Inject constructor(
                     }
                 }
             }
-            SearchTab.PLAYLISTS, SearchTab.USERS -> Unit
+            SearchTab.PLAYLISTS, SearchTab.USERS, SearchTab.VIDEOS -> Unit
         }
     }
 
@@ -207,6 +225,7 @@ class SearchViewModel @Inject constructor(
                     status = if (results.isEmpty()) SearchStatus.EMPTY else SearchStatus.RESULTS,
                     results = results,
                     errorMessage = null,
+                    isShowingSuggestions = it.isShowingSuggestions && results.isNotEmpty(),
                 )
             }
         } catch (c: CancellationException) {
@@ -217,6 +236,7 @@ class SearchViewModel @Inject constructor(
                 it.copy(
                     status = SearchStatus.ERROR,
                     results = emptyList(),
+                    isShowingSuggestions = false,
                     errorMessage = e.message ?: "Search failed. Check your connection.",
                 )
             }

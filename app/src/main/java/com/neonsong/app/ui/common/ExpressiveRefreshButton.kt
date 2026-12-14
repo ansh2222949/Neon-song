@@ -19,7 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -48,7 +48,7 @@ fun ExpressiveRefreshButton(
             val nextFullTurn = (kotlin.math.ceil(rotation.value / 360f).toInt().coerceAtLeast(1)) * 360f
             rotation.animateTo(
                 targetValue = nextFullTurn,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
             )
             rotation.snapTo(0f)
         }
@@ -65,7 +65,7 @@ fun ExpressiveRefreshButton(
             Icons.Filled.Refresh,
             contentDescription = contentDescription,
             tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.size(iconSize).rotate(rotation.value),
+            modifier = Modifier.size(iconSize).graphicsLayer { rotationZ = rotation.value },
         )
     }
 }

@@ -47,6 +47,7 @@ fun PlayerArtwork(
     pausedForTransition: Boolean = false,
     transformations: List<coil.transform.Transformation> = emptyList(),
     onAspectRatioChanged: (Float) -> Unit = {},
+    deferArtworkResolve: Boolean = false,
 ) {
     val artShape = remember(corner) {
         if (corner > 0.dp) SquircleShape(corner) else RectangleShape
@@ -67,6 +68,7 @@ fun PlayerArtwork(
             modifier = Modifier.fillMaxSize(),
             decodeSizePx = decodeSizePx,
             transformations = transformations,
+            deferResolve = deferArtworkResolve,
         )
 
         // Animated Canvas Overlay Layer (Runs smoothly on top when active)
@@ -77,6 +79,7 @@ fun PlayerArtwork(
                 pausedForTransition = pausedForTransition,
                 onAspectRatioChanged = onAspectRatioChanged,
                 contentMode = CanvasContentMode.CROP,
+                alignPortraitTop = true,
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -61,6 +61,67 @@ private enum class GlassControlVariant {
     CHROMELESS,
 }
 
+/**
+ * Draws a sculpted 3-layer Apple optical glass dome sheen, inner thickness curb,
+ * and diagonal Fresnel specular bevel in the Draw phase so docks, pills, mini-players,
+ * and buttons share a cohesive hardware-glass finish with zero extra layout nodes.
+ */
+@Composable
+fun Modifier.neonSpecularRim(
+    cornerRadiusDp: Dp = 999.dp,
+    topHighlightAlpha: Float = 0.34f,
+    accentGlow: Color = Color.Transparent,
+): Modifier = if (LocalFullDarkAmoled.current) this else this.drawWithCache {
+    val radiusPx = if (cornerRadiusDp.value >= 900f) size.minDimension * 0.5f else cornerRadiusDp.toPx()
+    val cornerRadius = CornerRadius(radiusPx, radiusPx)
+    val rimWidth = 0.95.dp.toPx()
+    val bevelWidth = 1.4.dp.toPx()
+    val endOffset = Offset(size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+    val hasAccent = accentGlow != Color.Transparent && accentGlow.alpha > 0.01f
+    val rimBrush = Brush.linearGradient(
+        0.0f to Color.White.copy(alpha = (topHighlightAlpha * 1.15f).coerceAtMost(0.95f)),
+        0.24f to if (hasAccent) {
+            accentGlow.copy(alpha = (topHighlightAlpha * 0.72f).coerceAtMost(0.68f))
+        } else {
+            Color.White.copy(alpha = topHighlightAlpha * 0.36f)
+        },
+        0.58f to Color.White.copy(alpha = topHighlightAlpha * 0.14f),
+        0.86f to if (hasAccent) {
+            accentGlow.copy(alpha = 0.34f)
+        } else {
+            Color.White.copy(alpha = topHighlightAlpha * 0.24f)
+        },
+        1.0f to Color.White.copy(alpha = (topHighlightAlpha * 0.48f).coerceAtMost(0.60f)),
+        start = Offset.Zero,
+        end = endOffset,
+    )
+    val topSheenBrush = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = topHighlightAlpha * 0.26f),
+        0.16f to Color.White.copy(alpha = topHighlightAlpha * 0.08f),
+        0.44f to Color.Transparent,
+        0.88f to if (hasAccent) accentGlow.copy(alpha = 0.04f) else Color.Transparent,
+        1.0f to if (hasAccent) accentGlow.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.03f),
+    )
+    val innerBevelBrush = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = topHighlightAlpha * 0.16f),
+        0.35f to Color.Transparent,
+        0.82f to Color.Transparent,
+        1.0f to Color.Black.copy(alpha = 0.26f),
+    )
+    val rimStroke = Stroke(width = rimWidth)
+    val bevelStroke = Stroke(width = bevelWidth)
+    onDrawWithContent {
+        drawContent()
+        drawRoundRect(
+            brush = topSheenBrush,
+            cornerRadius = cornerRadius,
+            blendMode = BlendMode.Plus,
+        )
+        drawRoundRect(brush = innerBevelBrush, cornerRadius = cornerRadius, style = bevelStroke)
+        drawRoundRect(brush = rimBrush, cornerRadius = cornerRadius, style = rimStroke)
+    }
+}
+
 /** Material3-compatible primary button surface backed by Apple-style optical Liquid Glass. */
 @Composable
 fun GlassActionButton(
@@ -171,6 +232,15 @@ private fun GlassButtonCore(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
+    if (LocalFullDarkAmoled.current) {
+        androidx.compose.material3.Button(
+            onClick = onClick, modifier = modifier, enabled = enabled, shape = shape, colors = colors,
+            contentPadding = contentPadding, interactionSource = interactionSource, elevation = null,
+            border = if (variant == GlassControlVariant.OUTLINED) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+            content = content,
+        )
+        return
+    }
     val clickSource = interactionSource ?: remember { MutableInteractionSource() }
     val backdrop = LocalLiquidGlassBackdrop.current
     val useBackdropGlass = variant != GlassControlVariant.CHROMELESS &&
@@ -260,6 +330,16 @@ private fun GlassButtonCore(
 
     Box(
         modifier = baseMod
+            .then(
+                if (variant != GlassControlVariant.CHROMELESS && !useBackdropGlass) {
+                    Modifier.neonSpecularRim(
+                        topHighlightAlpha = if (variant == GlassControlVariant.FILLED_ACCENT) 0.42f else 0.28f,
+                        accentGlow = accent.takeIf { it != Color.Unspecified } ?: Color.Transparent,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .graphicsLayer { alpha = if (enabled) 1f else 0.44f }
             .semantics {
                 role = Role.Button
@@ -367,6 +447,12 @@ private fun GlassIconButtonCore(
     variant: GlassControlVariant,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    if (LocalFullDarkAmoled.current) {
+        androidx.compose.material3.FilledIconButton(
+            onClick = onClick, modifier = modifier, enabled = enabled, shape = shape, colors = colors,
+        ) { Box(contentAlignment = Alignment.Center, content = content) }
+        return
+    }
     val backdrop = LocalLiquidGlassBackdrop.current
     val useBackdropGlass = variant != GlassControlVariant.CHROMELESS &&
         backdrop != null &&
@@ -448,6 +534,16 @@ private fun GlassIconButtonCore(
 
     Box(
         modifier = surfaceModifier
+            .then(
+                if (variant != GlassControlVariant.CHROMELESS && !useBackdropGlass) {
+                    Modifier.neonSpecularRim(
+                        topHighlightAlpha = if (variant == GlassControlVariant.FILLED_ACCENT) 0.42f else 0.28f,
+                        accentGlow = accent.takeIf { it != Color.Unspecified } ?: Color.Transparent,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .graphicsLayer { alpha = if (enabled) 1f else 0.44f }
             .semantics {
                 role = Role.Button
@@ -503,18 +599,18 @@ fun GlassCircularProgressIndicator(
                 style = Stroke(width = width, cap = strokeCap),
             )
         }
-        val sweep = if (value == null) 275f else 360f * value
+        val sweep = if (value == null) 145f + 75f * kotlin.math.sin(Math.toRadians(rotation.toDouble())).toFloat() else 360f * value
         val start = if (value == null) rotation - 90f else -90f
         if (sweep > 0.5f) {
             // Soft outer optical bloom
             drawArc(
-                color = color.copy(alpha = 0.26f),
+                color = color.copy(alpha = 0.24f),
                 startAngle = start,
                 sweepAngle = sweep,
                 useCenter = false,
                 topLeft = topLeft,
                 size = arcSize,
-                style = Stroke(width = width * 1.45f, cap = strokeCap),
+                style = Stroke(width = width * 1.4f, cap = strokeCap),
                 blendMode = BlendMode.Plus,
             )
             // Core luminous arc
@@ -527,9 +623,21 @@ fun GlassCircularProgressIndicator(
                 size = arcSize,
                 style = Stroke(width = width, cap = strokeCap),
             )
+            if (value == null) {
+                // Counter-orbiting micro specular accent arc
+                drawArc(
+                    color = color.copy(alpha = 0.48f),
+                    startAngle = start + sweep + 34f,
+                    sweepAngle = 52f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = width * 0.72f, cap = strokeCap),
+                )
+            }
             // Specular inner crest
             drawArc(
-                color = Color.White.copy(alpha = 0.42f),
+                color = Color.White.copy(alpha = 0.44f),
                 startAngle = start,
                 sweepAngle = sweep,
                 useCenter = false,

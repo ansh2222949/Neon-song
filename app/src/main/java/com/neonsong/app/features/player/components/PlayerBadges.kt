@@ -8,34 +8,19 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.SurroundSound
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,15 +28,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.res.stringResource
+import androidx.media3.common.Player
+import com.neonsong.app.R
+import com.neonsong.app.data.local.AutoMixPreset
+import com.neonsong.app.data.local.MiscSettings
+import com.neonsong.app.ui.common.MixCurveSelector
+import com.neonsong.app.ui.common.NeonGlassSection
+import com.neonsong.app.ui.common.StudioChoices
+import com.neonsong.app.ui.common.StudioToggle
+import com.neonsong.app.ui.player.AutoMixDurationControl
+import com.neonsong.app.ui.player.AutoMixGraph
 import com.neonsong.app.playback.AutoMixState
 import com.neonsong.app.playback.MusicPlayer
 import com.neonsong.app.playback.MusicPlayerState
@@ -59,11 +56,6 @@ import com.neonsong.app.playback.SignalPathReport
 import com.neonsong.app.playback.formatSampleRateKHz
 import com.neonsong.app.playback.isSpatialAudioCodec
 import com.neonsong.app.ui.common.ExpressiveMotion
-import com.neonsong.app.ui.theme.GlassLinearProgressIndicator
-import com.neonsong.app.ui.theme.SquircleShape
-import com.neonsong.app.ui.theme.liquidGlassSurface
-import com.neonsong.app.util.LocalHapticManager
-import kotlin.math.roundToInt
 
 @Composable
 fun AudiophileHeroBadge(
@@ -168,402 +160,127 @@ fun AudiophileHeroBadge(
 }
 
 @Composable
-fun AutoDJLiveMonitorCard(
-    state: MusicPlayerState,
-    player: MusicPlayer,
-    modifier: Modifier = Modifier,
-) {
-    val hapticManager = LocalHapticManager.current
+fun AutoDJLiveMonitorCard(state: MusicPlayerState, player: MusicPlayer, settings: MiscSettings) {
     val isBlending = state.autoMixState == AutoMixState.FADING_AUTO || state.autoMixState == AutoMixState.FADING_FAST
-    val isArmed = state.autoMixState == AutoMixState.MONITORING_OUTRO
-    val isAnalyzing = state.autoMixState == AutoMixState.ANALYZING || state.autoMixState == AutoMixState.PREBUFFERING_DECK_B
-    val hasActiveAutoDJ = state.isAutoDJActive && state.autoDJStatus != null
-    val isAnyActive = state.isAutoMixActive || state.isAutoMixEnabled || state.isAutoDJActive
-
-    val cardShape = remember { SquircleShape(22.dp) }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .liquidGlassSurface(
-                shape = cardShape,
-                borderWidth = 0.85.dp,
-                accentTint = MaterialTheme.colorScheme.primary,
-            )
-            .clip(cardShape),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Header Row: Icon + Title + Live Status Pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isBlending) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                                else MaterialTheme.colorScheme.tertiaryContainer
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (isBlending) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Auto DJ & Automix",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = if (isBlending) "Live Dual-Deck Outro Blend"
-                            else if (isArmed) "Outro Boundary Armed"
-                            else if (state.autoDJStatus != null) state.autoDJStatus
-                            else "Predictive Queue & Tempo Blends",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                // Live status badge
-                val (badgeText, badgeBg, badgeFg) = when {
-                    isBlending -> Triple(
-                        "LIVE BLEND",
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                        MaterialTheme.colorScheme.primary
-                    )
-                    isArmed -> Triple(
-                        "OUTRO ARMED",
-                        Color(0xFF10B981).copy(alpha = 0.25f),
-                        Color(0xFFA7F3D0)
-                    )
-                    isAnalyzing -> Triple(
-                        "PREPARING",
-                        Color(0xFF3B82F6).copy(alpha = 0.25f),
-                        Color(0xFFBFDBFE)
-                    )
-                    hasActiveAutoDJ -> Triple(
-                        "PREFETCHING",
-                        Color(0xFFF59E0B).copy(alpha = 0.25f),
-                        Color(0xFFFDE68A)
-                    )
-                    isAnyActive -> Triple(
-                        "ACTIVE",
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    else -> Triple(
-                        "OFF",
-                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg,
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp,
-                        ),
-                        color = badgeFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            }
-
-            // Interactive Automix & Bar controls
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Automix Beat-Matched Transitions",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (state.isAutoMixEnabled) "Dual-deck outro blend active" else "Seamless beat-matched crossfades",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = state.isAutoMixEnabled,
-                        onCheckedChange = {
-                            hapticManager.click()
-                            player.setAutomixEnabled(it)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                }
-
-                if (state.isAutoMixEnabled) {
+    val repeatOne = state.repeatMode == Player.REPEAT_MODE_ONE
+    val mixingAvailable = !settings.isBitPerfectEnabled && !repeatOne
+    val preview = state.autoMixPreview
+        NeonGlassSection(horizontalMargin = 0.dp) {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (preview == null || !state.isAutoMixEnabled || !mixingAvailable) {
+                val next = if (state.currentIndex >= 0 && !state.shuffleEnabled && !repeatOne)
+                    state.queue.getOrNull(state.currentIndex + 1) else null
+                state.current?.let { track ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "Transition Phrase",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = state.autoMixBars == 8,
-                                onClick = {
-                                    hapticManager.click()
-                                    player.setAutomixBars(8)
-                                },
-                                label = { Text("8 Bars") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            )
-                            FilterChip(
-                                selected = state.autoMixBars == 16,
-                                onClick = {
-                                    hapticManager.click()
-                                    player.setAutomixBars(16)
-                                },
-                                label = { Text("16 Bars") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            )
-                        }
-                    }
-
-                    if (!isBlending && state.queue.size > 1) {
-                        Button(
-                            onClick = {
-                                hapticManager.click()
-                                player.triggerManualMix()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (isArmed) "Mix Now • Outro Ready" else "Blend to Next Track (Mix Now)",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        PlayerArtwork(track, Modifier.size(56.dp), corner = 14.dp, decodeSizePx = 180)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(if (state.isPlaying) "Now playing" else "Current track",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(track.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(next?.let { "Up next · ${it.title}" } ?: track.artist,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
-
-            // Live Blending Bar & Crossover Details (when blending)
-            if (isBlending) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (state.autoMixState == AutoMixState.FADING_FAST) "Fast 4-bar Skip Blend" else "Deck A ➔ Deck B Cross-Blend",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
+            if (state.isAutoMixEnabled && mixingAvailable) {
+                    if (preview != null) {
+                        AutoMixGraph(
+                            player = player,
+                            mix = preview,
+                            keyPair = state.autoMixKeyPair,
+                            vocalSafe = state.autoMixVocalSafe,
                         )
-                        Text(
-                            text = "${(state.autoMixProgress * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                    } else {
+                        Text(when (state.autoMixState) {
+                            AutoMixState.ANALYZING -> "Listening for the beat"
+                            AutoMixState.PREBUFFERING_DECK_B -> "Preparing the next track"
+                            AutoMixState.MONITORING_OUTRO -> "Waiting for the outro"
+                            AutoMixState.FADING_AUTO, AutoMixState.FADING_FAST -> "Mix in progress"
+                            else -> state.autoMixPlanLabel ?: stringResource(R.string.auto_mix_waiting)
+                        }, style = MaterialTheme.typography.bodyMedium)
                     }
-
-                    GlassLinearProgressIndicator(
-                        progress = { state.autoMixProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val bpmLabel = state.autoMixBpm?.let { "${it.roundToInt()} BPM" } ?: "Tempo Synced"
-                        Text(
-                            text = "• $bpmLabel (WSOLA)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val bassDeck = if (state.autoMixProgress < 0.5f) "Deck A Bass" else "Deck B Bass"
-                        Text(
-                            text = "• 160Hz Linkwitz-Riley: $bassDeck",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    val hasNext = state.queue.size > 1 && (state.currentIndex in 0 until state.queue.lastIndex ||
+                        state.shuffleEnabled || state.repeatMode == Player.REPEAT_MODE_ALL)
+                    if (state.manualMixPending && !isBlending) {
+                        Button(onClick = player::cancelPendingMix, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.auto_mix_cancel))
+                        }
+                    } else if (hasNext && !isBlending) {
+                        Button(onClick = player::triggerManualMix, enabled = state.isPlaying,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.auto_mix_now))
+                        }
                     }
-                }
-            } else if (isArmed) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.GraphicEq,
-                        contentDescription = null,
-                        tint = Color(0xFF10B981),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Column {
-                        Text(
-                            text = "Outro transition armed",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Next track will blend automatically at the outro energy drop",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            } else if (isAnalyzing) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = if (state.autoMixState == AutoMixState.PREBUFFERING_DECK_B)
-                            "Prebuffering Deck B on FFmpeg..."
-                        else "Detecting kick-band BPM & phase alignment...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-
-            // Auto DJ Queue Lifecycle / Stream Resolution Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = when {
-                            state.autoDJStatus != null -> "Auto DJ: ${state.autoDJStatus}"
-                            state.isAutoDJActive -> "Auto DJ Queue: Continuous & Ready"
-                            else -> "Auto DJ: Continuous Queue OFF"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (state.isBuffering || state.autoDJStatus != null) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.5.dp,
-                            color = Color(0xFFF59E0B),
-                        )
-                    }
-                    Switch(
-                        checked = state.isAutoDJActive,
-                        onCheckedChange = {
-                            hapticManager.click()
-                            player.setAutoDJEnabled(it)
-                        },
-                    )
-                }
             }
         }
+    }
+    NeonGlassSection(horizontalMargin = 0.dp) {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            StudioToggle("Auto DJ queue", state.autoDJStatus.takeIf { state.isAutoDJActive }
+                ?: "Prepare upcoming tracks and refill the queue", state.isAutoDJActive, onChange = player::setAutoDJEnabled)
+            HorizontalDivider()
+            StudioToggle("Automix", when {
+                settings.isBitPerfectEnabled -> "Paused for bit-perfect playback"
+                repeatOne -> "Paused while repeating one track"
+                isBlending -> "Blending into the next track"
+                else -> "Blend the outgoing and incoming tracks"
+            }, state.isAutoMixEnabled, enabled = !settings.isBitPerfectEnabled, onChange = player::setAutomixEnabled)
+            if (state.isAutoMixEnabled && mixingAvailable) {
+                val duration = settings.autoMixDurationSeconds
+                MixPresetChoices(settings, !isBlending && !state.manualMixPending, player::applyAutoMixPreset)
+                StudioToggle("Song-adaptive mixing", "Use tempo, phrasing and vocal timing when available",
+                    settings.automixAdaptiveMode, onChange = player::setAutomixAdaptiveMode)
+                StudioToggle(stringResource(R.string.auto_mix_recovery),
+                    stringResource(if (state.isMixRecovering) R.string.auto_mix_recovering else R.string.auto_mix_recovery_hint),
+                    settings.automixRecovery, onChange = player::setAutomixRecovery)
+                AutoMixDurationControl(player, duration)
+                if (duration == null && !settings.automixAdaptiveMode) {
+                    StudioChoices("Phrase length", listOf(8, 16), state.autoMixBars, { "$it bars" }, player::setAutomixBars)
+                }
+                if (!settings.automixAdaptiveMode) MixCurveSelector(settings.automixCurveType, player::setAutomixCurveType)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MixPresetChoices(settings: MiscSettings, enabled: Boolean, onSelect: (AutoMixPreset) -> Unit) {
+    val adaptive = stringResource(R.string.auto_mix_preset_adaptive)
+    val random = stringResource(R.string.auto_mix_preset_random)
+    val smooth = stringResource(R.string.auto_mix_preset_smooth)
+    val club = stringResource(R.string.auto_mix_preset_club)
+    val drop = stringResource(R.string.auto_mix_preset_drop)
+    val seconds = stringResource(R.string.auto_mix_preset_seconds)
+    val selected = AutoMixPreset.entries.firstOrNull { it.matches(settings) }
+    StudioChoices(
+        title = stringResource(if (selected == null) R.string.auto_mix_presets_custom else R.string.auto_mix_presets),
+        choices = AutoMixPreset.entries,
+        selected = selected,
+        label = { preset ->
+            val name = when (preset) {
+                AutoMixPreset.ADAPTIVE -> adaptive
+                AutoMixPreset.RANDOM -> random
+                AutoMixPreset.SMOOTH -> smooth
+                AutoMixPreset.CLUB -> club
+                AutoMixPreset.DROP -> drop
+            }
+            preset.seconds?.let { "$name · $it$seconds" } ?: name
+        },
+        onSelect = onSelect,
+        enabled = enabled,
+    )
+    if (selected == AutoMixPreset.RANDOM) {
+        Text(
+            stringResource(R.string.auto_mix_random_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

@@ -1,6 +1,7 @@
 package com.neonsong.app.data.ytmusic
 
 import android.content.Context
+import android.util.Log
 import com.neonsong.app.data.generate.GeneratedTrack
 import com.neonsong.app.data.generate.StoredTrack
 import com.neonsong.app.data.generate.normalizeTrackText
@@ -15,6 +16,7 @@ import com.neonsong.app.data.playlist.PlaylistRepository
 import com.neonsong.app.data.playlist.SavedPlaylist
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -67,7 +71,28 @@ class YtMusicLibraryManager @Inject constructor(
     private val importManager: PlaylistImportManager,
     private val playlistRepository: PlaylistRepository,
     private val applicationScope: CoroutineScope,
+    private val watchSessionCoordinator: com.neonsong.app.ui.watch.WatchSessionCoordinator,
 ) {
+    constructor(
+        context: Context,
+        auth: YtMusicAuthManager,
+        preferences: YtMusicPreferences,
+        innerTube: InnerTubeMusicApi,
+        importManager: PlaylistImportManager,
+        playlistRepository: PlaylistRepository,
+        applicationScope: CoroutineScope,
+    ) : this(
+        context = context,
+        auth = auth,
+        preferences = preferences,
+        innerTube = innerTube,
+        importManager = importManager,
+        playlistRepository = playlistRepository,
+        applicationScope = applicationScope,
+        watchSessionCoordinator = com.neonsong.app.ui.watch.WatchSessionCoordinator(),
+    )
+
+    internal var nowMs: () -> Long = { System.currentTimeMillis() }
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheDir by lazy {
         File(context.cacheDir, "yt_remote_playlists").apply { mkdirs() }
@@ -94,6 +119,7 @@ class YtMusicLibraryManager @Inject constructor(
     }.stateIn(applicationScope, SharingStarted.Eagerly, emptyList())
 
     private val remoteIdsByLocalId = ConcurrentHashMap<Long, String>()
+    private val detailRefreshedAtMs = ConcurrentHashMap<Long, Long>()
     private val ownedPlaylistCache = ConcurrentHashMap<Long, Pair<Long, com.neonsong.app.data.music.YtOwnedPlaylist>>()
     private val ownedPlaylistLocks = ConcurrentHashMap<Long, Mutex>()
     private val knownArtworkByRemoteId = ConcurrentHashMap<String, String>()
@@ -101,6 +127,10 @@ class YtMusicLibraryManager @Inject constructor(
     private val artworkRetryAfter = ConcurrentHashMap<String, Long>()
     private val artworkRequestLimiter = Semaphore(4)
     private val refreshMutex = Mutex()
+    @Volatile private var lastRefreshAttemptAtMs: Long = 0L
+    @Volatile private var nextRetryAllowedAtMs: Long = 0L
+    @Volatile private var consecutiveFailureCount: Int = 0
+    @Volatile private var pendingDeferredRefresh: Boolean = false
 
     init {
         applicationScope.launch(Dispatchers.IO) {
@@ -126,17 +156,21 @@ class YtMusicLibraryManager @Inject constructor(
             auth.connection.collect { conn ->
                 if (conn != lastConnection) {
                     lastConnection = conn
+                    resetRefreshBackoff()
                     handleConnection(conn)
                 }
             }
         }
-        // InnerTube has no push subscription. Short foreground-process polling
-        // gives connected playlists near-real-time behavior without importing.
         applicationScope.launch {
-            while (true) {
-                delay(REALTIME_REFRESH_MS)
-                if (auth.connection.value.isConnected) refresh()
-            }
+            watchSessionCoordinator.isWatchOrShortsActive
+                .drop(1)
+                .distinctUntilChanged()
+                .collect { active ->
+                    if (!active && pendingDeferredRefresh) {
+                        pendingDeferredRefresh = false
+                        refreshIfDue()
+                    }
+                }
         }
     }
 
@@ -160,7 +194,7 @@ class YtMusicLibraryManager @Inject constructor(
                 }
             }
             _libraryReady.value = true
-            refresh()
+            refreshIfDue()
             return
         }
 
@@ -173,11 +207,48 @@ class YtMusicLibraryManager @Inject constructor(
         _libraryReady.value = true
     }
 
+    fun onForeground() {
+        if (!auth.connection.value.isConnected) return
+        if (watchSessionCoordinator.isWatchOrShortsActiveNow()) {
+            pendingDeferredRefresh = true
+            return
+        }
+        val now = nowMs()
+        if (now < nextRetryAllowedAtMs) return
+        if (lastRefreshAttemptAtMs > 0L && now - lastRefreshAttemptAtMs < MIN_AUTO_REFRESH_INTERVAL_MS) return
+        applicationScope.launch {
+            refreshIfDue()
+        }
+    }
+
+    suspend fun refreshIfDue() {
+        if (!auth.connection.value.isConnected) return
+        if (watchSessionCoordinator.isWatchOrShortsActiveNow()) {
+            pendingDeferredRefresh = true
+            return
+        }
+        val now = nowMs()
+        if (now < nextRetryAllowedAtMs) return
+        if (lastRefreshAttemptAtMs > 0L && now - lastRefreshAttemptAtMs < MIN_AUTO_REFRESH_INTERVAL_MS) return
+        refresh()
+    }
+
+    private fun resetRefreshBackoff() {
+        consecutiveFailureCount = 0
+        nextRetryAllowedAtMs = 0L
+        lastRefreshAttemptAtMs = 0L
+    }
+
     suspend fun refresh() = refreshMutex.withLock {
         withContext(Dispatchers.IO) {
             if (!auth.connection.value.isConnected) return@withContext
+            val now = System.currentTimeMillis()
+            if (now < nextRetryAllowedAtMs) return@withContext
+            lastRefreshAttemptAtMs = now
             try {
                 val fetched = innerTube.fetchLibraryPlaylists().distinctBy { it.id }
+                consecutiveFailureCount = 0
+                nextRetryAllowedAtMs = 0L
                 // ArchiveTune uses the same non-destructive rule: an empty
                 // library response is not authoritative. InnerTube can return
                 // a structurally valid but empty page while auth/config is
@@ -187,8 +258,25 @@ class YtMusicLibraryManager @Inject constructor(
                 preferences.setCachedLibraryPlaylists(stablePlaylists.map { it.toCache() })
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
-                // Keep the last successful account library visible while offline.
+            } catch (error: Exception) {
+                // Exponential backoff (up to 15 min) on HTTP 401/403/429 or network errors,
+                // keeping the last successful account library visible.
+                val failureAttempt = (consecutiveFailureCount + 1).coerceAtMost(5)
+                consecutiveFailureCount = failureAttempt
+                val baseBackoff = when {
+                    error is InnerTubeMusicApi.InnerTubeHttpException &&
+                        (error.responseCode == 401 || error.responseCode == 403 || error.responseCode == 429) ->
+                        AUTH_OR_RATE_FAILURE_BACKOFF_MS
+                    error is IOException -> BASE_FAILURE_BACKOFF_MS
+                    else -> BASE_FAILURE_BACKOFF_MS
+                }
+                val backoffMs = (baseBackoff shl (failureAttempt - 1).coerceAtMost(4))
+                    .coerceAtMost(MAX_FAILURE_BACKOFF_MS)
+                nextRetryAllowedAtMs = System.currentTimeMillis() + backoffMs
+                Log.w(
+                    "YtMusicLibraryMgr",
+                    "Library playlist refresh failed (${error.javaClass.simpleName}); backing off ${backoffMs / 1000}s",
+                )
             }
         }
     }
@@ -237,12 +325,17 @@ class YtMusicLibraryManager @Inject constructor(
             playlist.remotePlaylistId?.let { remoteIdsByLocalId[playlist.id] = it }
         }
         // Fill missing covers without downloading every continuation page of
-        // large connected playlists.
-        applicationScope.launch {
-            allRemote.filter { it.remoteArtworkUrl.isNullOrBlank() }.forEach { playlist ->
-                val remoteId = playlist.remotePlaylistId ?: return@forEach
-                if (System.currentTimeMillis() < (artworkRetryAfter[remoteId] ?: 0L)) return@forEach
-                if (!artworkRequests.add(remoteId)) return@forEach
+        // large connected playlists (paused while Watch/Shorts playback is active).
+        if (!watchSessionCoordinator.isWatchOrShortsActiveNow()) {
+            val now = nowMs()
+            applicationScope.launch {
+                allRemote
+                    .filter { it.remoteArtworkUrl.isNullOrBlank() && (it.remoteTrackCount == null || it.remoteTrackCount > 0) }
+                    .forEach { playlist ->
+                        if (watchSessionCoordinator.isWatchOrShortsActiveNow()) return@forEach
+                        val remoteId = playlist.remotePlaylistId ?: return@forEach
+                        if (nowMs() < (artworkRetryAfter[remoteId] ?: 0L)) return@forEach
+                        if (!artworkRequests.add(remoteId)) return@forEach
                 launch(Dispatchers.IO) {
                     try {
                         artworkRequestLimiter.withPermit {
@@ -267,6 +360,7 @@ class YtMusicLibraryManager @Inject constructor(
                     }
                 }
             }
+            }
         }
         return stableAccount
     }
@@ -278,6 +372,9 @@ class YtMusicLibraryManager @Inject constructor(
             val raw = file.readText()
             val cached = json.decodeFromString<YtCachedDetail>(raw)
             if (cached.playlistContentVersion != PLAYLIST_CONTENT_VERSION) return null
+            if (cached.cachedAtMillis > 0L && cached.remoteTrackCount != null) {
+                detailRefreshedAtMs.putIfAbsent(localId, cached.cachedAtMillis)
+            }
             SavedPlaylist(
                 id = cached.id,
                 title = cached.title,
@@ -297,6 +394,8 @@ class YtMusicLibraryManager @Inject constructor(
     private fun writeToDiskCache(localId: Long, playlist: SavedPlaylist) {
         if (playlist.remoteTrackCount == null) return
         try {
+            val now = nowMs()
+            detailRefreshedAtMs[localId] = now
             val file = File(cacheDir, "$localId.json")
             val cached = YtCachedDetail(
                 id = playlist.id,
@@ -306,7 +405,7 @@ class YtMusicLibraryManager @Inject constructor(
                 remoteArtworkUrl = playlist.remoteArtworkUrl,
                 remoteTrackCount = playlist.remoteTrackCount,
                 tracks = playlist.tracks.map(GeneratedTrack::toStored),
-                cachedAtMillis = System.currentTimeMillis(),
+                cachedAtMillis = now,
                 playlistContentVersion = PLAYLIST_CONTENT_VERSION,
             )
             file.writeText(json.encodeToString(cached))
@@ -315,6 +414,7 @@ class YtMusicLibraryManager @Inject constructor(
     }
 
     private fun clearDiskCache() {
+        detailRefreshedAtMs.clear()
         try {
             cacheDir.listFiles()?.forEach { it.delete() }
         } catch (_: Exception) {
@@ -323,11 +423,18 @@ class YtMusicLibraryManager @Inject constructor(
 
     suspend fun loadDetail(
         localId: Long,
+        forceRefresh: Boolean = false,
         onUpdate: ((SavedPlaylist) -> Unit)? = null,
     ): SavedPlaylist? = withContext(Dispatchers.IO) {
         // 1. Check in-memory cache for immediate zero-latency result
         details[localId]?.takeIf { it.tracks.isNotEmpty() && it.remoteTrackCount != null }?.let { mem ->
             onUpdate?.invoke(mem)
+            val refreshedAt = detailRefreshedAtMs[localId] ?: 0L
+            if (forceRefresh || refreshedAt <= 0L || (nowMs() - refreshedAt) >= DETAIL_AUTO_REFRESH_INTERVAL_MS) {
+                applicationScope.launch {
+                    refreshDetailFromNetwork(localId, onUpdate)
+                }
+            }
             return@withContext mem
         }
 
@@ -336,9 +443,12 @@ class YtMusicLibraryManager @Inject constructor(
         if (disk != null && disk.tracks.isNotEmpty() && disk.remoteTrackCount != null) {
             details[localId] = disk
             onUpdate?.invoke(disk)
-            // Trigger background refresh so any playlist changes on YouTube are updated
-            applicationScope.launch {
-                refreshDetailFromNetwork(localId, onUpdate)
+            // Respect the 15-minute freshness window unless explicitly forced.
+            val refreshedAt = detailRefreshedAtMs[localId] ?: 0L
+            if (forceRefresh || refreshedAt <= 0L || (nowMs() - refreshedAt) >= DETAIL_AUTO_REFRESH_INTERVAL_MS) {
+                applicationScope.launch {
+                    refreshDetailFromNetwork(localId, onUpdate)
+                }
             }
             return@withContext disk
         }
@@ -695,8 +805,12 @@ class YtMusicLibraryManager @Inject constructor(
     private companion object {
         const val LIKED_MUSIC_REMOTE_ID = "LM"
         const val PLAYLIST_CONTENT_VERSION = 2
-        const val REALTIME_REFRESH_MS = 8_000L
-        const val ARTWORK_RETRY_DELAY_MS = 5 * 60 * 1000L
+        const val MIN_AUTO_REFRESH_INTERVAL_MS = 15 * 60 * 1000L
+        const val DETAIL_AUTO_REFRESH_INTERVAL_MS = 15 * 60 * 1000L
+        const val BASE_FAILURE_BACKOFF_MS = 60 * 1000L
+        const val AUTH_OR_RATE_FAILURE_BACKOFF_MS = 2 * 60 * 1000L
+        const val MAX_FAILURE_BACKOFF_MS = 15 * 60 * 1000L
+        const val ARTWORK_RETRY_DELAY_MS = 30 * 60 * 1000L
         const val OWNED_PLAYLIST_CACHE_TTL_MS = 10 * 60 * 1000L
     }
 }

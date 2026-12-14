@@ -52,8 +52,9 @@ class KugouLyricsApi @Inject constructor(
     okHttpClient: OkHttpClient,
 ) {
     private val client = okHttpClient.newBuilder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {

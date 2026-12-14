@@ -45,6 +45,7 @@ class MusicPlaybackServiceLifecycleTest {
     private lateinit var mockThemeRepo: ThemeRepository
     private lateinit var mockArtworkRepo: ArtworkRepository
     private lateinit var mockAutoLibrary: AndroidAutoMediaLibrary
+    private val privacy = MutableStateFlow(com.neonsong.app.data.local.MiscSettings())
 
     @Before
     fun setUp() {
@@ -73,6 +74,9 @@ class MusicPlaybackServiceLifecycleTest {
 
         controller = Robolectric.buildService(MusicPlaybackService::class.java)
         service = controller.get()
+        service.playbackPreferences = mockk {
+            every { settings } returns privacy
+        }
         service.musicPlayer = mockPlayer
         service.scrobbleRepository = mockScrobbleRepo
         service.scrobblerPreferences = mockScrobblerPrefs
@@ -102,8 +106,65 @@ class MusicPlaybackServiceLifecycleTest {
     }
 
     @Test
+    fun legacySharingIsOptInAndCanBeRevoked() {
+        fun published() = Shadows.shadowOf(RuntimeEnvironment.getApplication()).broadcastIntents.count {
+            it.action == "com.android.music.metachanged"
+        }
+        val before = published()
+        playerStateFlow.value = MusicPlayerState(current = PlayableTrack(title = "Song", artist = "Artist"))
+        val main = Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idle()
+        assertThat(published()).isEqualTo(before)
+        privacy.value = privacy.value.copy(shareLegacyPlayback = true)
+        main.idle()
+        assertThat(published()).isEqualTo(before + 1)
+        privacy.value = privacy.value.copy(shareLegacyPlayback = false)
+        main.idle()
+        playerStateFlow.value = MusicPlayerState(current = PlayableTrack(title = "Another song", artist = "Artist"))
+        main.idle()
+        assertThat(published()).isEqualTo(before + 1)
+    }
+
+    @Test
+    fun onlyTheAppCapabilitySurvivesACommandParcelRoundTrip() {
+        val intent = PlaybackRequests.create(context, "com.neonsong.app.playback.NEXT")
+        val parcel = android.os.Parcel.obtain()
+        try {
+            intent.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            assertThat(PlaybackRequests.trusted(Intent.CREATOR.createFromParcel(parcel))).isTrue()
+        } finally {
+            parcel.recycle()
+        }
+        val unrelated = Intent(intent.action).putExtras(android.os.Bundle().apply {
+            putBinder("com.neonsong.app.playback.INTERNAL", android.os.Binder())
+        })
+        assertThat(PlaybackRequests.trusted(unrelated)).isFalse()
+    }
+
+    @Test
+    fun externalActionsCannotControlPlaybackOrStartSearch() {
+        for (action in listOf("TOGGLE", "NEXT", "PREVIOUS", "STOP", "SHUFFLE", "REPEAT")) {
+            val intent = Intent(context, MusicPlaybackService::class.java)
+                .setAction("com.neonsong.app.playback.$action")
+            assertThat(PlaybackRequests.trusted(intent)).isFalse()
+            service.onStartCommand(intent, 0, 11)
+        }
+        service.onStartCommand(Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH), 0, 12)
+        verify(exactly = 0) {
+            mockPlayer.togglePlayPause()
+            mockPlayer.next()
+            mockPlayer.previous()
+            mockPlayer.toggleShuffle()
+            mockPlayer.cycleRepeatMode()
+            mockPlayer.stopAndClear()
+            mockPlayer.resume()
+        }
+    }
+
+    @Test
     fun onStartCommand_withActionToggle_invokesTogglePlayPause() {
-        val intent = Intent(context, MusicPlaybackService::class.java).apply {
+        val intent = PlaybackRequests.create(context).apply {
             action = "com.neonsong.app.playback.TOGGLE"
         }
         val result = service.onStartCommand(intent, 0, 2)
@@ -113,7 +174,7 @@ class MusicPlaybackServiceLifecycleTest {
 
     @Test
     fun onStartCommand_withActionNext_invokesPlayerNext() {
-        val intent = Intent(context, MusicPlaybackService::class.java).apply {
+        val intent = PlaybackRequests.create(context).apply {
             action = "com.neonsong.app.playback.NEXT"
         }
         service.onStartCommand(intent, 0, 3)
@@ -122,7 +183,7 @@ class MusicPlaybackServiceLifecycleTest {
 
     @Test
     fun onStartCommand_withActionPrevious_invokesPlayerPrevious() {
-        val intent = Intent(context, MusicPlaybackService::class.java).apply {
+        val intent = PlaybackRequests.create(context).apply {
             action = "com.neonsong.app.playback.PREVIOUS"
         }
         service.onStartCommand(intent, 0, 4)
@@ -131,7 +192,7 @@ class MusicPlaybackServiceLifecycleTest {
 
     @Test
     fun onStartCommand_withActionStop_invokesPlayerStopAndClear() {
-        val intent = Intent(context, MusicPlaybackService::class.java).apply {
+        val intent = PlaybackRequests.create(context).apply {
             action = "com.neonsong.app.playback.STOP"
         }
         service.onStartCommand(intent, 0, 5)
@@ -214,6 +275,7 @@ class MusicPlaybackServiceLifecycleTest {
         val shadow = Shadows.shadowOf(pendingIntent)
         assertThat(shadow.isService).isTrue()
         assertThat(shadow.savedIntent.action).isEqualTo("com.neonsong.app.playback.TOGGLE")
+        assertThat(PlaybackRequests.trusted(shadow.savedIntent)).isTrue()
         assertThat(shadow.savedIntent.component?.className).isEqualTo(MusicPlaybackService::class.java.name)
     }
 

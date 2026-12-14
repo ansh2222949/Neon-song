@@ -64,6 +64,7 @@ import com.neonsong.app.ui.settings.AppleAudioQualityTier
 import com.neonsong.app.ui.settings.SettingsTab
 import com.neonsong.app.ui.theme.Backdrop
 import com.neonsong.app.ui.theme.LiquidGlassPreset
+import com.neonsong.app.ui.theme.flatBlackSurfaces
 import com.neonsong.app.ui.theme.LocalIsAmoled
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
 import com.neonsong.app.ui.theme.LocalLiquidGlass
@@ -102,30 +103,10 @@ fun SettingsStudioHeroShell(
     shadowAccent: Color = MaterialTheme.colorScheme.primary,
     content: @Composable () -> Unit,
 ) {
-    val isDark = LocalIsDarkTheme.current
-    val shadowPx = with(LocalDensity.current) { (if (isDark) 16.dp else 10.dp).toPx() }
-    val spotShadow = Color.Black.copy(alpha = 0.45f)
-
-    Surface(
-        shape = shape,
-        color = Color.Transparent,
-        border = null,
-        tonalElevation = 0.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                shadowElevation = shadowPx
-                this.shape = shape
-                clip = false
-                ambientShadowColor = shadowAccent.copy(alpha = 0.28f)
-                spotShadowColor = spotShadow
-            }
-            .liquidGlassChrome(
-                shape = shape,
-                preset = LiquidGlassPreset.Card,
-                backdrop = backdrop,
-                accentTint = accentTint,
-            ),
+    com.neonsong.app.ui.common.NeonGlassSection(
+        modifier = modifier,
+        horizontalMargin = 0.dp,
+        verticalPadding = 0.dp,
     ) {
         content()
     }
@@ -188,14 +169,15 @@ private fun AppearanceLivePreviewCard(
     val haptic = LocalHapticManager.current
     val isSystemDark = isSystemInDarkTheme()
     val themeMode = themeUiState?.themeMode ?: ThemeMode.SYSTEM
-    val previewIsDark = when (themeMode) {
+    val fullDark = themeUiState?.fullDarkAmoled == true
+    val previewIsDark = fullDark || when (themeMode) {
         ThemeMode.SYSTEM -> isSystemDark
         ThemeMode.DARK, ThemeMode.AMOLED -> true
         ThemeMode.LIGHT -> false
     }
-    val previewIsAmoled = previewIsDark &&
+    val previewIsAmoled = fullDark || previewIsDark &&
         ((themeUiState?.amoled ?: false) || themeMode == ThemeMode.AMOLED)
-    val previewLiquidGlass = themeUiState?.liquidGlass ?: true
+    val previewLiquidGlass = !fullDark && (themeUiState?.liquidGlass ?: true)
     val previewScale = clampCornerScale(themeUiState?.cornerScale ?: 1.0f)
     val previewCorners = remember(previewScale) { NeonCornerTokens(previewScale) }
     val previewShapes = remember(previewScale) { neonShapesForScale(previewScale) }
@@ -262,7 +244,7 @@ private fun AppearanceLivePreviewCard(
         }
     }
 
-    val animatedPreviewScheme = baseScheme.animateSmoothly(durationMillis = 380)
+    val animatedPreviewScheme = if (fullDark) baseScheme.flatBlackSurfaces() else baseScheme.animateSmoothly(durationMillis = 380)
 
     CompositionLocalProvider(
         LocalLiquidGlass provides previewLiquidGlass,
@@ -282,6 +264,7 @@ private fun AppearanceLivePreviewCard(
             val effectiveAccent = songAccent ?: primary
 
             val themeModeLabel = when {
+                fullDark -> "Full Dark AMOLED"
                 previewIsAmoled -> "AMOLED"
                 themeMode == ThemeMode.SYSTEM -> if (previewIsDark) "System Dark" else "System Light"
                 themeMode == ThemeMode.LIGHT -> "Light"
@@ -305,13 +288,17 @@ private fun AppearanceLivePreviewCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    effectiveAccent.copy(alpha = if (previewIsAmoled) 0.14f else 0.18f),
-                                    tertiary.copy(alpha = if (previewIsAmoled) 0.08f else 0.12f),
-                                    surfaceTint.copy(alpha = if (previewLiquidGlass) 0.18f else 0.92f),
-                                ),
-                            ),
+                            if (fullDark && themeUiState?.pageBackgroundStyle == com.neonsong.app.data.local.PageBackgroundStyle.NORMAL) {
+                                androidx.compose.ui.graphics.SolidColor(Color.Black)
+                            } else {
+                                Brush.linearGradient(
+                                    listOf(
+                                        effectiveAccent.copy(alpha = if (previewIsAmoled) 0.14f else 0.18f),
+                                        tertiary.copy(alpha = if (previewIsAmoled) 0.08f else 0.12f),
+                                        surfaceTint.copy(alpha = if (previewLiquidGlass) 0.18f else if (previewIsAmoled) 0.85f else 0.92f),
+                                    ),
+                                )
+                            },
                         )
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -550,13 +537,19 @@ private fun AudioLivePreviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.linearGradient(
-                        listOf(
-                            primary.copy(alpha = 0.16f),
-                            secondary.copy(alpha = 0.08f),
-                            Color.Transparent,
-                        ),
-                    ),
+                    if (com.neonsong.app.ui.theme.LocalFullDarkAmoled.current &&
+                        com.neonsong.app.ui.theme.LocalPageBackgroundStyle.current == com.neonsong.app.data.local.PageBackgroundStyle.NORMAL
+                    ) {
+                        androidx.compose.ui.graphics.SolidColor(Color.Black)
+                    } else {
+                        Brush.linearGradient(
+                            listOf(
+                                primary.copy(alpha = 0.16f),
+                                secondary.copy(alpha = 0.08f),
+                                Color.Transparent,
+                            ),
+                        )
+                    },
                 )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

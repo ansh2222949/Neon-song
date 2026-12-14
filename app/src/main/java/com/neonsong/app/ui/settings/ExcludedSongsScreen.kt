@@ -1,6 +1,5 @@
 package com.neonsong.app.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,22 +16,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import com.neonsong.app.ui.theme.GlassTonalActionButton as FilledTonalButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,13 +38,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.neonsong.app.data.generate.GenerateRepository
 import com.neonsong.app.data.local.db.RecommendationExclusionEntity
-import com.neonsong.app.ui.common.ExpressiveGroup
 import com.neonsong.app.ui.common.GroupIconBadge
 import com.neonsong.app.ui.common.GroupPosition
+import com.neonsong.app.ui.common.NeonGlassSection
+import com.neonsong.app.ui.common.SettingsHairlineDivider
+import com.neonsong.app.ui.common.adaptiveContentWidth
+import com.neonsong.app.ui.common.groupPositionFor
 import com.neonsong.app.ui.common.groupShape
+import com.neonsong.app.ui.theme.GlassTonalActionButton as FilledTonalButton
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
-import com.neonsong.app.ui.theme.SquircleShape
-import com.neonsong.app.ui.theme.liquidGlassSurface
+import com.neonsong.app.ui.theme.LocalLiquidGlass
+import com.neonsong.app.ui.theme.NeonSpacing
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -59,6 +57,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
+
+private val ExcludedDateFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+}
 
 @HiltViewModel
 class ExcludedSongsViewModel @Inject constructor(
@@ -75,12 +77,7 @@ class ExcludedSongsViewModel @Inject constructor(
 }
 
 /**
- * Excluded Songs Screen redesign.
- *
- * Implements:
- * 1. Song-Reactive Liquid Glass Scaffold.
- * 2. Visual empty state with glowing tonal badge.
- * 3. Continuous sculpted `ExpressiveGroup` list of excluded items with 1-tap restore action.
+ * Minimalist Excluded Songs screen using virtualized unified hairline cards.
  */
 @Composable
 fun ExcludedSongsScreen(
@@ -88,13 +85,11 @@ fun ExcludedSongsScreen(
     viewModel: ExcludedSongsViewModel = hiltViewModel(),
 ) {
     val exclusions by viewModel.exclusions.collectAsStateWithLifecycle()
-    val isDark = LocalIsDarkTheme.current
-    val primary = MaterialTheme.colorScheme.primary
     val listState = rememberLazyListState()
 
     SettingsGlassScaffold(
         title = "Excluded Songs",
-        subtitle = "${exclusions.size} song${if (exclusions.size == 1) "" else "s"} hidden from recommendations",
+        subtitle = "${exclusions.size} hidden from recommendations",
         onBack = onBack,
         listState = listState,
     ) { contentPadding, _ ->
@@ -102,51 +97,45 @@ fun ExcludedSongsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .adaptiveContentWidth(maxWidth = 780.dp)
                     .padding(contentPadding)
-                    .padding(24.dp),
+                    .padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val emptyShape = remember { SquircleShape(28.dp) }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassSurface(
-                            shape = emptyShape,
-                            borderWidth = 0.9.dp,
-                            alphaScale = 1.05f,
-                        ),
-                ) {
+                NeonGlassSection(horizontalMargin = 0.dp, verticalPadding = 28.dp) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.padding(32.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
                     ) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(76.dp),
+                            modifier = Modifier.size(64.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Filled.Block,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(30.dp),
                                 )
                             }
                         }
                         Text(
                             text = "No Excluded Songs",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Tracks marked with “Don't recommend again” will appear here. You can restore them to your recommendations at any time.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Tracks hidden from recommendations will appear here.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
-                            lineHeight = 20.sp,
+                            lineHeight = 18.sp,
                         )
                     }
                 }
@@ -154,24 +143,32 @@ fun ExcludedSongsScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .adaptiveContentWidth(maxWidth = 780.dp),
                 contentPadding = contentPadding,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                item(key = "excluded_songs_section") {
-                    SettingsGlassSection(
-                        title = "Recommendation Exclusions",
-                        subtitle = "Tracks excluded from Home mixes & Auto DJ generation",
-                    ) {
-                        ExpressiveGroup(rowCount = exclusions.size) { index, position ->
-                            val exclusion = exclusions[index]
-                            ExcludedSongRow(
-                                exclusion = exclusion,
-                                position = position,
-                                onAllowAgain = { viewModel.allowAgain(exclusion.trackKey) },
-                            )
-                        }
-                    }
+                item(key = "excluded_songs_header", contentType = "section_header") {
+                    Text(
+                        text = "Excluded Tracks",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
+                    )
+                }
+
+                itemsIndexed(
+                    items = exclusions,
+                    key = { _, item -> item.trackKey },
+                    contentType = { _, _ -> "excluded_song" },
+                ) { index, exclusion ->
+                    ExcludedSongRow(
+                        exclusion = exclusion,
+                        position = groupPositionFor(index, exclusions.size),
+                        onAllowAgain = { viewModel.allowAgain(exclusion.trackKey) },
+                    )
                 }
             }
         }
@@ -184,76 +181,87 @@ private fun ExcludedSongRow(
     position: GroupPosition,
     onAllowAgain: () -> Unit,
 ) {
+    val isGlass = LocalLiquidGlass.current
     val isDark = LocalIsDarkTheme.current
-    val primary = MaterialTheme.colorScheme.primary
-    val shape = remember(position) { groupShape(position) }
-
-    val legacyParts = exclusion.trackKey.split('|', limit = 2)
-    val title = exclusion.trackName.ifBlank {
-        legacyParts.firstOrNull().orEmpty().legacyDisplayName("Unknown song")
+    val shape = remember(position) {
+        groupShape(
+            position = position,
+            outerRadius = NeonSpacing.SectionRadius,
+            innerRadius = 0.dp,
+        )
     }
-    val artist = exclusion.artistName.ifBlank {
-        legacyParts.getOrNull(1).orEmpty().legacyDisplayName("Unknown artist")
+    val rowBg = if (!isGlass) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.56f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.84f)
     }
-    val date = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-        .format(Date(exclusion.excludedAtMillis))
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlassSurface(
-                shape = shape,
-                borderWidth = 0.8.dp,
-                alphaScale = 0.96f,
-            ),
+    val legacyParts = remember(exclusion.trackKey) { exclusion.trackKey.split('|', limit = 2) }
+    val title = remember(exclusion.trackName, legacyParts) {
+        exclusion.trackName.ifBlank { legacyParts.firstOrNull().orEmpty().legacyDisplayName("Unknown song") }
+    }
+    val artist = remember(exclusion.artistName, legacyParts) {
+        exclusion.artistName.ifBlank { legacyParts.getOrNull(1).orEmpty().legacyDisplayName("Unknown artist") }
+    }
+    val date = remember(exclusion.excludedAtMillis) {
+        ExcludedDateFormatter.get()?.format(Date(exclusion.excludedAtMillis)).orEmpty()
+    }
+
+    Surface(
+        shape = shape,
+        color = rowBg,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GroupIconBadge(
-                icon = Icons.Filled.Block,
-                container = MaterialTheme.colorScheme.errorContainer,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                size = 42.dp,
-                iconSize = 20.dp,
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "$artist • Hidden $date",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            FilledTonalButton(
-                onClick = onAllowAgain,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.Filled.RestartAlt,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                GroupIconBadge(
+                    icon = Icons.Filled.Block,
+                    container = MaterialTheme.colorScheme.errorContainer,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                 )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "Restore",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "$artist • $date",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                FilledTonalButton(
+                    onClick = onAllowAgain,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = "Restore",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (position == GroupPosition.TOP || position == GroupPosition.MIDDLE) {
+                SettingsHairlineDivider(startIndent = 64.dp, endIndent = 16.dp)
             }
         }
     }

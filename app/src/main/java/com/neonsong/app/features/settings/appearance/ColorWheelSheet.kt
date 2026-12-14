@@ -52,6 +52,7 @@ fun ColorWheelSheet(
     onApply: (Color) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
+    com.neonsong.app.ui.common.BindSmoothModalBottomSheet(sheetState)
     var hue by remember { mutableFloatStateOf(4f) }
     var saturation by remember { mutableFloatStateOf(0.75f) }
     var lightness by remember { mutableFloatStateOf(0.5f) }

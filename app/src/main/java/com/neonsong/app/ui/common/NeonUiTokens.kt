@@ -7,23 +7,39 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neonsong.app.ui.theme.LocalLiquidGlass
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
+
+/** True when a Settings row renders inside a unified SettingsGlassSection card. */
+val LocalInSettingsGroup = compositionLocalOf { false }
+
+/** Crisp minimalist hairline separator aligned cleanly after leading icon badges. */
+@Composable
+fun SettingsHairlineDivider(
+    modifier: Modifier = Modifier,
+    startIndent: Dp = 62.dp,
+    endIndent: Dp = 16.dp,
+) {
+    HorizontalDivider(
+        modifier = modifier.padding(start = startIndent, end = endIndent),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(
+            alpha = if (LocalIsDarkTheme.current) 0.24f else 0.36f,
+        ),
+    )
+}
 
 object NeonTokens {
     val ScreenPadding = com.neonsong.app.ui.theme.NeonSpacing.ScreenHorizontal
@@ -65,46 +81,28 @@ fun NeonGlassSection(
 ) {
     val isDark = LocalIsDarkTheme.current
     val primary = MaterialTheme.colorScheme.primary
-    val containerColor = if (isDark) {
+    val glass = LocalLiquidGlass.current
+    val containerColor = if (!glass) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else if (isDark) {
         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.56f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.84f)
     }
     val shape = com.neonsong.app.ui.theme.SquircleShape(NeonTokens.SectionRadius)
-
+    val edge = if (isDark) Color.White else primary
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = horizontalMargin),
+        modifier = modifier.fillMaxWidth().padding(horizontal = horizontalMargin),
         shape = shape,
         color = containerColor,
-        border = BorderStroke(
-            width = 0.9.dp,
-            brush = Brush.verticalGradient(
-                listOf(
-                    (if (isDark) Color.White else primary).copy(alpha = if (isDark) 0.22f else 0.16f),
-                    (if (isDark) Color.White else primary).copy(alpha = 0.04f),
-                ),
-            ),
-        ),
+        border = if (glass) BorderStroke(
+            0.75.dp,
+            Brush.verticalGradient(listOf(edge.copy(alpha = 0.22f), edge.copy(alpha = 0.06f))),
+        ) else null,
         tonalElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawWithCache {
-                    val topSpecular = Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = if (isDark) 0.22f else 0.45f),
-                            Color.Transparent,
-                        ),
-                    )
-                    val lineHeight = 1.dp.toPx()
-                    onDrawBehind {
-                        drawRect(brush = topSpecular, size = Size(size.width, lineHeight))
-                    }
-                }
+            modifier = Modifier.fillMaxWidth()
                 .padding(vertical = verticalPadding),
             content = content,
         )

@@ -74,16 +74,15 @@ fun rememberExpressiveHeaderBackdrop(): LayerBackdrop? {
 
 @Composable
 fun Modifier.liquidHeaderEntrance(): Modifier {
-    val scale = remember { Animatable(0.985f) }
-    LaunchedEffect(scale) {
-        scale.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f, visibilityThreshold = 0.001f),
-        )
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(reveal) {
+        reveal.animateTo(1f, androidx.compose.animation.core.tween(270, easing = ExpressiveMotion.AppleEaseOut))
     }
     return graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
+        translationY = -10.dp.toPx() * (1f - reveal.value)
+        alpha = 0.70f + 0.30f * reveal.value
+        scaleX = 0.985f + 0.015f * reveal.value
+        scaleY = scaleX
         transformOrigin = TransformOrigin(0.5f, 0f)
     }
 }
@@ -100,6 +99,7 @@ fun ExpressiveHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val songAccent = ArtworkPaletteCache.activeSongPalette.value?.primary ?: MaterialTheme.colorScheme.primary
+    val fullDark = com.neonsong.app.ui.theme.LocalFullDarkAmoled.current
     val isDark = LocalIsDarkTheme.current
     val isGlassActive = LocalLiquidGlass.current &&
         backdrop != null &&
@@ -119,7 +119,7 @@ fun ExpressiveHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (isDark) 12.dp else 6.dp,
+                    elevation = if (fullDark) 0.dp else if (isDark) 12.dp else 6.dp,
                     shape = HeaderShape,
                     ambientColor = songAccent.copy(alpha = 0.22f),
                     spotColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.16f),
@@ -148,6 +148,7 @@ fun ExpressiveHeader(
                 modifier = Modifier
                     .fillMaxWidth()
                     .drawWithCache {
+                        if (fullDark) return@drawWithCache onDrawBehind { }
                         val topSheenBrush = Brush.verticalGradient(
                             0.0f to Color.White.copy(alpha = if (isDark) 0.12f else 0.18f),
                             0.35f to Color.White.copy(alpha = 0.02f),

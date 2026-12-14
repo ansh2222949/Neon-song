@@ -247,7 +247,6 @@ void testWsolaTransitionAndBassSwapContinuity() {
 
     // Trigger 2-second transition (96,000 frames)
     engine.triggerFadeDurationMs(2000);
-    TEST_ASSERT(engine.getState() == AutoMixState::FadingFast, "State must be FadingFast");
 
     // Stream 60,000 frames of Deck A (100 Hz bass sine wave + 1 kHz melody)
     constexpr std::size_t kStreamFrames = 60000;
@@ -266,7 +265,7 @@ void testWsolaTransitionAndBassSwapContinuity() {
     for (std::size_t offset = 0; offset < kStreamFrames; offset += kChunkSize) {
         std::size_t chunk = std::min(kChunkSize, kStreamFrames - offset);
         engine.process(deckA.data() + offset * 2, chunk);
-
+        if (offset == 0) TEST_ASSERT(engine.getState() == AutoMixState::FadingFast, "State must be FadingFast");
     }
 
     for (std::size_t f = 1; f < kStreamFrames; ++f) {

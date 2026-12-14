@@ -7,7 +7,11 @@ import com.neonsong.app.ui.theme.liquidGlassSource
 import com.neonsong.app.ui.theme.rememberLayerBackdrop
 import com.neonsong.app.ui.theme.isLiquidGlassBackdropSupported
 import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.profilePhotoFade
+import com.neonsong.app.ui.common.profileReveal
+import androidx.compose.foundation.layout.asPaddingValues
 import com.neonsong.app.ui.common.NeonLivingCanvas
+import com.neonsong.app.ui.common.expressivePressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import android.content.Intent
@@ -45,7 +49,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -90,12 +93,14 @@ import com.neonsong.app.ui.common.GlassAlertDialog as AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import com.neonsong.app.ui.theme.GlassIconActionButton as IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import com.neonsong.app.ui.theme.GlassTextActionButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -145,7 +150,6 @@ import com.neonsong.app.ui.common.TrackContextMenuSheet
 import com.neonsong.app.ui.common.TrackMenuCapabilities
 import com.neonsong.app.ui.common.TrackMenuTarget
 import com.neonsong.app.ui.common.adaptiveContentWidth
-import com.neonsong.app.ui.common.isSmallMobileScreen
 import com.neonsong.app.ui.common.rememberAdaptiveHeaderHeight
 import com.neonsong.app.ui.shell.FloatingNavDefaults
 import com.neonsong.app.ui.theme.ArtworkShape
@@ -207,6 +211,7 @@ fun PlaylistDetailScreen(
     val haptic = LocalHapticFeedback.current
     val musicPlayer = com.neonsong.app.ui.player.LocalMusicPlayer.current
     val playbackState by musicPlayer.chromeState.collectAsStateWithLifecycle()
+    val backgroundBeat = com.neonsong.app.ui.common.rememberMusicBeatState(musicPlayer, playbackState.isPlaying)
 
     LaunchedEffect(playlistId) {
         viewModel.loadDetail(playlistId)
@@ -336,17 +341,9 @@ fun PlaylistDetailScreen(
             dragOffsetY = 0f
         }
     }
-    val scrollOffset by remember {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex == 0) {
-                listState.firstVisibleItemScrollOffset.toFloat()
-            } else 600f
-        }
-    }
-    val showScrolledHeader by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 240
-        }
+    val entrance = remember(playlistId) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(entrance) {
+        entrance.animateTo(1f, tween(320, easing = ExpressiveMotion.AppleEaseOut))
     }
 
     val detailBackdrop = rememberLayerBackdrop()
@@ -361,6 +358,7 @@ fun PlaylistDetailScreen(
     NeonLivingCanvas(
         currentTrack = playbackState.current,
         fallbackTrack = fallbackArtworkTrack,
+        beatLevel = backgroundBeat,
         isPlaying = playbackState.isPlaying || playbackState.current == null,
         isScrolling = false,
     ) {
@@ -370,25 +368,34 @@ fun PlaylistDetailScreen(
             largePhone = 480.dp,
             tablet = 520.dp,
         )
-        val heroTopOffset = if (isSmallMobileScreen()) 115.dp else 145.dp
+        val pageColor = MaterialTheme.colorScheme.background
+        val titleTop = adaptiveCoverHeight * 0.77f
+        val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val threshold = with(androidx.compose.ui.platform.LocalDensity.current) {
+            (titleTop - statusBar - 48.dp).roundToPx().coerceAtLeast(1)
+        }
+        val showScrolledHeader by remember(listState, threshold) {
+            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset >= threshold }
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(if (isGlass) detailBackdrop else null),
         ) {
-            // 1. Full-Bleed Cover Art Background: fade smoothly into Color.Transparent (NOT opaque background!)
+            // The list moves over the slower cover and meets the page background at its lower edge.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(adaptiveCoverHeight)
                     .graphicsLayer {
-                        translationY = -scrollOffset * 0.45f
-                        alpha = (1f - (scrollOffset / 480f)).coerceIn(0f, 1f)
-                        val zoom = 1f + (-scrollOffset.coerceAtMost(0f) / 600f)
-                        scaleX = zoom
-                        scaleY = zoom
-                    },
+                        val offset = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else size.height
+                        translationY = -offset * 0.45f
+                        alpha = entrance.value * (1f - (offset / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f))
+                        scaleX = 1f + 0.035f * (1f - entrance.value)
+                        scaleY = scaleX
+                    }
+                    .profilePhotoFade(0.68f),
             ) {
                 PlaylistCover(playlist = playlist, modifier = Modifier.fillMaxSize(), cornerRadius = 0.dp)
                 Box(
@@ -398,8 +405,9 @@ fun PlaylistDetailScreen(
                             Brush.verticalGradient(
                                 0.00f to Color.Black.copy(alpha = 0.45f),
                                 0.35f to Color.Black.copy(alpha = 0.14f),
-                                0.72f to Color.Black.copy(alpha = 0.42f),
-                                1.00f to Color.Transparent,
+                                0.66f to pageColor.copy(alpha = 0.72f),
+                                0.86f to pageColor,
+                                1.00f to pageColor,
                             ),
                         ),
                 )
@@ -413,7 +421,7 @@ fun PlaylistDetailScreen(
                 top = 0.dp,
                 bottom = com.neonsong.app.ui.theme.LocalBottomChromePadding.current,
             ),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .adaptiveContentWidth(maxWidth = 860.dp)
@@ -424,12 +432,21 @@ fun PlaylistDetailScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + heroTopOffset)
-                        .padding(horizontal = 4.dp),
+                        .padding(top = titleTop)
+                        .padding(horizontal = 4.dp)
+                        .profileReveal(entrance, 0.12f),
                 ) {
                     // Big Bold Playlist Title (overlaid in hero)
                     Text(
                         text = playlist.title,
+                        modifier = Modifier.graphicsLayer {
+                            val offset = listState.firstVisibleItemScrollOffset.toFloat()
+                            val t = (offset / threshold).coerceIn(0f, 1f)
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)
+                            scaleX = 1f - t * 0.12f
+                            scaleY = scaleX
+                            alpha = ((1.06f - t) / 0.16f).coerceIn(0f, 1f)
+                        },
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontWeight = FontWeight.Black,
                             letterSpacing = (-1.0).sp,
@@ -453,12 +470,12 @@ fun PlaylistDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )
 
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(16.dp))
 
-                    // Hero Action Buttons (Shuffle • Big Play Pill)
+                    // Minimalist Hero Action Buttons (Shuffle • Big Play Pill • Locate)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // Circular Shuffle Button
@@ -478,7 +495,7 @@ fun PlaylistDetailScreen(
                                     )
                                 }
                             },
-                            modifier = Modifier.size(52.dp),
+                            modifier = Modifier.size(48.dp),
                             shape = CircleShape,
                             accentTint = if (isThisPlaylistPlaying && playbackState.shuffleEnabled) {
                                 MaterialTheme.colorScheme.primary
@@ -495,7 +512,7 @@ fun PlaylistDetailScreen(
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 },
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                         // Prominent Center Play / Playing Pill Button with Spring Physics
@@ -515,25 +532,25 @@ fun PlaylistDetailScreen(
                             enabled = isThisPlaylistLoaded || displayTracks.isNotEmpty(),
                             shape = CircleShape,
                             modifier = Modifier
-                                .height(52.dp)
-                                .padding(horizontal = 4.dp)
-                                .widthIn(min = 132.dp),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                                .height(48.dp)
+                                .padding(horizontal = 2.dp)
+                                .widthIn(min = 128.dp),
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 8.dp),
                         ) {
                             Icon(
                                 if (isThisPlaylistPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(22.dp),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(7.dp))
                             Text(
                                 when {
                                     isThisPlaylistPlaying -> "Pause"
                                     isThisPlaylistLoaded -> "Resume"
                                     else -> "Play"
                                 },
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -550,16 +567,16 @@ fun PlaylistDetailScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.size(52.dp),
+                            modifier = Modifier.size(48.dp),
                             shape = CircleShape,
                             accentTint = MaterialTheme.colorScheme.secondary,
                             contentDescription = "Locate playing song",
                         ) {
-                            Icon(Icons.Rounded.MyLocation, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.MyLocation, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
                         }
                     }
 
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(16.dp))
 
                     // Sort Filter Pill & Lock Icon Row (Custom order, Date added, Name, Artist, Play time)
                     Row(
@@ -576,11 +593,11 @@ fun PlaylistDetailScreen(
                                     sortMenuOpen = true
                                 },
                                 shape = ExpressivePillShape,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
                                         text = currentSort.label,
@@ -591,7 +608,7 @@ fun PlaylistDetailScreen(
                                     Icon(
                                         imageVector = if (sortAscending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                         tint = MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
@@ -669,7 +686,7 @@ fun PlaylistDetailScreen(
                                 } else {
                                     "${playlist.tracks.size} tracks"
                                 },
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -694,8 +711,8 @@ fun PlaylistDetailScreen(
 
                     AnimatedVisibility(
                         visible = isSearchActive,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
+                        enter = expandVertically(ExpressiveMotion.appleFluidSpring()) + fadeIn(tween(180)),
+                        exit = shrinkVertically(ExpressiveMotion.appleFluidSpring()) + fadeOut(tween(130)),
                     ) {
                         androidx.compose.material3.OutlinedTextField(
                             value = searchQuery,
@@ -703,7 +720,17 @@ fun PlaylistDetailScreen(
                             placeholder = { Text("Search in playlist") },
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
+                                AnimatedVisibility(
+                                    visible = searchQuery.isNotEmpty(),
+                                    enter = fadeIn(tween(150)) + scaleIn(
+                                        initialScale = 0.78f,
+                                        animationSpec = ExpressiveMotion.appleTactileSpring(),
+                                    ),
+                                    exit = fadeOut(tween(110)) + scaleOut(
+                                        targetScale = 0.78f,
+                                        animationSpec = tween(110),
+                                    ),
+                                ) {
                                     LiquidGlassIconButton(
                                         onClick = { searchQuery = "" },
                                         modifier = Modifier.size(36.dp),
@@ -713,7 +740,7 @@ fun PlaylistDetailScreen(
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = SquircleShape(16.dp),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -801,7 +828,11 @@ fun PlaylistDetailScreen(
 
                     Box(
                         modifier = Modifier
-                            .animateItem()
+                            .animateItem(
+                                fadeInSpec = tween(180),
+                                fadeOutSpec = tween(130),
+                                placementSpec = ExpressiveMotion.appleFluidSpring(),
+                            )
                             .zIndex(if (isDragging) 1f else 0f)
                             .graphicsLayer {
                                 val lift = dragLiftProgress.value
@@ -817,6 +848,7 @@ fun PlaylistDetailScreen(
                             index = index + 1,
                             track = track,
                             isPlaying = isPlayingThisSong,
+                            showDivider = index < displayTracks.lastIndex,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (displayTracks.isEmpty()) return@NativeTrackRow
@@ -970,7 +1002,7 @@ fun PlaylistDetailScreen(
             ) {
                 LiquidGlassIconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                     contentDescription = "Back",
                 ) {
                     Icon(
@@ -989,8 +1021,14 @@ fun PlaylistDetailScreen(
                 ) {
                     AnimatedVisibility(
                         visible = showScrolledHeader,
-                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
-                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                        enter = fadeIn(tween(180)) + scaleIn(
+                            initialScale = 0.94f,
+                            animationSpec = ExpressiveMotion.appleTactileSpring(),
+                        ),
+                        exit = fadeOut(tween(140)) + scaleOut(
+                            targetScale = 0.94f,
+                            animationSpec = tween(140),
+                        ),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(modifier = Modifier.size(32.dp)) {
@@ -1014,8 +1052,14 @@ fun PlaylistDetailScreen(
 
                 AnimatedVisibility(
                     visible = showScrolledHeader && playlist.tracks.isNotEmpty(),
-                    enter = fadeIn() + scaleIn(),
-                    exit = fadeOut() + scaleOut(),
+                    enter = fadeIn(tween(180)) + scaleIn(
+                        initialScale = 0.88f,
+                        animationSpec = ExpressiveMotion.appleTactileSpring(),
+                    ),
+                    exit = fadeOut(tween(130)) + scaleOut(
+                        targetScale = 0.88f,
+                        animationSpec = tween(130),
+                    ),
                 ) {
                     LiquidGlassIconButton(
                         onClick = {
@@ -1258,7 +1302,7 @@ fun PlaylistDetailScreen(
     }
 
     // Cover Editor Dialog
-    if (coverEditorOpen) {
+    com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = coverEditorOpen, exitDurationMs = 210L) {
         AlertDialog(
             onDismissRequest = { coverEditorOpen = false },
             title = { Text("Playlist cover") },
@@ -1309,7 +1353,7 @@ fun PlaylistDetailScreen(
     }
 
     // Delete confirmation dialog
-    if (state.deleteConfirmForPlaylistId != null) {
+    com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = state.deleteConfirmForPlaylistId != null, exitDurationMs = 210L) {
         AlertDialog(
             onDismissRequest = viewModel::dismissDeleteConfirm,
             title = { Text("Delete playlist?") },
@@ -1325,7 +1369,7 @@ fun PlaylistDetailScreen(
     }
 
     // Rename dialog
-    state.renamePlaylistId?.let { id ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = state.renamePlaylistId, exitDurationMs = 210L) { id ->
         var title by remember(id) { mutableStateOf(playlist.title) }
         AlertDialog(
             onDismissRequest = viewModel::dismissRename,
@@ -1358,7 +1402,7 @@ fun PlaylistDetailScreen(
     }
 
     // Track Context Menu
-    menuTarget?.let { track ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = menuTarget, exitDurationMs = 240L) { track ->
         TrackContextMenuSheet(
             target = TrackMenuTarget.Track(track.name, track.artist, track.url),
             capabilities = TrackMenuCapabilities(showCopyActions = true, showDeleteScrobble = true),
@@ -1385,37 +1429,23 @@ private fun NativeTrackRow(
     index: Int,
     track: GeneratedTrack,
     isPlaying: Boolean,
+    showDivider: Boolean = false,
     onClick: () -> Unit,
     onMenu: () -> Unit,
     dragHandle: (@Composable () -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val rowScaleState = animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
-        animationSpec = if (isPressed) ExpressiveMotion.FloatPressSpring else ExpressiveMotion.FloatReleaseSpring,
-        label = "rowPress",
-    )
     val primary = MaterialTheme.colorScheme.primary
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                val s = rowScaleState.value
-                scaleX = s
-                scaleY = s
-            }
-            .liquidGlassSurface(
-                shape = DetailRowShape,
-                borderWidth = 0.dp,
-                accentTint = if (isPlaying) primary.copy(alpha = 0.15f) else Color.Transparent,
-                alphaScale = if (isPlaying) 1.25f else 0.92f,
-            )
+            .expressivePressScale(interactionSource)
             .clip(DetailRowShape)
+            .background(if (isPlaying) primary.copy(alpha = 0.11f) else Color.Transparent)
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = ripple(),
                 onClick = onClick,
                 onLongClick = if (dragHandle != null) null else onMenu,
             ),
@@ -1423,20 +1453,20 @@ private fun NativeTrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.width(36.dp), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.width(30.dp), contentAlignment = Alignment.Center) {
                 Text(
                     text = index.toString(),
-                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isPlaying) primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isPlaying) primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
                     textAlign = TextAlign.Center,
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Box(Modifier.size(48.dp).clip(ArtworkShape)) {
+            Box(Modifier.size(46.dp).clip(ArtworkShape)) {
                 ArtworkImage(
                     name = track.name,
                     artist = track.artist,
@@ -1448,7 +1478,7 @@ private fun NativeTrackRow(
                 )
                 if (isPlaying) {
                     com.neonsong.app.ui.player.PlayingWaveBars(
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(24.dp, 18.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(22.dp, 16.dp),
                     )
                 }
             }
@@ -1469,44 +1499,23 @@ private fun NativeTrackRow(
                 Text(
                     text = track.artist,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            // Now Playing badge if active
-            if (isPlaying) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    tonalElevation = 4.dp,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .background(MaterialTheme.colorScheme.onPrimary, CircleShape),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "Now Playing",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
             }
 
             // Drag handle (only when reorder is enabled by the caller)
             dragHandle?.invoke()
             // Options menu button with stroke / outline container matching Discover and Statistics
             com.neonsong.app.ui.common.OverflowMenuButton(onClick = onMenu)
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 98.dp, end = 6.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+            )
         }
     }
 }

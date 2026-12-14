@@ -31,10 +31,7 @@ class NowPlayingPaletteExtractor @Inject constructor(
 ) {
     suspend fun extractAccentHex(artworkUrl: String): String? = withContext(Dispatchers.IO) {
         try {
-            val request = ImageRequest.Builder(context)
-                .data(artworkUrl)
-                .allowHardware(false) // Palette needs to read pixels from a software bitmap
-                .build()
+            val request = buildNowPlayingPaletteRequest(context, artworkUrl)
             val result = context.imageLoader.execute(request)
             val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                 ?: return@withContext null
@@ -52,3 +49,12 @@ class NowPlayingPaletteExtractor @Inject constructor(
         }
     }
 }
+
+internal fun buildNowPlayingPaletteRequest(
+    context: Context,
+    artworkUrl: String,
+): ImageRequest = ImageRequest.Builder(context)
+    .data(artworkUrl)
+    .allowHardware(false) // Palette needs to read pixels from a software bitmap
+    .size(96) // Bounded decode matching ArtworkPaletteCache
+    .build()

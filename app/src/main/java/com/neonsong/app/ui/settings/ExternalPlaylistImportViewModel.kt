@@ -56,7 +56,7 @@ class ExternalPlaylistImportViewModel @Inject constructor(
             it.copy(
                 link = value,
                 errorMessage = null,
-                preview = if (value.isBlank()) null else it.preview,
+                preview = if (value.trim() == it.link.trim()) it.preview else null,
             )
         }
     }
@@ -97,6 +97,10 @@ class ExternalPlaylistImportViewModel @Inject constructor(
                 val result: ExternalPlaylistResult? = when (source) {
                     ExternalPlaylistSource.SPOTIFY -> spotifyPlaylistImporter.fetchPlaylist(raw.trim())
                     ExternalPlaylistSource.APPLE_MUSIC -> appleMusicPlaylistImporter.fetchPlaylist(raw.trim())
+                }
+                if (_uiState.value.link != raw) {
+                    _uiState.update { it.copy(isLoading = false) }
+                    return@launch
                 }
                 val rows = result?.rows.orEmpty()
                 if (rows.isEmpty()) {
@@ -142,7 +146,7 @@ class ExternalPlaylistImportViewModel @Inject constructor(
                 it.copy(isImporting = true, progress = "Importing playlist...", errorMessage = null)
             }
             try {
-                val (saved, result) = importManager.importExternalPlaylist(raw.trim())
+                val (saved, result) = importManager.importExternalPlaylist(raw.trim(), _uiState.value.preview)
                 val skipped = (result.totalRows - result.matchedCount).coerceAtLeast(0)
                 _uiState.update {
                     it.copy(

@@ -68,11 +68,42 @@ sealed interface AutoDJStatus {
  * and tracks predictive resolution latency.
  */
 @Singleton
-class AutoDJController @Inject constructor(
+class AutoDJController private constructor(
     private val nativeEngine: NativeAutoDJEngine,
     private val settingsPreferences: SettingsPreferences,
-    val autoDJEngine: AutoDJEngine = AutoDJEngine(),
+    val autoDJEngine: AutoDJEngine,
+    private val trafficGuard: com.neonsong.app.data.music.InnerTubeTrafficGuard,
+    internal val acousticRepository: SongAcousticRepository?,
+    @Suppress("UNUSED_PARAMETER") unusedMarker: Int,
 ) {
+    @Inject
+    constructor(
+        nativeEngine: NativeAutoDJEngine,
+        settingsPreferences: SettingsPreferences,
+        autoDJEngine: AutoDJEngine,
+        trafficGuard: com.neonsong.app.data.music.InnerTubeTrafficGuard,
+        songAcousticRepository: SongAcousticRepository,
+    ) : this(
+        nativeEngine = nativeEngine,
+        settingsPreferences = settingsPreferences,
+        autoDJEngine = autoDJEngine,
+        trafficGuard = trafficGuard,
+        acousticRepository = songAcousticRepository,
+        unusedMarker = 0,
+    )
+
+    constructor(
+        nativeEngine: NativeAutoDJEngine,
+        settingsPreferences: SettingsPreferences,
+        autoDJEngine: AutoDJEngine = AutoDJEngine(),
+    ) : this(
+        nativeEngine = nativeEngine,
+        settingsPreferences = settingsPreferences,
+        autoDJEngine = autoDJEngine,
+        trafficGuard = com.neonsong.app.data.music.InnerTubeTrafficGuard.createForTest(),
+        acousticRepository = null,
+        unusedMarker = 0,
+    )
     @Volatile private var host: AutoDJPlaybackHost? = null
     @Volatile private var scope: CoroutineScope? = null
     @Volatile private var streamResolver: StreamResolveCoordinator? = null
@@ -97,6 +128,9 @@ class AutoDJController @Inject constructor(
     fun setEnabledDirect(enabled: Boolean) {
         isEnabled = enabled
         if (!enabled) {
+            if (lastWaitingKey != null) host?.setLateTrackBuffering(false)
+            lastWaitingKey = null
+            lastTriggeredKey = null
             cancelAllPrefetches("autodj-disabled")
             _status.value = AutoDJStatus.Disabled
         } else if (_status.value is AutoDJStatus.Disabled) {
@@ -172,6 +206,21 @@ class AutoDJController @Inject constructor(
         val h = host ?: return
         val newTrack = h.getTrackAt(newIndex)
         val newKey = newTrack?.mediaIdKey()
+        // A repeated/shuffled track cannot inherit a previous deck's readiness.
+        trackStages.forEach { (key, stage) ->
+            if (key != newKey && (stage == TrackLifecycleStage.PLAYING ||
+                    stage == TrackLifecycleStage.PREPARING || stage == TrackLifecycleStage.READY)) {
+                trackStages.remove(key, stage)
+            }
+        }
+        val immediateNextKey = h.getTrackAt(h.getNextQueueIndex())?.mediaIdKey()
+        val snapshot = inFlightJobs.entries.toList()
+        for ((key, job) in snapshot) {
+            if (key != newKey && key != immediateNextKey && inFlightJobs.remove(key, job)) {
+                job.cancel()
+                trackStages.replace(key, TrackLifecycleStage.RESOLVING, TrackLifecycleStage.CANCELLED)
+            }
+        }
         if (newKey != null) {
             trackStages[newKey] = TrackLifecycleStage.PLAYING
         }
@@ -184,7 +233,12 @@ class AutoDJController @Inject constructor(
     }
 
     fun optimizeQueue(current: PlayableTrack, upcoming: List<PlayableTrack>): List<PlayableTrack> {
-        return autoDJEngine.optimizeQueueHarmonically(current, upcoming)
+        val repo = acousticRepository
+        return autoDJEngine.optimizeQueueHarmonically(
+            seed = current,
+            upcomingQueue = upcoming,
+            signatureProvider = { track -> repo?.signatureForTrack(track) },
+        )
     }
 
     fun cancelAllPrefetches(reason: String) {
@@ -225,7 +279,7 @@ class AutoDJController @Inject constructor(
             durationMs = durationMs,
             isPlaying = isPlaying,
             transitionDurationMs = transitionDurationMs,
-            nextStage = nextStage,
+            nextStage = if (nextStage == TrackLifecycleStage.CANCELLED) TrackLifecycleStage.QUEUED else nextStage,
             retryCount = retryCount,
             unplayedCount = unplayedCount,
         )
@@ -283,6 +337,13 @@ class AutoDJController @Inject constructor(
             }
 
             AutoDJDecision.SKIP_FAILED_TRACK -> {
+                // Failure to warm a future URL isn't a playback failure. The player may
+                // already have a usable local, gateway or lossless source for this item.
+                if (nextTrack == null || !h.isCurrentItem(nextIndex)) {
+                    if (nextTrack != null) trackStages.replace(nextKey, TrackLifecycleStage.FAILED, TrackLifecycleStage.FINISHED)
+                    _status.value = AutoDJStatus.Idle
+                    return
+                }
                 lastWaitingKey = null
                 lastTriggeredKey = null
                 Log.w(TAG, "[SKIP_FAILED_TRACK] Track at index $nextIndex permanently failed ($retryCount retries)")
@@ -303,7 +364,7 @@ class AutoDJController @Inject constructor(
     }
 
     private fun prefetchUpcoming(currentIndex: Int) {
-        if (!isEnabled || currentIndex < 0) return
+        if (!isEnabled || currentIndex < 0 || !trafficGuard.shouldAllowLowPriorityWork()) return
         val h = host ?: return
         val nextIndex = h.getNextQueueIndex()
         if (nextIndex !in 0 until h.getQueueSize()) return
@@ -336,6 +397,7 @@ class AutoDJController @Inject constructor(
     }
 
     private fun prefetchTrack(index: Int, track: PlayableTrack, warmTracksAhead: Int = WARM_TRACKS_AHEAD) {
+        if (!trafficGuard.shouldAllowLowPriorityWork()) return
         val coroutineScope = scope ?: return
         val resolver = streamResolver ?: return
         val initialHost = host ?: return
@@ -447,6 +509,7 @@ class AutoDJController @Inject constructor(
                 if (!anyRegistered) {
                     throw java.io.IOException("No valid stream resolved for '${track.title}'")
                 }
+                retryCounts.remove(key)
                 val liveIndex = host?.let { findIndexForKey(it, index, key) } ?: -1
                 if (liveIndex >= 0) {
                     prefetchWarmUpcoming(liveIndex + 1, warmTracksAhead)
@@ -460,7 +523,7 @@ class AutoDJController @Inject constructor(
                 val elapsedMs = SystemClock.elapsedRealtime() - startMs
                 nativeEngine.recordLatency(elapsedMs, wasSuccess = false)
                 retryCounts[key] = attempt
-                trackStages[key] = TrackLifecycleStage.FAILED
+                trackStages.replace(key, TrackLifecycleStage.RESOLVING, TrackLifecycleStage.FAILED)
                 val detail = resolutionFailureDetail(error)
                 Log.w(TAG, "[PREFETCH_FAILED] index=$index title='${track.title}' attempt=$attempt: $detail")
             } finally {
@@ -478,7 +541,7 @@ class AutoDJController @Inject constructor(
     }
 
     private fun prefetchWarmUpcoming(upcomingIndex: Int, remainingTracks: Int) {
-        if (remainingTracks <= 0) return
+        if (remainingTracks <= 0 || !trafficGuard.shouldAllowLowPriorityWork()) return
         val h = host ?: return
         if (upcomingIndex !in 0 until h.getQueueSize()) return
         val upcomingTrack = h.getTrackAt(upcomingIndex) ?: return
@@ -498,7 +561,7 @@ class AutoDJController @Inject constructor(
 
     companion object {
         private const val TAG = "AutoDJController"
-        private const val WARM_TRACKS_AHEAD = 2
+        private const val WARM_TRACKS_AHEAD = 1
         private const val REFILL_COOLDOWN_MS = 5_000L
     }
 }

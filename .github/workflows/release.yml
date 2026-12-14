@@ -4,23 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Git Tag (e.g., 5.0.0)'
+        description: 'Git Tag (e.g., v5.0.3)'
         required: true
-        default: '5.0.0'
+        default: 'v5.0.3'
       release_name:
-        description: 'Release Title (e.g., Neon Song 5.0.0)'
+        description: 'Release Title (e.g., Neon Song 5.0.3)'
         required: true
-        default: 'Neon Song 5.0.0'
+        default: 'Neon Song 5.0.3 Update'
       release_notes:
-        description: 'Changelog / Release Notes'
+        description: 'Optional release notes. Leave blank to use version.json.'
         required: false
-        default: |
-          ## Neon Song 5.0.0
-
-          - Dual-mode Animated Canvas (Spotify 9:16 full-bleed with HD MV loop fallback + Apple Music Motion Art switcher).
-          - Strict Lossless/Atmos track matching with bilingual CJK/Latin verification and request deduplication.
-          - Instant lyrics state clearing on track skip, fullscreen Canvas surface resets, and thermal/GPU power optimizations.
-          - AutoMix/AutoDJ beatmatching accuracy and reactive Settings Studio improvements.
+        default: ''
 
 jobs:
   release:
@@ -28,13 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-      ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
-      RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-      NEONSONG_LYRICS_TOKEN: ${{ secrets.NEONSONG_LYRICS_TOKEN }}
-      NEONSONG_LYRICS_URL: ${{ secrets.NEONSONG_LYRICS_URL }}
-
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -52,165 +39,51 @@ jobs:
       - name: Grant Gradle execute permission
         run: chmod +x gradlew
 
-      - name: Require stable release signing credentials
-        shell: bash
-        run: |
-          if [ -z "$ADDON_CLIENT_SECRET" ] || [ -z "$SIGNING_KEY" ] || [ -z "$RELEASE_STORE_PASSWORD" ]; then
-            echo "::error::Configure ADDON_CLIENT_SECRET, SIGNING_KEY, and KEY_STORE_PASSWORD (or RELEASE_STORE_PASSWORD) in GitHub Actions secrets before publishing a release."
-            exit 1
-          fi
-
-      - name: Set up Rust & cargo-ndk
+      - name: Prepare Rust media dependencies
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
+          cargo fetch --locked --manifest-path media/neonsong-media/Cargo.toml
 
-      - name: Build Android 10 Release APKs (compressed + raw)
+      - name: Build Android 10 Release APKs (optimized)
         env:
-          ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
-          NEONSONG_LYRICS_TOKEN: ${{ secrets.NEONSONG_LYRICS_TOKEN }}
-          NEONSONG_LYRICS_URL: ${{ secrets.NEONSONG_LYRICS_URL }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease assembleRawRelease --stacktrace
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Sign Release APK with Custom Key (Optional)
-
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
-
-      - name: Sign Raw APK with Custom Key (Optional)
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app_raw
-        with:
-          releaseDirectory: app/build/outputs/apk/rawRelease
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
-
-      - name: Stage Android 10 Final APKs
-        run: |
-          mkdir -p final_apk
-          RAW_TAG="${{ inputs.tag_name }}"
-          TAG="${RAW_TAG#v}"
-          TAG="${TAG#V}"
-          # Universal release (Android 10+, R8 + ProGuard + shrinkResources)
-          if [ -f "app/build/outputs/apk/release/app-release-signed.apk" ]; then
-            cp "app/build/outputs/apk/release/app-release-signed.apk" "final_apk/Neon Song-v${TAG}-universal.apk"
-          else
-            cp "app/build/outputs/apk/release/app-release.apk" "final_apk/Neon Song-v${TAG}-universal.apk"
-          fi
-          # Stable filename used by version.json and the in-app updater.
-          cp "final_apk/Neon Song-v${TAG}-universal.apk" "final_apk/NeonSong.apk"
-          # Universal uncompressed variant (Android 10+, raw debuggable/unminified)
-          if [ -f "app/build/outputs/apk/rawRelease/app-rawRelease-signed.apk" ]; then
-            cp "app/build/outputs/apk/rawRelease/app-rawRelease-signed.apk" "final_apk/Neon Song-v${TAG}-universal-uncompressed.apk"
-          else
-            cp "app/build/outputs/apk/rawRelease/app-rawRelease.apk" "final_apk/Neon Song-v${TAG}-universal-uncompressed.apk"
-          fi
-          rm -rf app/build/outputs/apk/release/*
-
-      - name: Build Android 7.0 Legacy APK (compressed)
-        env:
-          ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
-          NEONSONG_LYRICS_TOKEN: ${{ secrets.NEONSONG_LYRICS_TOKEN }}
-          NEONSONG_LYRICS_URL: ${{ secrets.NEONSONG_LYRICS_URL }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease -PminSdk=24 --stacktrace
-
-      - name: Sign Android 7 Legacy APK with Custom Key (Optional)
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app_legacy
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
-
-      - name: Stage Android 7 Final APK
-        run: |
-          RAW_TAG="${{ inputs.tag_name }}"
-          TAG="${RAW_TAG#v}"
-          TAG="${TAG#V}"
-          if [ -f "app/build/outputs/apk/release/app-release-signed.apk" ]; then
-            cp "app/build/outputs/apk/release/app-release-signed.apk" "final_apk/Neon Song-v${TAG}-android7.apk"
-          else
-            cp "app/build/outputs/apk/release/app-release.apk" "final_apk/Neon Song-v${TAG}-android7.apk"
-          fi
-          ls -lh final_apk/
-
-      - name: Verify APK signatures & Vault integrity + publish checksums
-        run: |
-          # Never publish a package the installer will reject as invalid or with compromised vault.
-          SDKROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          APKSIGNER=$(find "$SDKROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | head -n1)
-          for apk in final_apk/*.apk; do
-            echo "Verifying signature and vault integrity for $apk ..."
-            if [ -n "$APKSIGNER" ]; then
-              "$APKSIGNER" verify --print-certs "$apk" > /dev/null || { echo "::error::APK failed signature verification: $apk"; exit 1; }
-            fi
-            python tools/verify_vault_binary.py --apk "$apk" --strict || { echo "::error::Vault verification failed for $apk"; exit 1; }
-          done
-          echo "All APK signatures and native vaults verified successfully."
-          (cd final_apk && sha256sum *.apk > SHA256SUMS.txt)
-          cat final_apk/SHA256SUMS.txt
-
-
-      - name: Prepare Release Notes & Compatibility Notice
+      - name: Stage standard APK and release notes
+        id: prep_apk
         env:
           RAW_TAG: ${{ inputs.tag_name }}
           NOTES: ${{ inputs.release_notes }}
+        run: python3 .github/scripts/stage_apk.py standard
+
+      - name: Build Android 7.0 Legacy APK (compressed)
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -PminSdk=24 --stacktrace
+
+      - name: Stage Android 7 APK
+        env:
+          RAW_TAG: ${{ inputs.tag_name }}
+        run: python3 .github/scripts/stage_apk.py android7
+
+      - name: Verify release certificates and write checksums
         run: |
-          TAG="${RAW_TAG#v}"
-          TAG="${TAG#V}"
-          cat << 'EOF' | sed 's/^ *//' > notice.md
-          ### 📦 Download Packages & Compatibility
-
-          | Package | Recommended OS | Description |
-          | :--- | :--- | :--- |
-          | **`Neon Song-v__TAG__-universal.apk`** (~22 MB) | **Android 10+ (Android 10 – 16+)** | **Standard Recommended Release.** R8-optimized with uncompressed page-aligned native libraries for instant memory mapping. |
-          | **`Neon Song-v__TAG__-universal-uncompressed.apk`** (~89 MB) | **Android 10+ (Android 10 – 16+)** | **Raw Release.** Unminified debuggable variant with uncompressed native libraries. |
-          | **`Neon Song-v__TAG__-android7.apk`** (~17 MB) | **Android 7.0 – 9.0 (Legacy)** | **Legacy Android 7.0+ Variant.** Built with compressed native libraries for older package managers. |
-
-          > [!WARNING]
-          > **Notice for Android 7.0 – 9.0 Users (`Neon Song-v__TAG__-android7.apk`):**
-          > - Hardware GPU glassmorphism / live blur requires Android 12+ and is automatically replaced with translucent dark canvas acrylic styling on older devices.
-          > - The media notification uses classic Android media controls rather than Android 13's wavy-progress player.
-          > - For any device running Android 10 or newer, please install the standard **`Neon Song-v__TAG__-universal.apk`** for optimal performance and memory efficiency.
-          EOF
-
-          sed -i "s/__TAG__/${TAG}/g" notice.md
-
-          if echo "$NOTES" | grep -q "android7"; then
-            printf "%s\n" "$NOTES" > release_body.md
-          elif [ -n "$NOTES" ]; then
-            printf "%s\n\n---\n\n" "$NOTES" > release_body.md
-            cat notice.md >> release_body.md
-          else
-            cat notice.md > release_body.md
-          fi
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n1)
+          test -x "$APKSIGNER"
+          for apk in final_apk/*.apk; do
+            CERT_INFO=$("$APKSIGNER" verify --print-certs "$apk")
+            grep -Fxq 'Signer #1 certificate SHA-256 digest: 78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65' <<< "$CERT_INFO"
+            if grep -Fq 'Signer #2 certificate' <<< "$CERT_INFO"; then exit 1; fi
+          done
+          (cd final_apk && sha256sum *.apk > SHA256SUMS.txt)
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

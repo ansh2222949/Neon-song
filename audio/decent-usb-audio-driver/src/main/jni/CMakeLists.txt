@@ -11,3 +11,11 @@ add_library(decent_usb_audio SHARED
 
 find_library(log-lib log)
 target_link_libraries(decent_usb_audio ${log-lib})
+target_include_directories(decent_usb_audio PRIVATE "../../../../../app/src/main/cpp")
+target_compile_options(decent_usb_audio PRIVATE
+    -fvisibility=hidden -fvisibility-inlines-hidden -fstack-protector-strong
+    -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
+)
+target_link_options(decent_usb_audio PRIVATE
+    -Wl,--exclude-libs,ALL -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack
+)

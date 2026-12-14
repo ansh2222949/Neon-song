@@ -77,7 +77,10 @@ class DiscordPresenceTest {
         assertEquals(2, activity["type"]?.jsonPrimitive?.int) // 2 = Listening
         assertEquals("Neon Song", str(activity, "name"))
         assertEquals("Sunglasses at Night", str(activity, "details"))
-        assertEquals("Moondrop\n · Hi-Res Lossless · 24-bit · 96 kHz", str(activity, "state"))
+        assertEquals("Moondrop\nHi-Res Lossless · 24-bit · 96 kHz", str(activity, "state"))
+
+        val pausedActivity = DiscordPresence.buildActivity(state(isPlaying = false, positionMs = 84_000L, durationMs = 227_000L), NOW_MS)
+        assertEquals("Moondrop\nPaused at 1:24 / 3:47 · Hi-Res Lossless · 24-bit · 96 kHz", str(pausedActivity, "state"))
     }
 
     @Test
@@ -136,15 +139,15 @@ class DiscordPresenceTest {
     }
 
     @Test
-    fun assetsCarryAlbumAndPlayState() {
+    fun assetsCarryAlbumNeonLogoAndPlayState() {
         val playing = DiscordPresence.buildActivity(state(isPlaying = true), NOW_MS)["assets"]!!.jsonObject
         assertEquals("Afterglow", playing["large_text"]?.jsonPrimitive?.content)
-        assertEquals("play", playing["small_image"]?.jsonPrimitive?.content)
-        assertEquals("Playing", playing["small_text"]?.jsonPrimitive?.content)
+        assertEquals(DiscordPresence.NEON_LOGO_URL, playing["small_image"]?.jsonPrimitive?.content)
+        assertEquals("Neon Song · Playing", playing["small_text"]?.jsonPrimitive?.content)
 
-        val paused = DiscordPresence.buildActivity(state(isPlaying = false), NOW_MS)["assets"]!!.jsonObject
-        assertEquals("pause", paused["small_image"]?.jsonPrimitive?.content)
-        assertEquals("Paused", paused["small_text"]?.jsonPrimitive?.content)
+        val paused = DiscordPresence.buildActivity(state(isPlaying = false, positionMs = 64_000L, durationMs = 227_000L), NOW_MS)["assets"]!!.jsonObject
+        assertEquals(DiscordPresence.NEON_LOGO_URL, paused["small_image"]?.jsonPrimitive?.content)
+        assertEquals("Neon Song · Paused at 1:04 / 3:47", paused["small_text"]?.jsonPrimitive?.content)
 
         // No album: the title stands in, exactly as on desktop.
         val noAlbum = DiscordPresence.buildActivity(state(track = track(album = null)), NOW_MS)["assets"]!!.jsonObject
@@ -152,15 +155,28 @@ class DiscordPresenceTest {
     }
 
     @Test
+    fun pauseBadgeAndFormatClockRenderExactMinutesSecondsAndHours() {
+        assertEquals("0:00", DiscordPresence.formatClock(0L))
+        assertEquals("1:04", DiscordPresence.formatClock(64_500L))
+        assertEquals("1:01:05", DiscordPresence.formatClock(3_665_000L))
+        assertEquals("Paused at 1:24 / 3:47", DiscordPresence.pauseBadge(84_000L, 227_000L))
+        // Paused seek changes signature so Discord updates pause timestamp right away
+        assertFalse(
+            DiscordPresence.signature(state(isPlaying = false, positionMs = 30_000L)) ==
+                DiscordPresence.signature(state(isPlaying = false, positionMs = 95_000L)),
+        )
+    }
+
+    @Test
     fun buttonsOpenTheTrackAndTheProject() {
         val buttons = DiscordPresence.buildActivity(state(), NOW_MS)["buttons"]!!.jsonArray
         assertEquals(2, buttons.size)
-        assertEquals("Listen On Neon Song", buttons[0].jsonObject["label"]?.jsonPrimitive?.content)
+        assertEquals("Listen on YouTube", buttons[0].jsonObject["label"]?.jsonPrimitive?.content)
         assertEquals(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             buttons[0].jsonObject["url"]?.jsonPrimitive?.content,
         )
-        assertEquals("Get Neon Song", buttons[1].jsonObject["label"]?.jsonPrimitive?.content)
+        assertEquals("Neon Song on GitHub", buttons[1].jsonObject["label"]?.jsonPrimitive?.content)
         assertEquals(DiscordPresence.PROJECT_URL, buttons[1].jsonObject["url"]?.jsonPrimitive?.content)
 
         // No video id (a local/downloaded file): the first button has nowhere
@@ -294,7 +310,7 @@ class DiscordPresenceTest {
     @Test
     fun unknownArtistFallsBackToAlbumThenAppName() {
         assertEquals(
-            "Afterglow\n · Lossless · 16-bit · 44.1 kHz",
+            "Afterglow\nLossless · 16-bit · 44.1 kHz",
             DiscordPresence.buildActivity(
                 state(track = track(artist = "  ", album = "Afterglow"), bitDepth = 16, samplingRateKHz = 44.1),
                 NOW_MS,

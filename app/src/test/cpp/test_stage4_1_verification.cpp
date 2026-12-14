@@ -288,11 +288,14 @@ void testCrossfadeCancellationDiscretePoints() {
         engine.configure(48000.0);
         engine.setEnabled(true);
         engine.reset();
+        float frame[2]{};
         engine.triggerFadeBars(8);
+        engine.process(frame, 1);
         TEST_ASSERT(engine.getState() == AutoMixState::FadingFast, "Must be FadingFast");
         engine.reset();
         TEST_ASSERT(engine.getState() == AutoMixState::Idle, "Must be Idle after rapid cancel");
         engine.triggerFadeDurationMs(1500);
+        engine.process(frame, 1);
         TEST_ASSERT(engine.getState() == AutoMixState::FadingFast, "Must be FadingFast");
         engine.reset();
         TEST_ASSERT(engine.getState() == AutoMixState::Idle, "Must be Idle after second cancel");

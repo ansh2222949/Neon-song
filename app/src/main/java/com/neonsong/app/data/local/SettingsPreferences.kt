@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
@@ -60,13 +61,45 @@ enum class SpatialImmersionPreset(
     }
 }
 
-enum class LyricsUiVersion(val id: String, val title: String) {
-    CLASSIC("classic", "Classic"),
-    MODERN("modern", "Modern");
+/** Linear shelf offsets at 220 Hz and 4 kHz, relative to a flat midrange. */
+enum class SpatialTone(val id: String, val title: String, val bass: Float, val treble: Float) {
+    FLAT("flat", "Flat", 0f, 0f),
+    WARM("warm", "Warm", 0.16f, -0.22f),
+    BASS("bass", "Deep bass", 0.36f, 0f),
+    VOCAL("vocal", "Vocal focus", -0.31f, -0.24f),
+    AIR("air", "Air", -0.08f, 0.30f),
+    SOFT("soft", "Soft treble", 0f, -0.42f),
+    SCOOP("scoop", "Scooped mids", 0.26f, 0.22f);
+
+    companion object {
+        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: FLAT
+    }
+}
+
+enum class LyricsUiVersion(val id: String, val title: String, val subtitle: String) {
+    MODERN("modern", "Liquid Glass", "Bright lettering with a soft karaoke sweep"),
+    AURORA_PILL("aurora_pill", "Aurora Spotlight", "A softly tinted capsule follows the lead vocal"),
+    EDITORIAL_STAGE("editorial_stage", "Editorial Stage", "Centered serif verses with a fine progress line"),
+    CLASSIC("classic", "Classic", "Stacked verses with your choice of motion"),
+    FOCUS_GLASS("focus_glass", "Focus Glass", "A quiet reading column with a marker beside the current verse");
 
     companion object {
         fun fromId(id: String?): LyricsUiVersion =
             entries.firstOrNull { it.id == id } ?: MODERN
+    }
+}
+
+enum class LyricsTextStyle(val id: String, val title: String, val subtitle: String) {
+    MATCH_DESIGN("match_design", "Auto (Match Design)", "Pairs font style with your chosen lyrics design"),
+    APPLE_SANS("apple_sans", "Apple Sans", "Crisp rounded display lettering"),
+    AURORA_ROUNDED("aurora_rounded", "Soft Rounded", "Wide geometric curves with airy spacing"),
+    EDITORIAL_SERIF("editorial_serif", "Editorial Serif", "Classic concert & liner-note serif"),
+    MONO_STUDIO("mono_studio", "Studio Mono", "Monospace digital lyric sheet"),
+    SLANTED_SCRIPT("slanted_script", "Expressive Slant", "Tilted kinetic lettering across OG & synced lyrics");
+
+    companion object {
+        fun fromId(id: String?): LyricsTextStyle =
+            entries.firstOrNull { it.id == id } ?: MATCH_DESIGN
     }
 }
 
@@ -78,7 +111,7 @@ enum class PlayerFaceStyle(
     DEFAULT(
         id = "default",
         title = "Adaptive Card & Glow",
-        subtitle = "Centered floating card with fluid animated ambient glow (Default)",
+        subtitle = "Centered floating card with fluid animated ambient glow",
     ),
     BACKGROUND_ONLY(
         id = "background_only",
@@ -88,7 +121,7 @@ enum class PlayerFaceStyle(
     FULLSCREEN_HERO(
         id = "fullscreen_hero",
         title = "Immersive Fullscreen Art",
-        subtitle = "Edge-to-edge album cover banner filling the top canvas",
+        subtitle = "Edge-to-edge album cover banner filling the top canvas (Default)",
     ),
     CARD_ONLY(
         id = "card_only",
@@ -102,7 +135,7 @@ enum class PlayerFaceStyle(
     );
 
     companion object {
-        val DEFAULT_STYLE = DEFAULT
+        val DEFAULT_STYLE = FULLSCREEN_HERO
 
         fun fromId(id: String?): PlayerFaceStyle =
             entries.firstOrNull { it.id == id } ?: DEFAULT_STYLE
@@ -125,21 +158,18 @@ enum class LyricsAnimation(val id: String, val title: String, val description: S
     }
 }
 
-/** Preferred lyrics source. Apple Music (syllable-synced) is the default:
- *  it is tried first and the app falls through to the rest automatically
- *  when it returns nothing. AUTO keeps the legacy behavior (race the
- *  word-sync providers, LRCLIB line-sync fallback). Provider names are
- *  proper nouns — no localization needed. */
+/** Only Auto can contact multiple lyrics providers. */
 enum class LyricsProvider(val id: String, val title: String, val subtitle: String) {
-    AUTO("auto", "Auto", "Fastest word-sync wins, LRCLIB fallback"),
-    NEONSONG("neonsong", "Neon Song", "Syllable & line-synced Apple lyrics first"),
-    APPLE_MUSIC("apple_music", "Apple Music", "Syllable-synced Apple Music lyrics first"),
-    BETTER_LYRICS("better_lyrics", "BetterLyrics", "Word-synced lyrics first"),
-    KUGOU("kugou", "Kugou", "KRC word-synced lyrics first"),
-    BINI_LYRICS("bini_lyrics", "Syllable-Sync", "Recording-matched syllable lyrics first"),
-    SIMP_MUSIC("simp_music", "Video-Match", "Matched on the playing video first"),
-    MUSIXMATCH("musixmatch", "Catalog", "Largest catalogue line-sync first"),
-    LRCLIB("lrclib", "LRCLIB", "Line-synced community lyrics first");
+    AUTO("auto", "Auto", "Try word sync in sequence, then LRCLIB"),
+    LOCAL("local", "Offline only", "Use downloaded lyrics without online lookups"),
+    NEONSONG("neonsong", "Neon Song", "Requires a personal lyrics URL and token"),
+    APPLE_MUSIC("apple_music", "Apple Music", "Syllable-synced Apple Music lyrics"),
+    BETTER_LYRICS("better_lyrics", "BetterLyrics", "Word-synced lyrics"),
+    KUGOU("kugou", "Kugou", "Send song title, artist and duration to Kugou"),
+    BINI_LYRICS("bini_lyrics", "Syllable-Sync", "Recording-matched syllable lyrics"),
+    SIMP_MUSIC("simp_music", "Video-Match", "Matched on the playing video"),
+    MUSIXMATCH("musixmatch", "Musixmatch", "Requires a personal signing key"),
+    LRCLIB("lrclib", "LRCLIB", "Line-synced community lyrics");
 
     val isWordProvider: Boolean get() =
         this == NEONSONG || this == APPLE_MUSIC || this == BETTER_LYRICS || this == KUGOU ||
@@ -176,14 +206,14 @@ enum class CanvasStyle(
 data class MiscSettings(
     /** Optional local image shown as the user's Settings identity photo. */
     val settingsPhotoUri: String = "",
-    /** Persisted brand emblem key ([com.neonsong.app.ui.common.NeonBrand.KEY_BERU_3D] or [KEY_MONOCHROME_GLASS]). */
+    /** Built-in emblem or opaque ID for a private cropped logo. */
     val appIconKey: String = com.neonsong.app.ui.common.NeonBrand.KEY_BERU_3D,
     /** When on, the app's accent color follows the dominant color of the
      *  currently-scrobbling track's artwork (Home's "now playing" track),
      *  updating live as that track changes. Falls back to the user's
      *  regular selected accent whenever nothing is playing or artwork
      *  colors can't be extracted — see ThemeRepository.updateNowPlayingArtwork. */
-    val dynamicNowPlayingEnabled: Boolean = false,
+    val dynamicNowPlayingEnabled: Boolean = true,
     /** "Use Application Font" — on: the bundled Google Sans Flex variable
      *  font (see ui/theme/Type.kt); off: the device's own system font.
      *  Defaults on so the app ships with its own identity out of the box. */
@@ -227,6 +257,8 @@ data class MiscSettings(
     val buttonNowPlayingEnabled: Boolean = false,
     /** Lyrics UI layout version (Classic or Modern). */
     val lyricsUiVersion: LyricsUiVersion = LyricsUiVersion.MODERN,
+    /** Typography style for OG & synced lyrics across both Modern and Classic designs. */
+    val lyricsTextStyle: LyricsTextStyle = LyricsTextStyle.MATCH_DESIGN,
     val wordByWordLyrics: Boolean = true,
     /** Experimental lyrics animation style (Settings -> Experimental -> Lyrics Animation). */
     val lyricsAnimation: LyricsAnimation = LyricsAnimation.APPLE_FLUID,
@@ -238,6 +270,12 @@ data class MiscSettings(
     /** Scale factor applied to lyrics font size across both modern and classic views.
      *  Default 1.0f (100%), clamped between 0.7f (70%) and 1.5f (150%). */
     val lyricsFontScale: Float = 1.0f,
+    /** Show inline translated lines below synced and plain lyrics. */
+    val lyricsTranslationEnabled: Boolean = false,
+    /** Show inline pronunciation (romanization) below non-Latin synced and plain lyrics. */
+    val lyricsPronunciationEnabled: Boolean = false,
+    /** Target ISO language code used when lyric translation is active. */
+    val lyricsTranslationTargetLang: String = "en",
     /** Blend the end of one queued track into the beginning of the next. */
     val crossfadeEnabled: Boolean = false,
     /** Crossfade length in seconds; kept within the native settings slider range. */
@@ -246,6 +284,9 @@ data class MiscSettings(
     val automixBars: Int = 8,
     val autoDJEnabled: Boolean = true,
     val musicVideoEnabled: Boolean = false,
+    /** When true, unlocks the separate ad-free General YouTube Watch tab, Videos search tab, and Watch Player. */
+    val generalYouTubeVideosEnabled: Boolean = true,
+    val shareLegacyPlayback: Boolean = false,
     val ytMusicHiddenSections: Set<String> = emptySet(),
     val ytMusicSectionsOrder: List<String> = emptyList(),
     val suppressYouTubeLoginPrompt: Boolean = false,
@@ -253,12 +294,23 @@ data class MiscSettings(
      *  When false, uses the classic standard progress slider in the player tab. */
     val wavySeekbarEnabled: Boolean = true,
     /** Player UI layout & artwork face style. */
-    val playerFaceStyle: PlayerFaceStyle = PlayerFaceStyle.DEFAULT,
+    val playerFaceStyle: PlayerFaceStyle = PlayerFaceStyle.FULLSCREEN_HERO,
     /** When true (default), animates fluid rotating artwork in the player and lyrics background.
      *  When false, uses a calm static blurred artwork background (especially recommended for Android 11 and below). */
     val rotatingBackgroundEnabled: Boolean = true,
     /** When true, displays a compact Spotify-style live synced lyric snippet in the bottom-left corner of the player. */
-    val inlinePlayerLyricsEnabled: Boolean = false,
+    val inlinePlayerLyricsEnabled: Boolean = true,
+    /** When true, Full Player chrome (header, controls, dock) auto-hides after 3s during playback and returns on tap.
+     *  Video mode HUD always auto-hides after 3s regardless of this setting. */
+    val autoHidePlayerControlsEnabled: Boolean = true,
+    /** When true, active lyrics subtly bounce to live audio transients. */
+    val reactiveLyricsBounceEnabled: Boolean = true,
+    /** When true (default), Neon Audio Gateway resolves fast 320/160/96 kbps AAC streams first. */
+    val neonGatewayEnabled: Boolean = true,
+    /** Preferred bitrate for Neon Audio Gateway AAC stream resolution (320, 160, or 96). */
+    val neonGatewayQuality: Int = 320,
+    /** Optional Cloudflare Worker URL deploying `neon-audio-gateway` (blank = built-in on-device engine). */
+    val neonGatewayCustomUrl: String = "",
     /** When true (default), downloads fetch and save synced lyrics (.lrc companion files and embedded tags). */
     val downloadLyrics: Boolean = true,
     /** In-app language override tag: "system" (default), "en", "tr", "zh-Hans". */
@@ -304,12 +356,18 @@ data class MiscSettings(
     val monoBassEnabled: Boolean = false,
     /** AutoMix transition curve: 0 = Equal Power, 1 = Smooth S-Curve, 2 = Club Bass Swap, 3 = Fast Drop. */
     val automixCurveType: Int = 0,
+    /** When true, AutoMix chooses curve, cue timing, bass swap, and echo per song pair. */
+    val automixAdaptiveMode: Boolean = true,
+    val automixRandom: Boolean = false,
+    val autoMixDurationSeconds: Int? = null,
+    val automixRecovery: Boolean = true,
     /** Bluetooth AAC & lossy True-Peak Headroom (-1.2 dBFS margin). Default is true (Auto-engages on Bluetooth). */
     val bluetoothHeadroomEnabled: Boolean = true,
     /** 3D Spatial + Studio Immersion with Mid/Side phase-pure vocal lock & pinna air. */
     val spatialImmersionEnabled: Boolean = false,
     /** Selected spatial mix intensity; this does not select a physical speaker layout. */
     val spatialImmersionPreset: SpatialImmersionPreset = SpatialImmersionPreset.DEFAULT,
+    val spatialTone: SpatialTone = SpatialTone.FLAT,
     /** 3D HRTF spherical Woodworth scale calibration factor (0.85f .. 1.18f). Default 1.00f (KEMAR). */
     val hrtfHeadScale: Float = 1.00f,
     /** Vocal vs. Instrument 3D Separation ratio (0.00f .. 1.00f). Default 0.75f (Studio 3D). */
@@ -322,6 +380,12 @@ data class MiscSettings(
     val musicHapticsIntensity: String = "normal",
     /** Smart auto-switch for Studio Master Clarity & per-device saved EQ profiles. */
     val smartRouteAutoSwitchEnabled: Boolean = true,
+    /** Render animated Apple-style lyrics / WebVTT subtitles on Cast / TV receiver. */
+    val castTvLyricsEnabled: Boolean = true,
+    /** Cast synchronized music video / Watch video stream when available. */
+    val castVideoModeEnabled: Boolean = true,
+    /** When using TV Web Display without Chromecast, keep audio on phone/DAC while TV shows visuals & lyrics. */
+    val castCompanionDisplayOnly: Boolean = true,
 )
 
 /** Toggleable sections of the Home tab (see FeedScreen). Hero greeting and
@@ -407,6 +471,7 @@ class SettingsPreferences @Inject constructor(
         val CLARITY_ATMOS_BYPASS = booleanPreferencesKey("lw_clarity_atmos_bypass")
         val BIT_PERFECT_ENABLED = booleanPreferencesKey("lw_bit_perfect_enabled")
         val LYRICS_UI_VERSION = stringPreferencesKey("lw_lyrics_ui_version")
+        val LYRICS_TEXT_STYLE = stringPreferencesKey("lw_lyrics_text_style")
         val WORD_BY_WORD_LYRICS = booleanPreferencesKey("lw_word_by_word_lyrics")
         val LYRICS_ANIMATION = stringPreferencesKey("lw_lyrics_animation")
         val LYRICS_PROVIDER = stringPreferencesKey("lw_lyrics_provider")
@@ -416,11 +481,17 @@ class SettingsPreferences @Inject constructor(
         val CROSSFADE_SECONDS = intPreferencesKey("lw_crossfade_seconds")
         val AUTOMIX_ENABLED = booleanPreferencesKey("lw_automix_enabled")
         val AUTOMIX_BARS = intPreferencesKey("lw_automix_bars")
+        val AUTOMIX_DURATION_SECONDS = intPreferencesKey("lw_automix_duration_seconds")
         val AUTODJ_ENABLED = booleanPreferencesKey("lw_autodj_enabled")
         val WAVY_SEEKBAR_ENABLED = booleanPreferencesKey("lw_wavy_seekbar_enabled")
         val PLAYER_FACE_STYLE = stringPreferencesKey("lw_player_face_style")
         val ROTATING_BACKGROUND_ENABLED = booleanPreferencesKey("lw_rotating_background_enabled")
         val INLINE_PLAYER_LYRICS_ENABLED = booleanPreferencesKey("lw_inline_player_lyrics_enabled")
+        val AUTO_HIDE_PLAYER_CONTROLS = booleanPreferencesKey("lw_auto_hide_top_bar_4s")
+        val REACTIVE_LYRICS_BOUNCE_ENABLED = booleanPreferencesKey("lw_reactive_lyrics_bounce_enabled")
+        val NEON_GATEWAY_ENABLED = booleanPreferencesKey("lw_neon_gateway_enabled")
+        val NEON_GATEWAY_QUALITY = intPreferencesKey("lw_neon_gateway_quality")
+        val NEON_GATEWAY_CUSTOM_URL = stringPreferencesKey("lw_neon_gateway_custom_url")
         val DOWNLOAD_LYRICS = booleanPreferencesKey("lw_download_lyrics")
         val APP_LANGUAGE = stringPreferencesKey("lw_app_language")
         val DOWNLOAD_FOLDER = stringPreferencesKey("lw_download_folder")
@@ -429,6 +500,8 @@ class SettingsPreferences @Inject constructor(
         val SYSTEM_EFFECTS_MODE = booleanPreferencesKey("lw_system_effects_mode")
         val BUTTON_NOW_PLAYING_ENABLED = booleanPreferencesKey("lw_button_now_playing_enabled")
         val MUSIC_VIDEO_ENABLED = booleanPreferencesKey("lw_music_video_enabled")
+        val SHARE_LEGACY_PLAYBACK = booleanPreferencesKey("lw_share_legacy_playback")
+        val GENERAL_YOUTUBE_VIDEOS_ENABLED = booleanPreferencesKey("lw_general_youtube_videos_enabled")
         val USE_ALBUM_ARTIST_FOLDERS = booleanPreferencesKey("lw_use_album_artist_folders")
         val PRIMARY_ARTIST_ONLY = booleanPreferencesKey("lw_primary_artist_only")
         val HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("lw_hidden_home_sections")
@@ -447,15 +520,25 @@ class SettingsPreferences @Inject constructor(
         val ANALOG_TUBE_WARMTH_ENABLED = booleanPreferencesKey("lw_analog_tube_warmth_enabled")
         val MONO_BASS_ENABLED = booleanPreferencesKey("lw_mono_bass_enabled")
         val AUTOMIX_CURVE_TYPE = intPreferencesKey("lw_automix_curve_type")
+        val AUTOMIX_ADAPTIVE_MODE = booleanPreferencesKey("lw_automix_adaptive_mode")
+        val AUTOMIX_RANDOM = booleanPreferencesKey("lw_automix_random")
+        val AUTOMIX_RECOVERY = booleanPreferencesKey("lw_automix_recovery")
         val BLUETOOTH_HEADROOM_ENABLED = booleanPreferencesKey("lw_bluetooth_headroom_enabled")
         val SPATIAL_IMMERSION_ENABLED = booleanPreferencesKey("lw_spatial_immersion_enabled")
         val SPATIAL_IMMERSION_PRESET = stringPreferencesKey("lw_spatial_immersion_preset")
+        val SPATIAL_TONE = stringPreferencesKey("spatial_tone")
         val HRTF_HEAD_SCALE = floatPreferencesKey("lw_hrtf_head_scale")
         val VOCAL_INSTRUMENT_SEPARATION = floatPreferencesKey("lw_vocal_instrument_separation")
         val MUSIC_HAPTICS_ENABLED = booleanPreferencesKey("lw_music_haptics_enabled")
         val MUSIC_HAPTICS_MODE = stringPreferencesKey("lw_music_haptics_mode")
         val MUSIC_HAPTICS_INTENSITY = stringPreferencesKey("lw_music_haptics_intensity")
         val SMART_ROUTE_AUTO_SWITCH_ENABLED = booleanPreferencesKey("lw_smart_route_auto_switch_enabled")
+        val CAST_TV_LYRICS_ENABLED = booleanPreferencesKey("lw_cast_tv_lyrics_enabled")
+        val CAST_VIDEO_MODE_ENABLED = booleanPreferencesKey("lw_cast_video_mode_enabled")
+        val CAST_COMPANION_DISPLAY_ONLY = booleanPreferencesKey("lw_cast_companion_display_only")
+        val LYRICS_TRANSLATION_ENABLED = booleanPreferencesKey("lw_lyrics_translation_enabled")
+        val LYRICS_PRONUNCIATION_ENABLED = booleanPreferencesKey("lw_lyrics_pronunciation_enabled")
+        val LYRICS_TRANSLATION_TARGET_LANG = stringPreferencesKey("lw_lyrics_translation_target_lang")
     }
 
     val settings: Flow<MiscSettings> = dataStore.data
@@ -463,10 +546,8 @@ class SettingsPreferences @Inject constructor(
         .map { p ->
             MiscSettings(
                 settingsPhotoUri = p.readSafely(Keys.SETTINGS_PHOTO_URI)?.takeIf { it.isNotBlank() }.orEmpty(),
-                appIconKey = com.neonsong.app.ui.common.NeonBrand.keyForRes(
-                    com.neonsong.app.ui.common.NeonBrand.resForKey(p.readSafely(Keys.APP_ICON_KEY)),
-                ),
-                dynamicNowPlayingEnabled = p.readSafely(Keys.DYNAMIC_NOW_PLAYING) ?: false,
+                appIconKey = com.neonsong.app.ui.common.NeonBrand.normalize(p.readSafely(Keys.APP_ICON_KEY)),
+                dynamicNowPlayingEnabled = p.readSafely(Keys.DYNAMIC_NOW_PLAYING) ?: true,
                 useCustomFont = p.readSafely(Keys.USE_CUSTOM_FONT) ?: true,
                 pinnedFriends = p.readSafely(Keys.PINNED_FRIENDS) ?: emptySet(),
                 preferLosslessStreaming = p.readSafely(Keys.PREFER_LOSSLESS_STREAMING) ?: true,
@@ -481,16 +562,23 @@ class SettingsPreferences @Inject constructor(
                 systemEffectsMode = p.readSafely(Keys.SYSTEM_EFFECTS_MODE) ?: false,
                 buttonNowPlayingEnabled = p.readSafely(Keys.BUTTON_NOW_PLAYING_ENABLED) ?: false,
                 musicVideoEnabled = p.readSafely(Keys.MUSIC_VIDEO_ENABLED) ?: false,
+                shareLegacyPlayback = p.readSafely(Keys.SHARE_LEGACY_PLAYBACK) ?: false,
+                generalYouTubeVideosEnabled = p.readSafely(Keys.GENERAL_YOUTUBE_VIDEOS_ENABLED) ?: true,
                 isStudioMasterClarityEnabled = p.readSafely(Keys.MUSIC_ENHANCER) ?: true,
                 clarityPreset = p.readSafely(Keys.CLARITY_PRESET)?.takeIf { it in 0..3 } ?: 0,
                 clarityAtmosBypass = p.readSafely(Keys.CLARITY_ATMOS_BYPASS) ?: false,
                 isBitPerfectEnabled = p.readSafely(Keys.BIT_PERFECT_ENABLED) ?: false,
                 lyricsUiVersion = LyricsUiVersion.fromId(p.readSafely(Keys.LYRICS_UI_VERSION)),
+                lyricsTextStyle = LyricsTextStyle.fromId(p.readSafely(Keys.LYRICS_TEXT_STYLE)),
                 wordByWordLyrics = p.readSafely(Keys.WORD_BY_WORD_LYRICS) ?: true,
                 lyricsAnimation = LyricsAnimation.fromId(p.readSafely(Keys.LYRICS_ANIMATION)),
                 lyricsProvider = LyricsProvider.fromId(p.readSafely(Keys.LYRICS_PROVIDER)),
                 lyricsOffsetMs = (p.readSafely(Keys.LYRICS_OFFSET_MS) ?: 0L).coerceIn(-10000L, 10000L),
                 lyricsFontScale = (p.readSafely(Keys.LYRICS_FONT_SCALE) ?: 1.0f).coerceIn(0.7f, 1.5f),
+                lyricsTranslationEnabled = p.readSafely(Keys.LYRICS_TRANSLATION_ENABLED) ?: false,
+                lyricsPronunciationEnabled = p.readSafely(Keys.LYRICS_PRONUNCIATION_ENABLED) ?: false,
+                lyricsTranslationTargetLang = p.readSafely(Keys.LYRICS_TRANSLATION_TARGET_LANG)
+                    ?.trim()?.takeIf { it.isNotEmpty() } ?: "en",
                 crossfadeEnabled = p.readSafely(Keys.CROSSFADE_ENABLED) ?: false,
                 crossfadeSeconds = (p.readSafely(Keys.CROSSFADE_SECONDS) ?: 5).coerceIn(1, 12),
                 automixEnabled = p.readSafely(Keys.AUTOMIX_ENABLED) ?: false,
@@ -499,7 +587,12 @@ class SettingsPreferences @Inject constructor(
                 wavySeekbarEnabled = p.readSafely(Keys.WAVY_SEEKBAR_ENABLED) ?: true,
                 playerFaceStyle = PlayerFaceStyle.fromId(p.readSafely(Keys.PLAYER_FACE_STYLE)),
                 rotatingBackgroundEnabled = p.readSafely(Keys.ROTATING_BACKGROUND_ENABLED) ?: true,
-                inlinePlayerLyricsEnabled = p.readSafely(Keys.INLINE_PLAYER_LYRICS_ENABLED) ?: false,
+                inlinePlayerLyricsEnabled = p.readSafely(Keys.INLINE_PLAYER_LYRICS_ENABLED) ?: true,
+                autoHidePlayerControlsEnabled = p.readSafely(Keys.AUTO_HIDE_PLAYER_CONTROLS) ?: true,
+                reactiveLyricsBounceEnabled = p.readSafely(Keys.REACTIVE_LYRICS_BOUNCE_ENABLED) ?: true,
+                neonGatewayEnabled = p.readSafely(Keys.NEON_GATEWAY_ENABLED) ?: true,
+                neonGatewayQuality = normalizeGatewayQuality(p.readSafely(Keys.NEON_GATEWAY_QUALITY)),
+                neonGatewayCustomUrl = p.readSafely(Keys.NEON_GATEWAY_CUSTOM_URL)?.trim().orEmpty(),
                 downloadLyrics = p.readSafely(Keys.DOWNLOAD_LYRICS) ?: true,
                 appLanguageTag = AppLanguage.fromTag(p.readSafely(Keys.APP_LANGUAGE)).tag,
                 downloadFolder = sanitizeDownloadFolderName(p.readSafely(Keys.DOWNLOAD_FOLDER)),
@@ -525,8 +618,15 @@ class SettingsPreferences @Inject constructor(
                 analogTubeWarmthEnabled = p.readSafely(Keys.ANALOG_TUBE_WARMTH_ENABLED) ?: false,
                 monoBassEnabled = p.readSafely(Keys.MONO_BASS_ENABLED) ?: false,
                 automixCurveType = (p.readSafely(Keys.AUTOMIX_CURVE_TYPE) ?: 0).coerceIn(0, 3),
+                automixAdaptiveMode = p.readSafely(Keys.AUTOMIX_ADAPTIVE_MODE) ?: true,
+                automixRandom = p.readSafely(Keys.AUTOMIX_RANDOM) == true &&
+                    p.readSafely(Keys.AUTOMIX_ADAPTIVE_MODE) != false &&
+                    p.readSafely(Keys.AUTOMIX_DURATION_SECONDS) == null,
+                autoMixDurationSeconds = p.readSafely(Keys.AUTOMIX_DURATION_SECONDS)?.coerceIn(1, 12),
+                automixRecovery = p.readSafely(Keys.AUTOMIX_RECOVERY) ?: true,
                 bluetoothHeadroomEnabled = p.readSafely(Keys.BLUETOOTH_HEADROOM_ENABLED) ?: true,
                 spatialImmersionEnabled = p.readSafely(Keys.SPATIAL_IMMERSION_ENABLED) ?: false,
+                spatialTone = SpatialTone.fromId(p.readSafely(Keys.SPATIAL_TONE)),
                 spatialImmersionPreset = SpatialImmersionPreset.fromId(
                     p.readSafely(Keys.SPATIAL_IMMERSION_PRESET),
                 ),
@@ -536,8 +636,18 @@ class SettingsPreferences @Inject constructor(
                 musicHapticsMode = p.readSafely(Keys.MUSIC_HAPTICS_MODE) ?: "beats_only",
                 musicHapticsIntensity = p.readSafely(Keys.MUSIC_HAPTICS_INTENSITY) ?: "normal",
                 smartRouteAutoSwitchEnabled = p.readSafely(Keys.SMART_ROUTE_AUTO_SWITCH_ENABLED) ?: true,
+                castTvLyricsEnabled = p.readSafely(Keys.CAST_TV_LYRICS_ENABLED) ?: true,
+                castVideoModeEnabled = p.readSafely(Keys.CAST_VIDEO_MODE_ENABLED) ?: true,
+                castCompanionDisplayOnly = p.readSafely(Keys.CAST_COMPANION_DISPLAY_ONLY) ?: true,
             )
         }
+
+    val autoMixDurationSeconds: Flow<Int?> = dataStore.data.recoverPreferences("SettingsPreferences")
+        .map { it.readSafely(Keys.AUTOMIX_DURATION_SECONDS)?.coerceIn(1, 12) }
+        .distinctUntilChanged()
+
+    val latestSettings: StateFlow<MiscSettings> = settings
+        .stateIn(CoroutineScope(Dispatchers.IO + SupervisorJob()), SharingStarted.Eagerly, MiscSettings())
 
     val addonUrl: StateFlow<String?> = settings
         .map { it.addonUrl.takeIf { s -> s.isNotBlank() } }
@@ -555,24 +665,12 @@ class SettingsPreferences @Inject constructor(
         .map { it.addonEnabled }
         .stateIn(CoroutineScope(Dispatchers.IO + SupervisorJob()), SharingStarted.Eagerly, true)
 
-    suspend fun setAddonUrl(url: String?) {
+    suspend fun saveAddon(url: String?, key: String?, name: String?) {
         dataStore.edit {
-            if (url.isNullOrBlank()) it.remove(Keys.ADDON_URL)
-            else it[Keys.ADDON_URL] = url.trim()
-        }
-    }
-
-    suspend fun setAddonName(name: String?) {
-        dataStore.edit {
-            if (name.isNullOrBlank()) it.remove(Keys.ADDON_NAME)
-            else it[Keys.ADDON_NAME] = name.trim()
-        }
-    }
-
-    suspend fun setAddonSigningKey(key: String?) {
-        dataStore.edit {
-            if (key.isNullOrBlank()) it.remove(Keys.ADDON_SIGNING_KEY)
-            else it[Keys.ADDON_SIGNING_KEY] = key.trim()
+            if (url.isNullOrBlank()) it.remove(Keys.ADDON_URL) else it[Keys.ADDON_URL] = url.trim()
+            if (key.isNullOrBlank()) it.remove(Keys.ADDON_SIGNING_KEY) else it[Keys.ADDON_SIGNING_KEY] = key.trim()
+            if (name.isNullOrBlank()) it.remove(Keys.ADDON_NAME) else it[Keys.ADDON_NAME] = name.trim()
+            it[Keys.ADDON_ENABLED] = !url.isNullOrBlank()
         }
     }
 
@@ -596,18 +694,18 @@ class SettingsPreferences @Inject constructor(
             appContext.getSharedPreferences(BRAND_SYNC_FILE, Context.MODE_PRIVATE)
                 .getString(BRAND_ICON_SYNC_KEY, com.neonsong.app.ui.common.NeonBrand.KEY_BERU_3D)
         }.getOrNull().let {
-            com.neonsong.app.ui.common.NeonBrand.keyForRes(
-                com.neonsong.app.ui.common.NeonBrand.resForKey(it),
-            )
+            com.neonsong.app.ui.common.NeonBrand.normalize(it)
         }
 
     suspend fun setAppIconKey(key: String) {
-        val safeKey = com.neonsong.app.ui.common.NeonBrand.keyForRes(
-            com.neonsong.app.ui.common.NeonBrand.resForKey(key),
-        )
-        com.neonsong.app.ui.common.NeonBrand.applyKey(safeKey)
-        dataStore.edit { it[Keys.APP_ICON_KEY] = safeKey }
+        val safeKey = com.neonsong.app.ui.common.NeonBrand.normalize(key)
+        var previous: String? = null
+        dataStore.edit {
+            previous = it.readSafely(Keys.APP_ICON_KEY)
+            it[Keys.APP_ICON_KEY] = safeKey
+        }
         withContext(Dispatchers.IO) {
+            if (previous != safeKey) LogoPhotos(appContext).remove(previous)
             runCatching {
                 appContext.getSharedPreferences(BRAND_SYNC_FILE, Context.MODE_PRIVATE)
                     .edit()
@@ -686,9 +784,15 @@ class SettingsPreferences @Inject constructor(
         dataStore.edit { it[Keys.LYRICS_UI_VERSION] = version.id }
     }
 
+    suspend fun setLyricsTextStyle(style: LyricsTextStyle) {
+        dataStore.edit { it[Keys.LYRICS_TEXT_STYLE] = style.id }
+    }
+
     suspend fun setBitPerfectEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.BIT_PERFECT_ENABLED] = enabled }
     }
+
+    suspend fun saveProviderKeys(keys: ProviderKeys) = ProviderAccess.save(dataStore, keys)
 
     suspend fun setWordByWordLyrics(enabled: Boolean) {
         dataStore.edit { it[Keys.WORD_BY_WORD_LYRICS] = enabled }
@@ -710,8 +814,29 @@ class SettingsPreferences @Inject constructor(
         dataStore.edit { it[Keys.LYRICS_FONT_SCALE] = scale.coerceIn(0.7f, 1.5f) }
     }
 
+    suspend fun setLyricsTranslationEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LYRICS_TRANSLATION_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsPronunciationEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LYRICS_PRONUNCIATION_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsTranslationTargetLang(langCode: String) {
+        val cleaned = langCode.trim().takeIf { it.isNotEmpty() } ?: "en"
+        dataStore.edit { it[Keys.LYRICS_TRANSLATION_TARGET_LANG] = cleaned }
+    }
+
     suspend fun setMusicVideoEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.MUSIC_VIDEO_ENABLED] = enabled }
+    }
+
+    suspend fun setShareLegacyPlayback(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHARE_LEGACY_PLAYBACK] = enabled }
+    }
+
+    suspend fun setGeneralYouTubeVideosEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.GENERAL_YOUTUBE_VIDEOS_ENABLED] = enabled }
     }
 
     suspend fun setCrossfadeEnabled(enabled: Boolean) {
@@ -738,6 +863,25 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setAutomixBars(bars: Int) {
         dataStore.edit { it[Keys.AUTOMIX_BARS] = if (bars >= 16) 16 else 8 }
+    }
+
+    suspend fun applyAutoMixPreset(preset: AutoMixPreset) {
+        // Publish one consistent plan, leaving queue, recovery and phrase preferences alone.
+        dataStore.edit { prefs ->
+            prefs[Keys.AUTOMIX_ADAPTIVE_MODE] = preset == AutoMixPreset.ADAPTIVE || preset == AutoMixPreset.RANDOM
+            prefs[Keys.AUTOMIX_RANDOM] = preset == AutoMixPreset.RANDOM
+            preset.curve?.let { prefs[Keys.AUTOMIX_CURVE_TYPE] = it }
+            if (preset.seconds == null) prefs.remove(Keys.AUTOMIX_DURATION_SECONDS)
+            else prefs[Keys.AUTOMIX_DURATION_SECONDS] = preset.seconds
+        }
+    }
+
+    suspend fun setAutoMixDurationSeconds(seconds: Int?) {
+        dataStore.edit {
+            it.remove(Keys.AUTOMIX_RANDOM)
+            if (seconds == null) it.remove(Keys.AUTOMIX_DURATION_SECONDS)
+            else it[Keys.AUTOMIX_DURATION_SECONDS] = seconds.coerceIn(1, 12)
+        }
     }
 
     suspend fun setAutoDJEnabled(enabled: Boolean) {
@@ -879,12 +1023,27 @@ class SettingsPreferences @Inject constructor(
         dataStore.edit { it[Keys.AUTOMIX_CURVE_TYPE] = curveType.coerceIn(0, 3) }
     }
 
+    suspend fun setAutomixAdaptiveMode(enabled: Boolean) {
+        dataStore.edit {
+            it.remove(Keys.AUTOMIX_RANDOM)
+            it[Keys.AUTOMIX_ADAPTIVE_MODE] = enabled
+        }
+    }
+
+    suspend fun setAutomixRecovery(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTOMIX_RECOVERY] = enabled }
+    }
+
     suspend fun setBluetoothHeadroomEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.BLUETOOTH_HEADROOM_ENABLED] = enabled }
     }
 
     suspend fun setSpatialImmersionEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.SPATIAL_IMMERSION_ENABLED] = enabled }
+    }
+
+    suspend fun setSpatialTone(tone: SpatialTone) {
+        dataStore.edit { it[Keys.SPATIAL_TONE] = tone.id }
     }
 
     suspend fun setSpatialImmersionPreset(preset: SpatialImmersionPreset) {
@@ -925,8 +1084,48 @@ class SettingsPreferences @Inject constructor(
         dataStore.edit { it[Keys.INLINE_PLAYER_LYRICS_ENABLED] = enabled }
     }
 
+    suspend fun setAutoHidePlayerControlsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_HIDE_PLAYER_CONTROLS] = enabled }
+    }
+
+    suspend fun setReactiveLyricsBounceEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.REACTIVE_LYRICS_BOUNCE_ENABLED] = enabled }
+    }
+
+    suspend fun setNeonGatewayEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.NEON_GATEWAY_ENABLED] = enabled }
+    }
+
+    suspend fun setNeonGatewayQuality(qualityKbps: Int) {
+        dataStore.edit { it[Keys.NEON_GATEWAY_QUALITY] = normalizeGatewayQuality(qualityKbps) }
+    }
+
+    suspend fun setNeonGatewayCustomUrl(url: String?) {
+        dataStore.edit {
+            if (url.isNullOrBlank()) it.remove(Keys.NEON_GATEWAY_CUSTOM_URL)
+            else it[Keys.NEON_GATEWAY_CUSTOM_URL] = url.trim()
+        }
+    }
+
+    suspend fun setCastTvLyricsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CAST_TV_LYRICS_ENABLED] = enabled }
+    }
+
+    suspend fun setCastVideoModeEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CAST_VIDEO_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setCastCompanionDisplayOnly(enabled: Boolean) {
+        dataStore.edit { it[Keys.CAST_COMPANION_DISPLAY_ONLY] = enabled }
+    }
+
     private fun normalizeDolbyAtmosMode(raw: String?): String =
         DOLBY_ATMOS_MODES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) } ?: "Automatic"
+
+    private fun normalizeGatewayQuality(raw: Int?): Int = when (raw) {
+        96, 160, 320 -> raw
+        else -> 320
+    }
 
     private companion object {
         val LOSSLESS_QUALITIES = setOf(-1, 4, 5, 6, 7, 27, 28)

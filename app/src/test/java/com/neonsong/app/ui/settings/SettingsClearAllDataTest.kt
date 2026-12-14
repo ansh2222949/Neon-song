@@ -116,11 +116,17 @@ class SettingsClearAllDataTest {
             MutableStateFlow(emptyList<RecommendationExclusionEntity>())
         every { appUpdateManager.updateInfo } returns MutableStateFlow(UpdateInfo())
         every { musicPlayer.state } returns playerState
+        every { musicPlayer.progressState } returns MutableStateFlow(
+            com.neonsong.app.playback.PlaybackProgressState(),
+        )
         every { musicPlayer.stopAndClear(clearSession = true) } answers { order += "player" }
         coEvery { downloadManager.clearAllDownloads() } coAnswers { order += "downloads" }
         coEvery { discoverRepository.clearRecommendationExclusions() } coAnswers { order += "exclusions" }
         coEvery { playlistRepository.clearAll() } coAnswers { order += "playlists" }
         coEvery { sessionPreferences.clearAll() } coAnswers { order += "session" }
+        val discordManager = mockk<com.neonsong.app.presence.DiscordPresenceManager>(relaxed = true).apply {
+            every { status } returns MutableStateFlow(com.neonsong.app.presence.DiscordConnectionStatus())
+        }
         viewModel = SettingsViewModel(
             authRepository = authRepository,
             authCallback = authCallback,
@@ -138,6 +144,7 @@ class SettingsClearAllDataTest {
             fileExportHelper = fileExportHelper,
             scrobblerPreferences = scrobblerPreferences,
             discordPresencePreferences = discordPresencePreferences,
+            discordPresenceManager = discordManager,
             equalizerPreferences = equalizerPreferences,
             loudnessPrefs = loudnessPrefs,
             ytAuthManager = ytAuthManager,
@@ -152,6 +159,7 @@ class SettingsClearAllDataTest {
             spotifyAuthManager = spotifyAuthManager,
             spotifyLibraryManager = spotifyLibraryManager,
             spotifyIsrcMatcher = spotifyIsrcMatcher,
+            neonAudioGatewayClient = mockk(relaxed = true),
             context = RuntimeEnvironment.getApplication(),
         )
     }

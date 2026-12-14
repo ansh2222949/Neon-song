@@ -15,28 +15,42 @@ class LastFmAuthCallbackCoordinator @Inject constructor() {
     private val _pendingToken = MutableStateFlow<String?>(null)
     val pendingToken: StateFlow<String?> = _pendingToken.asStateFlow()
 
-    private var lastAcceptedToken: String? = null
+    private var callbackPath: String? = null
+    private var startedAt = 0L
+
+    @Synchronized
+    fun begin(): String {
+        val path = "/" + java.util.UUID.randomUUID()
+        _pendingToken.value = null
+        callbackPath = path
+        startedAt = android.os.SystemClock.elapsedRealtime()
+        return LAST_FM_AUTH_CALLBACK_URI + path
+    }
+
+    @Synchronized
+    fun cancel() {
+        callbackPath = null
+        _pendingToken.value = null
+    }
 
     @Synchronized
     fun capture(intent: Intent?): Boolean {
         val uri = intent?.data ?: return false
-        if (uri.scheme != "neonsong" || uri.host != "auth-callback") return false
-
-        val token = uri.getQueryParameter("token")?.trim().orEmpty()
-        if (token.isEmpty()) return false
-
-        if (token != lastAcceptedToken) {
-            lastAcceptedToken = token
-            _pendingToken.value = token
-        }
+        val expected = callbackPath ?: return false
+        if (intent.action != Intent.ACTION_VIEW || uri.scheme != "neonsong" ||
+            uri.encodedAuthority != "auth-callback" || uri.encodedPath != expected ||
+            uri.fragment != null || android.os.SystemClock.elapsedRealtime() - startedAt !in 0L..600_000L) return false
+        val token = uri.getQueryParameters("token").singleOrNull()?.trim().orEmpty()
+        if (token.length !in 1..512) return false
+        callbackPath = null
+        _pendingToken.value = token
         return true
     }
 
     @Synchronized
-    fun consume(token: String) {
-        if (_pendingToken.value == token) {
-            _pendingToken.value = null
-            lastAcceptedToken = null
-        }
+    fun consume(token: String): Boolean {
+        if (_pendingToken.value != token) return false
+        _pendingToken.value = null
+        return true
     }
 }

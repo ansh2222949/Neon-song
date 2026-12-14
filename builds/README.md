@@ -1,6 +1,24 @@
 # Android APK builds
 
-The app version is maintained in `app/build.gradle.kts` and mirrored in `version.json`.
+The [5.0.3 update](https://github.com/ansh2222949/Neon-song/releases/tag/v5.0.3) uses version code `29` and package `com.neonsong.app`. Use `NeonSong.apk` on Android 10 or newer and `NeonSong-v5.0.3-android7.apk` on Android 7 to 9.
+
+Follow the [toolchain setup](../README.md#build-from-source) first. Gradle builds native media libraries from pinned Rust dependencies. Run `cargo fetch --locked --manifest-path media/neonsong-media/Cargo.toml` before the first build and after a lockfile change.
+
+## Check a download
+
+In the directory containing the APK, compare the result of `sha256sum NeonSong.apk` or `Get-FileHash .\NeonSong.apk -Algorithm SHA256` with the release’s `SHA256SUMS.txt`. The file hash changes with each build. The release signing certificate stays the same.
+
+Use Android SDK Build Tools to check the signing certificate.
+
+```bash
+apksigner verify --print-certs NeonSong.apk
+```
+
+Expected signer SHA-256
+
+```text
+78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65
+```
 
 ## Local debug APK
 
@@ -8,16 +26,25 @@ The app version is maintained in `app/build.gradle.kts` and mirrored in `version
 ./gradlew :app:assembleDebug
 ```
 
-Output: `app/build/outputs/apk/debug/app-debug.apk`. Debug APKs are large and use a debug signing key; they are intended for local installation and are not production release packages.
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. It uses `com.neonsong.app.debug`, a separate debug key, and its own data directory.
 
-## GitHub downloads
+## Release builds
 
-Use [NeonSong.apk](https://github.com/ansh2222949/Neon-song/releases/latest/download/NeonSong.apk) on Android 10 or newer, or browse the [latest GitHub Release](https://github.com/ansh2222949/Neon-song/releases/latest) for all variants. On a phone, open the APK link, download the file, then tap it from Downloads to install. Android may ask you to allow APK installs for the browser or file manager. Android 7–9 users should select the legacy APK in the release assets.
+Use the same source revision and Gradle tasks on the laptop and GitHub Actions. Run `./gradlew :app:verifyReleaseSigner :app:assembleRelease` for the optimized APK. CI publishes optimized APKs only. All release variants must match the certificate in `app/build.gradle.kts`. A different signer can prevent an in-place update from an older APK.
 
-The release workflow publishes the stable `NeonSong.apk` name, versioned universal and legacy packages, and SHA-256 checksums. Release builds require the genuine `ADDON_CLIENT_SECRET` plus a persistent Android signing key. In GitHub Actions, configure `ADDON_CLIENT_SECRET`, `SIGNING_KEY` (base64 encoded keystore), and `KEY_STORE_PASSWORD` or `RELEASE_STORE_PASSWORD`. The key alias defaults to `release_key`; if your keystore uses another alias, set `ALIAS` or `RELEASE_KEY_ALIAS`. The key password defaults to the store password; set `KEY_PASSWORD` or `RELEASE_KEY_PASSWORD` if they differ. The workflow stops before publishing if the addon secret or signing credentials are missing.
+Set `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD` in ignored local settings. For GitHub use `SIGNING_KEY` (base64 keystore), `KEY_STORE_PASSWORD`, `ALIAS` and `KEY_PASSWORD`. The workflows verify every staged APK before upload. Pull requests use a separate debug build without signing secrets.
 
-For local release builds, set `ADDON_CLIENT_SECRET` in the ignored `.env` or `local.properties` file. The native vault generator reads both files as well as environment variables. It intentionally refuses to make a release APK without the real secret; use `assembleDebug` for a local development build when the secret is unavailable.
+## Publishing
 
-The source has no default addon signing key. Release builds compile `ADDON_CLIENT_SECRET` into the native library, which makes casual inspection harder but cannot keep a shared key secret from people who have the APK. Requests to token-protected addon URLs fail when native signing is unavailable and no explicitly configured key was supplied. If a key was exposed in source or a published APK, rotate it in the addon service and update the GitHub Actions secret before making a public release; removing it from the current source does not erase it from earlier Git commits or APKs. For lasting access control, the addon service should authorize per-user credentials instead of trusting a shared app key.
+1. Bump `versionName` and `versionCode` in `app/build.gradle.kts`. Match both in `version.json` and update the changelog and tagged download URLs.
+2. Run `./gradlew :app:testDebugUnitTest :app:verifyReleaseSigner :app:assembleRelease`. To build the legacy APK, save the standard APK first and run `./gradlew :app:assembleRelease -PminSdk=24`.
+3. A code push to `main` runs the [build workflow](../.github/workflows/build.yml). It stages both APKs, checks the metadata, native libraries and signing certificates, then publishes a new tag and release with checksums. A manual build only uploads artifacts.
+4. The [manual release workflow](../.github/workflows/release.yml) is available for an existing version tag. Leave its notes blank to reuse the tagged changelog.
+
+## Provider configuration
+
+Local and CI builds use the same API defaults. Add personal credentials in Settings under Provider Modules and Addons. Optional provider keys enable TIDAL metadata, Musixmatch lyrics and a personal Neon Song lyrics service. Configure a streaming add-on separately with its own HTTPS endpoint and signing key. Keys stay on the device and are excluded from settings backups.
+
+Remove old provider secrets from CI and revoke exposed credentials at their issuer. Existing APKs, Git history and earlier backups may still contain old credentials. Never upload the signing keystore or account backups as build artifacts.
 
 APK files, generated build outputs, local databases, diagnostic dumps, backup snapshots, and internal audit reports are excluded from Git by the root `.gitignore`. See [the documentation index](../docs/README.md) for public project documentation.

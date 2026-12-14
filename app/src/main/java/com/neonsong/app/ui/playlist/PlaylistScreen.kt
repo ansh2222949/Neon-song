@@ -27,6 +27,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
+import com.neonsong.app.ui.common.profileReveal
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -59,9 +61,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.neonsong.app.ui.theme.LocalBottomChromePadding
 import com.neonsong.app.ui.theme.NeonSpacing
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -70,6 +73,9 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -187,6 +193,19 @@ fun PlaylistScreen(
     var menuTarget by remember { mutableStateOf<Pair<Long, GeneratedTrack>?>(null) }
     var selectedPlaylists by remember { mutableStateOf(setOf<Long>()) }
     var showMultipleDeleteConfirm by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val gridState = rememberLazyGridState()
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(state.isLoading, state.playlists.isNotEmpty()) {
+        if (state.playlists.isNotEmpty() || !state.isLoading) {
+            entrance.animateTo(1f, tween(360, easing = ExpressiveMotion.AppleEaseOut))
+        }
+    }
+    val visiblePlaylists = remember(state.playlists, query) {
+        val term = query.trim()
+        if (term.isEmpty()) state.playlists else state.playlists.filter { it.title.contains(term, ignoreCase = true) }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -219,27 +238,31 @@ fun PlaylistScreen(
                         }
                     } else {
                         LiquidGlassIconButton(
-                            onClick = onOpenGenerator,
-                            modifier = Modifier.size(40.dp),
-                            accentTint = MaterialTheme.colorScheme.primary,
-                            contentDescription = "AI Playlist Generator",
+                            onClick = {
+                                showSearch = !showSearch
+                                if (!showSearch) query = ""
+                                gridState.requestScrollToItem(0)
+                            },
+                            modifier = Modifier.size(48.dp),
+                            contentDescription = if (showSearch) "Close playlist search" else "Find a playlist",
                         ) {
-                            Icon(
-                                Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        LiquidGlassIconButton(
-                            onClick = viewModel::openCreateDialog,
-                            modifier = Modifier.size(40.dp),
-                            contentDescription = "Create custom playlist",
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Icon(if (showSearch) Icons.Filled.Close else Icons.Filled.Search, contentDescription = null)
                         }
                     }
                 },
             )
+
+            if (showSearch && selectedPlaylists.isEmpty()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it; gridState.requestScrollToItem(0) },
+                    placeholder = { Text("Find a playlist") },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    singleLine = true,
+                    shape = SquircleShape(18.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
 
             Box(
                 modifier = Modifier
@@ -247,17 +270,22 @@ fun PlaylistScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .liquidGlassSource(headerBackdrop),
             ) {
-                val playlistRows = remember(state.playlists) { state.playlists.chunked(2) }
                 val bottomPadding = LocalBottomChromePadding.current
                 val topPadding = 12.dp
 
-                LazyColumn(
-                    contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(146.dp),
+                    contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = topPadding, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(NeonSpacing.SectionGap),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (state.isGenerating) {
-                        item(key = "generationProgress", contentType = "generationProgress") {
+                        item(
+                            key = "generationProgress",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "generationProgress",
+                        ) {
                             Box(Modifier.padding(horizontal = NeonSpacing.ScreenHorizontal, vertical = 8.dp)) {
                                 com.neonsong.app.ui.common.GenerationProgressCard(message = state.generatingMessage)
                             }
@@ -265,7 +293,7 @@ fun PlaylistScreen(
                     }
 
                     if (state.justSavedBannerVisible) {
-                        item(key = "banner") {
+                        item(key = "banner", span = { GridItemSpan(maxLineSpan) }) {
                             LaunchedEffect(state.justSavedBannerVisible) {
                                 kotlinx.coroutines.delay(3000)
                                 viewModel.dismissJustSavedBanner()
@@ -294,26 +322,29 @@ fun PlaylistScreen(
                         }
                     }
 
-                    item(key = "playlist_studio", contentType = "playlist_studio") {
-                        PlaylistStudioCard(
-                            playlistCount = state.playlists.size,
-                            isGenerating = state.isGenerating,
-                            onOpenGenerator = onOpenGenerator,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        )
+                    if (!showSearch && selectedPlaylists.isEmpty()) {
+                        item(key = "playlist_studio", span = { GridItemSpan(maxLineSpan) }) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 7.dp).profileReveal(entrance, 0f),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                PlaylistAction("New playlist", false, Modifier.weight(1f), viewModel::openCreateDialog)
+                                PlaylistAction(if (state.isGenerating) "Mixing…" else "Mix Studio", true, Modifier.weight(1f), onOpenGenerator)
+                            }
+                        }
                     }
 
-                    // Section Header: Recently Added
-                    item(key = "recentlyAddedHeader") {
+                    item(key = "recentlyAddedHeader", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp),
+                                .padding(horizontal = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Your playlists",
+                                text = if (query.isBlank()) "Collection" else "Matches",
+                                modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
@@ -321,12 +352,16 @@ fun PlaylistScreen(
                                 ),
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
+                            if (query.isNotBlank()) {
+                                CountPill(visiblePlaylists.size.toString())
+                                Spacer(Modifier.width(8.dp))
+                            }
                             if (state.playlists.isNotEmpty() && selectedPlaylists.isEmpty()) {
                                 Box {
                                     LiquidGlassButton(
                                         onClick = { sortMenuExpanded = true },
                                         shape = CircleShape,
-                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(
@@ -362,59 +397,52 @@ fun PlaylistScreen(
                         }
                     }
 
-                    if (state.playlists.isEmpty() && !state.isLoading && !state.isGenerating) {
-                        item(key = "emptyState") {
+                    if (state.isLoading && state.playlists.isEmpty()) {
+                        item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingState() }
+                    } else if (visiblePlaylists.isEmpty() && !state.isGenerating) {
+                        item(key = "emptyState", span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp, vertical = 24.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                EmptyState()
+                                if (query.isBlank()) EmptyState() else Text("No playlists match “$query”")
                             }
                         }
                     } else {
-                        // 2-Column Apple Music Grid
-                        items(
-                            items = playlistRows,
-                            key = { pair -> "grid_" + pair.joinToString("_") { it.id.toString() } },
-                            contentType = { "playlist_grid_row" },
-                        ) { rowPlaylists ->
-                            Row(
+                        gridItemsIndexed(
+                            items = visiblePlaylists,
+                            key = { _, playlist -> playlist.id },
+                            contentType = { _, _ -> "playlist_card" },
+                        ) { index, playlist ->
+                            AppleLibraryGridCard(
+                                playlist = playlist,
+                                isSelected = selectedPlaylists.contains(playlist.id),
+                                isSelectionMode = selectedPlaylists.isNotEmpty(),
+                                onClick = {
+                                    if (selectedPlaylists.isNotEmpty()) {
+                                        selectedPlaylists = if (selectedPlaylists.contains(playlist.id)) selectedPlaylists - playlist.id else selectedPlaylists + playlist.id
+                                    } else {
+                                        onOpenPlaylist(playlist.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedPlaylists = selectedPlaylists + playlist.id
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                for (playlist in rowPlaylists) {
-                                    AppleLibraryGridCard(
-                                        playlist = playlist,
-                                        isSelected = selectedPlaylists.contains(playlist.id),
-                                        isSelectionMode = selectedPlaylists.isNotEmpty(),
-                                        onClick = {
-                                            if (selectedPlaylists.isNotEmpty()) {
-                                                selectedPlaylists = if (selectedPlaylists.contains(playlist.id)) selectedPlaylists - playlist.id else selectedPlaylists + playlist.id
-                                            } else {
-                                                onOpenPlaylist(playlist.id)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            selectedPlaylists = selectedPlaylists + playlist.id
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (rowPlaylists.size == 1) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
+                                    .animateItem(fadeInSpec = tween(170), placementSpec = tween(240), fadeOutSpec = tween(120))
+                                    .profileReveal(entrance, 0.12f + 0.07f * index.coerceAtMost(5))
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                            )
                         }
                     }
                 }
             }
         }
 
-        if (showMultipleDeleteConfirm) {
+        com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = showMultipleDeleteConfirm, exitDurationMs = 210L) {
             AlertDialog(
                 onDismissRequest = { showMultipleDeleteConfirm = false },
                 title = { Text("Delete playlists?") },
@@ -464,7 +492,7 @@ fun PlaylistScreen(
     }
 
     // ── Delete confirm dialog ──
-    if (state.deleteConfirmForPlaylistId != null) {
+    com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = state.deleteConfirmForPlaylistId != null, exitDurationMs = 210L) {
         AlertDialog(
             onDismissRequest = viewModel::dismissDeleteConfirm,
             title = { Text("Delete playlist?") },
@@ -475,7 +503,7 @@ fun PlaylistScreen(
     }
 
     // ── Delete-scrobble authorization-required dialog ──
-    if (state.createDialogVisible) {
+    com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = state.createDialogVisible, exitDurationMs = 210L) {
         var title by remember(state.createDialogVisible) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = viewModel::dismissCreateDialog,
@@ -495,7 +523,7 @@ fun PlaylistScreen(
         )
     }
 
-    state.renamePlaylistId?.let { playlistId ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = state.renamePlaylistId, exitDurationMs = 210L) { playlistId ->
         val playlist = state.playlists.firstOrNull { it.id == playlistId }
         var title by remember(playlistId) { mutableStateOf(playlist?.title.orEmpty()) }
         AlertDialog(
@@ -516,7 +544,7 @@ fun PlaylistScreen(
         )
     }
 
-    coverEditorPlaylistId?.let { playlistId ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = coverEditorPlaylistId, exitDurationMs = 210L) { playlistId ->
         state.playlists.firstOrNull { it.id == playlistId }?.let { playlist ->
             AlertDialog(
                 onDismissRequest = { coverEditorPlaylistId = null },
@@ -568,7 +596,7 @@ fun PlaylistScreen(
         }
     }
 
-    if (state.deleteScrobbleAuthRequired) {
+    com.neonsong.app.ui.common.SmoothOverlayVisibility(visible = state.deleteScrobbleAuthRequired, exitDurationMs = 210L) {
         AlertDialog(
             onDismissRequest = viewModel::dismissDeleteScrobbleAuthRequired,
             title = { Text("Not Available") },
@@ -578,7 +606,7 @@ fun PlaylistScreen(
     }
 
     // ── Shared track context menu (§1.7) ──
-    menuTarget?.let { (playlistId, track) ->
+    com.neonsong.app.ui.common.SmoothNullableOverlay(value = menuTarget, exitDurationMs = 240L) { (playlistId, track) ->
         TrackContextMenuSheet(
             target = TrackMenuTarget.Track(track.name, track.artist, track.url),
             capabilities = TrackMenuCapabilities(showCopyActions = true, showDeleteScrobble = true),
@@ -591,64 +619,17 @@ fun PlaylistScreen(
 }
 
 @Composable
-private fun PlaylistStudioCard(
-    playlistCount: Int,
-    isGenerating: Boolean,
-    onOpenGenerator: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LiquidGlassButton(
-        onClick = onOpenGenerator,
-        shape = SquircleShape(24.dp),
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(18.dp),
+private fun PlaylistAction(title: String, generate: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.bounceClick(scaleDown = 0.969f, alphaDown = 0.9f, onClick = onClick),
+        shape = SquircleShape(22.dp),
+        color = if (generate) colors.primaryContainer else colors.surfaceContainerHigh,
+        contentColor = if (generate) colors.onPrimaryContainer else colors.onSurface,
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = SquircleShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(52.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(25.dp),
-                    )
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (isGenerating) "Your new mix is on its way" else "Make a mix for right now",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    if (isGenerating) "Generation is running in the background." else "Start with a song, artist, genre, or your listening taste.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "$playlistCount ${if (playlistCount == 1) "playlist" else "playlists"} in your collection",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Open playlist generator",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(if (generate) Icons.Filled.AutoAwesome else Icons.Filled.Add, null, Modifier.size(26.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1125,7 +1106,7 @@ private fun AppleLibraryGridCard(
     val haptic = LocalHapticFeedback.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
-    val shadowPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val shadowPx = with(LocalDensity.current) { 5.dp.toPx() }
     val spotShadowColor = Color.Black.copy(alpha = 0.45f)
     val selectedBorderBrush = remember(primaryColor, tertiaryColor) {
         Brush.linearGradient(listOf(primaryColor, tertiaryColor))
@@ -1133,13 +1114,17 @@ private fun AppleLibraryGridCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScaleState = animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        targetValue = when {
+            isPressed -> 0.958f
+            isSelected -> 0.978f
+            else -> 1f
+        },
+        animationSpec = if (isPressed) ExpressiveMotion.FloatPressSpring else ExpressiveMotion.FloatReleaseSpring,
         label = "libraryGridScale",
     )
     val pressAlphaState = animateFloatAsState(
-        targetValue = if (isPressed) 0.70f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        targetValue = if (isPressed) 0.88f else 1f,
+        animationSpec = tween(120),
         label = "libraryGridAlpha",
     )
 
@@ -1151,7 +1136,6 @@ private fun AppleLibraryGridCard(
                 scaleY = s
                 alpha = pressAlphaState.value
             }
-            .clip(LibraryGridCardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1188,20 +1172,31 @@ private fun AppleLibraryGridCard(
                 modifier = Modifier.fillMaxSize(),
                 cornerRadius = 18.dp,
             )
-            if (isSelected) {
+            if (playlist.isPinned) {
+                Icon(
+                    Icons.Filled.PushPin, "Pinned",
+                    modifier = Modifier.padding(10.dp).background(Color.Black.copy(alpha = 0.68f), CircleShape)
+                        .padding(6.dp).size(16.dp),
+                    tint = Color.White,
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isSelectionMode,
+                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                enter = androidx.compose.animation.fadeIn(tween(130)) + androidx.compose.animation.scaleIn(initialScale = 0.8f),
+                exit = androidx.compose.animation.fadeOut(tween(110)),
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(primaryColor.copy(alpha = 0.25f)),
-                    contentAlignment = Alignment.TopEnd,
+                        .size(26.dp)
+                        .background(if (isSelected) primaryColor else Color.Black.copy(alpha = 0.45f), CircleShape)
+                        .border(1.5.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        Icons.Filled.CheckCircle,
-                        contentDescription = null,
-                        tint = primaryColor,
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .size(24.dp),
+                    if (isSelected) Icon(
+                        Icons.Filled.CheckCircle, "Selected",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -1220,15 +1215,20 @@ private fun AppleLibraryGridCard(
         )
         Spacer(Modifier.height(2.dp))
         val trackCount = playlist.remoteTrackCount ?: playlist.tracks.size
-        Text(
-            text = if (playlist.isYouTubeOnly) "$trackCount videos" else "$trackCount songs",
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Normal,
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val count = if (playlist.isYouTubeOnly && playlist.remoteTrackCount == null && trackCount == 0) {
+            "YouTube Music"
+        } else if (playlist.isYouTubeOnly) {
+            if (trackCount == 1) "1 video" else "$trackCount videos"
+        } else if (trackCount == 1) "1 song" else "$trackCount songs"
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Icon(Icons.Filled.Album, null, Modifier.size(14.dp), tint = primaryColor)
+            Text(
+                text = count,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

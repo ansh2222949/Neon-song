@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import com.neonsong.app.data.lyrics.awaitCatalogueBody
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +58,7 @@ class ArtworkRepository @Inject constructor(
     private val itunes: ITunesArtworkProvider,
     private val innerTube: com.neonsong.app.data.music.InnerTubeMusicApi,
     private val http: okhttp3.OkHttpClient,
+    private val access: com.neonsong.app.data.local.ProviderAccess = com.neonsong.app.data.local.ProviderAccess(),
 ) {
     private val _resolved = MutableStateFlow<Map<String, String>>(emptyMap())
     val resolved: StateFlow<Map<String, String>> = _resolved.asStateFlow()
@@ -64,6 +66,7 @@ class ArtworkRepository @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
     private val savesSinceTrim = AtomicInteger(0)
+    private val health = ProviderHealth()
     internal var appleMusicTimeoutMs: Long = DEFAULT_APPLE_MUSIC_TIMEOUT_MS
 
     init {
@@ -90,6 +93,7 @@ class ArtworkRepository @Inject constructor(
     // Avoids firing a second lookup for a track that's already mid-resolve.
     private val inFlight = mutableSetOf<String>()
     private val inFlightMutex = Mutex()
+    private val retryAfter = LinkedHashMap<String, Long>()
     // One visible list can request dozens of missing covers at once. Each
     // cover races three providers, so stay within the shared client's
     // 24-request ceiling while filling more than four visible rows at once.
@@ -117,7 +121,8 @@ class ArtworkRepository @Inject constructor(
         }
 
         val alreadyRunning = inFlightMutex.withLock {
-            if (key in inFlight) true else { inFlight.add(key); false }
+            val now = System.nanoTime() / 1_000_000L
+            key in inFlight || (retryAfter[key] ?: Long.MIN_VALUE) > now || !inFlight.add(key)
         }
         if (alreadyRunning) return
 
@@ -144,39 +149,22 @@ class ArtworkRepository @Inject constructor(
                     // High-accuracy first stage: over 80% of tracks hit on Apple Music.
                     // Bounded timeout (1.5s): prevents stalling fallback providers if Apple Music is slow or down.
                     val appleUrl = safeFetch("Apple Music", name, artist) {
-                        kotlinx.coroutines.withTimeoutOrNull(appleMusicTimeoutMs) {
-                            itunes.fetchArtworkUrl(name, artist)
-                        }
+                        itunes.fetchArtworkUrl(name, artist)
                     }
                     if (!appleUrl.isNullOrBlank()) {
                         return@withContext "itunes" to appleUrl
                     }
 
-                    // Stage 2: Secondary Hi-Fi waterfall - race Tidal, Deezer, and Spotify in parallel if Apple Music misses
-                    val tidalJob = async { safeFetch("Tidal", name, artist) { fetchTidal(name, artist) } }
-                    val deezerJob = async { safeFetch("Deezer", name, artist) { fetchDeezer(name, artist) } }
-                    val spotifyJob = async { safeFetch("Spotify", name, artist) { fetchSpotify(name, artist) } }
-
-                    // Priority 2: Tidal (Pristine 1280x1280 Hi-Fi master art)
-                    val tidalUrl = tidalJob.await()
-                    if (!tidalUrl.isNullOrBlank()) {
-                        deezerJob.cancel()
-                        spotifyJob.cancel()
-                        return@withContext "tidal" to tidalUrl
+                    // Stage 2: Secondary Hi-Fi waterfall - skip Tidal once cooled down so dead 401 jobs aren't spawned
+                    val secondaryProviders = mutableListOf<Pair<String, kotlinx.coroutines.Deferred<String?>>>()
+                    if (!com.neonsong.app.data.canvas.TidalAuthCooldown.isBlocked()) {
+                        secondaryProviders += "tidal" to async { safeFetch("Tidal", name, artist) { fetchTidal(name, artist) } }
                     }
+                    secondaryProviders += "deezer" to async { safeFetch("Deezer", name, artist) { fetchDeezer(name, artist) } }
+                    secondaryProviders += "spotify" to async { safeFetch("Spotify", name, artist) { fetchSpotify(name, artist) } }
 
-                    // Priority 3: Deezer (Pristine 1000x1000 cover_xl art)
-                    val deezerUrl = deezerJob.await()
-                    if (!deezerUrl.isNullOrBlank()) {
-                        spotifyJob.cancel()
-                        return@withContext "deezer" to deezerUrl
-                    }
-
-                    // Priority 4: Spotify (640x640 art)
-                    val spotifyUrl = spotifyJob.await()
-                    if (!spotifyUrl.isNullOrBlank()) {
-                        return@withContext "spotify" to spotifyUrl
-                    }
+                    val hit = preferredProviderHit(secondaryProviders.map { it.second })
+                    if (hit != null) return@withContext secondaryProviders[hit.first].first to hit.second
 
                     // Priority 5: YouTube Music (Only as last fallback if providers 1-4 found no verified match)
                     val ytUrl = safeFetch("YouTube Music", name, artist) { fetchYouTubeMusic(name, artist) }
@@ -191,6 +179,11 @@ class ArtworkRepository @Inject constructor(
             if (winner != null) {
                 save(key, winner.first, winner.second)
             } else {
+                // Avoid repeating the entire provider list every time an empty row is rebound.
+                inFlightMutex.withLock {
+                    retryAfter[key] = System.nanoTime() / 1_000_000L + 30_000L
+                    if (retryAfter.size > 320) retryAfter.remove(retryAfter.keys.first())
+                }
                 publish(key, "")
             }
         } finally {
@@ -213,7 +206,7 @@ class ArtworkRepository @Inject constructor(
         return try {
             val oembedUrl = "https://open.spotify.com/oembed?url=${java.net.URLEncoder.encode(url, "UTF-8")}"
             val req = okhttp3.Request.Builder().url(oembedUrl).build()
-            val body = http.newCall(req).awaitSuccessfulBodyOrNull()
+            val body = http.newCall(req).awaitCatalogueBody()
             if (body == null) {
                 null
             } else {
@@ -228,14 +221,18 @@ class ArtworkRepository @Inject constructor(
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
+        } catch (e: java.io.IOException) {
+            throw e
         } catch (_: Exception) {
             null
         }
     }
 
     private suspend fun fetchTidal(name: String, artist: String): String? = withContext(Dispatchers.IO) {
+        if (com.neonsong.app.data.canvas.TidalAuthCooldown.isBlocked()) return@withContext null
         val direct = queryTidal(name, artist)
         if (!direct.isNullOrBlank()) return@withContext direct
+        if (com.neonsong.app.data.canvas.TidalAuthCooldown.isBlocked()) return@withContext null
         val cleanedTitle = ArtworkNormalizer.cleanTitle(name)
         val cleanedArtist = ArtworkNormalizer.cleanArtist(artist)
         if (cleanedTitle != name || cleanedArtist != artist) {
@@ -244,16 +241,45 @@ class ArtworkRepository @Inject constructor(
     }
 
     private suspend fun queryTidal(name: String, artist: String): String? {
+        val token = access.current().tidal.takeIf { it.isNotBlank() } ?: return null
+        if (com.neonsong.app.data.canvas.TidalAuthCooldown.isBlocked()) return null
         val query = if (artist.isNotBlank()) "$name $artist" else name
         val countryCode = java.util.Locale.getDefault().country.takeIf { it.length == 2 }?.uppercase(java.util.Locale.ROOT) ?: "US"
         val url = "https://api.tidal.com/v1/search?query=${java.net.URLEncoder.encode(query, "UTF-8")}&limit=5&types=TRACKS&countryCode=$countryCode"
-        return try {
+        suspend fun executeOnce(): String? {
+            if (com.neonsong.app.data.canvas.TidalAuthCooldown.isBlocked()) return null
             val req = okhttp3.Request.Builder()
                 .url(url)
-                .header("X-Tidal-Token", "vNVdglQOjFJJGG2U")
+                .header("X-Tidal-Token", token)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .build()
-            val body = http.newCall(req).awaitSuccessfulBodyOrNull()
+            val outcome = http.newCall(req).awaitProviderHttpOutcome()
+            return when (outcome) {
+                is ProviderHttpOutcome.Success -> {
+                    com.neonsong.app.data.canvas.TidalAuthCooldown.recordSuccess()
+                    outcome.body
+                }
+                is ProviderHttpOutcome.NotFound -> null
+                is ProviderHttpOutcome.HttpFailure -> {
+                    if (com.neonsong.app.data.canvas.TidalAuthCooldown.recordUnauthorized(outcome.code)) {
+                        Log.w(TAG, "Tidal artwork search unauthorized (${outcome.code}); cooling down for 30m")
+                        return null
+                    }
+                    throw java.io.IOException("Catalogue HTTP ${outcome.code}")
+                }
+                ProviderHttpOutcome.Timeout, ProviderHttpOutcome.NetworkError -> {
+                    throw java.io.IOException("Catalogue Tidal request failed")
+                }
+            }
+        }
+        return try {
+            val body = if (com.neonsong.app.data.canvas.TidalAuthCooldown.verifiedWorking) {
+                executeOnce()
+            } else {
+                com.neonsong.app.data.canvas.TidalAuthCooldown.asyncProbeMutex.withLock {
+                    executeOnce()
+                }
+            }
             if (body == null) {
                 null
             } else {
@@ -293,6 +319,8 @@ class ArtworkRepository @Inject constructor(
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
+        } catch (e: java.io.IOException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -316,7 +344,7 @@ class ArtworkRepository @Inject constructor(
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .build()
-            val body = http.newCall(req).awaitSuccessfulBodyOrNull()
+            val body = http.newCall(req).awaitCatalogueBody()
             if (body == null) {
                 null
             } else {
@@ -336,6 +364,8 @@ class ArtworkRepository @Inject constructor(
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
+        } catch (e: java.io.IOException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -391,6 +421,8 @@ class ArtworkRepository @Inject constructor(
             ArtworkNormalizer.upscaleYoutubeArtwork(raw) ?: raw
         } catch (cancellation: CancellationException) {
             throw cancellation
+        } catch (e: java.io.IOException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -405,14 +437,8 @@ class ArtworkRepository @Inject constructor(
 
     /** Runs one provider call with its own try/catch */
     private suspend fun safeFetch(providerName: String, name: String, artist: String, block: suspend () -> String?): String? =
-        try {
-            block()
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (e: Exception) {
-            Log.e(CRASH_TAG, "Provider threw and was suppressed | Provider: $providerName | Track: $name | Artist: $artist", e)
-            null
-        }
+        health.attempt(providerName.substringBefore(" ("),
+            if (providerName.startsWith("Apple Music")) appleMusicTimeoutMs else 2_500L, block)
 
     private suspend fun save(key: String, provider: String, url: String) {
         publish(key, url)
@@ -510,5 +536,54 @@ class ArtworkRepository @Inject constructor(
                 batch.map { (name, artist) -> launch { resolve(name, artist) } }.forEach { it.join() }
             }
         }
+    }
+}
+
+/** Catalogue exclusions are normal misses. Only transport failures and deadlines cool a provider. */
+internal class ProviderHealth(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    private val retryAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun failed(provider: String) { retryAt[provider] = now() + 30_000 }
+    suspend fun <T> attempt(provider: String, budgetMs: Long, fetch: suspend () -> T?): T? {
+        if ((retryAt[provider] ?: Long.MIN_VALUE) > now()) return null
+        // Some Canvas providers use blocking HTTP. Their cleanup cannot hold up a ready fallback.
+        val worker = workers.async { fetch() }
+        return try {
+            val answer = kotlinx.coroutines.withTimeoutOrNull(budgetMs) { Result.success(worker.await()) }
+            if (answer == null) failed(provider)
+            answer?.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed(provider)
+            null
+        } finally {
+            worker.cancel()
+        }
+    }
+}
+
+/** A lower-ranked hit gives still-running preferred providers a short grace period. */
+internal suspend fun <T : Any> preferredProviderHit(
+    providers: List<kotlinx.coroutines.Deferred<T?>>, graceMs: Long = 350L,
+): Pair<Int, T>? {
+    val pending = providers.indices.toMutableSet()
+    var best: Pair<Int, T>? = null
+    suspend fun receive() {
+        val (rank, value) = kotlinx.coroutines.selects.select<Pair<Int, T?>> {
+            pending.forEach { index -> providers[index].onAwait { value -> index to value } }
+        }
+        pending.remove(rank)
+        if (value != null && rank < (best?.first ?: Int.MAX_VALUE)) best = rank to value
+    }
+    try {
+        while (best == null && pending.isNotEmpty()) receive()
+        kotlinx.coroutines.withTimeoutOrNull(graceMs) {
+            while (pending.any { it < (best?.first ?: 0) }) receive()
+        }
+        return best
+    } finally {
+        pending.forEach { providers[it].cancel() }
     }
 }

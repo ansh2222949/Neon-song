@@ -1,6 +1,7 @@
 package com.neonsong.app.data.lyrics
 
-import com.neonsong.app.data.artwork.awaitSuccessfulBodyOrNull
+import com.neonsong.app.data.artwork.ProviderHttpOutcome
+import com.neonsong.app.data.artwork.awaitProviderHttpOutcome
 import kotlinx.coroutines.CancellationException
 
 import kotlinx.coroutines.Dispatchers
@@ -52,12 +53,17 @@ class BetterLyricsApi @Inject constructor(
     ): List<LyricLine>? = withContext(Dispatchers.IO) {
         if (title.isBlank() || artist.isBlank()) return@withContext null
 
-        queryEndpoints(title, artist, durationSeconds, album)?.let { return@withContext it }
-
         val cleanedTitle = LrclibLyricsApi.cleanTrackTitle(title)
         val cleanedArtist = LrclibLyricsApi.cleanArtistName(artist)
+        // Prefer cleaned title/artist first so most tracks resolve in 1-2 requests
+        // instead of wasting 3 raw calls before stripping "(feat. ...)" suffixes.
+        val firstPass = queryEndpoints(cleanedTitle, cleanedArtist, durationSeconds, album)
+        if (firstPass.lines != null || firstPass.abortRemaining) {
+            return@withContext firstPass.lines
+        }
+
         if (cleanedTitle != title || cleanedArtist != artist) {
-            queryEndpoints(cleanedTitle, cleanedArtist, durationSeconds, album)?.let { return@withContext it }
+            return@withContext queryEndpoints(title, artist, durationSeconds, album).lines
         }
 
         null
@@ -70,58 +76,57 @@ class BetterLyricsApi @Inject constructor(
         album: String? = null,
     ): List<LyricLine>? = withContext(Dispatchers.IO) {
         if (title.isBlank() || artist.isBlank()) return@withContext null
-        fetchDocument(
+        val cleanedTitle = LrclibLyricsApi.cleanTrackTitle(title)
+        val cleanedArtist = LrclibLyricsApi.cleanArtistName(artist)
+        val first = fetchDocument(
             baseUrl = "https://lyrics-api.boidu.dev/qq/getLyrics",
-            title = title,
-            artist = artist,
+            title = cleanedTitle,
+            artist = cleanedArtist,
             durationSeconds = durationSeconds,
             album = album,
-        ) ?: run {
-            val cleanedTitle = LrclibLyricsApi.cleanTrackTitle(title)
-            val cleanedArtist = LrclibLyricsApi.cleanArtistName(artist)
-            if (cleanedTitle != title || cleanedArtist != artist) {
-                fetchDocument(
-                    baseUrl = "https://lyrics-api.boidu.dev/qq/getLyrics",
-                    title = cleanedTitle,
-                    artist = cleanedArtist,
-                    durationSeconds = durationSeconds,
-                    album = album,
-                )
-            } else null
-        }
+        )
+        if (first.lines != null || first.abortRemaining) return@withContext first.lines
+        if (cleanedTitle != title || cleanedArtist != artist) {
+            fetchDocument(
+                baseUrl = "https://lyrics-api.boidu.dev/qq/getLyrics",
+                title = title,
+                artist = artist,
+                durationSeconds = durationSeconds,
+                album = album,
+            ).lines
+        } else null
     }
+
+    private data class DocumentFetchResult(
+        val lines: List<LyricLine>? = null,
+        val abortRemaining: Boolean = false,
+    )
 
     private suspend fun queryEndpoints(
         title: String,
         artist: String,
         durationSeconds: Int?,
         album: String?,
-    ): List<LyricLine>? {
-        fetchDocument(
+    ): DocumentFetchResult {
+        val get = fetchDocument(
             baseUrl = "https://lyrics-api.boidu.dev/getLyrics",
             title = title,
             artist = artist,
             durationSeconds = durationSeconds,
             album = album,
-        )?.let { return it }
+        )
+        if (get.lines != null || get.abortRemaining) return get
 
-        fetchDocument(
+        val ttml = fetchDocument(
             baseUrl = "https://lyrics-api.boidu.dev/ttml/getLyrics",
             title = title,
             artist = artist,
             durationSeconds = durationSeconds,
             album = album,
-        )?.let { return it }
+        )
+        if (ttml.lines != null || ttml.abortRemaining) return ttml
 
-        fetchDocument(
-            baseUrl = "https://lyrics-api.boidu.dev/qq/getLyrics",
-            title = title,
-            artist = artist,
-            durationSeconds = durationSeconds,
-            album = album,
-        )?.let { return it }
-
-        return null
+        return DocumentFetchResult()
     }
 
     private suspend fun fetchDocument(
@@ -130,8 +135,8 @@ class BetterLyricsApi @Inject constructor(
         artist: String,
         durationSeconds: Int?,
         album: String?,
-    ): List<LyricLine>? {
-        val builder = baseUrl.toHttpUrlOrNull()?.newBuilder() ?: return null
+    ): DocumentFetchResult {
+        val builder = baseUrl.toHttpUrlOrNull()?.newBuilder() ?: return DocumentFetchResult()
         builder.addQueryParameter("s", title.trim())
         builder.addQueryParameter("a", artist.trim())
         if (durationSeconds != null && durationSeconds > 0) {
@@ -148,14 +153,21 @@ class BetterLyricsApi @Inject constructor(
             .build()
 
         return try {
-            val body = okHttpClient.newCall(request).awaitSuccessfulBodyOrNull() ?: return null
-            parseDocument(body)?.takeIf { it.isNotEmpty() }
+            when (val outcome = okHttpClient.newCall(request).awaitProviderHttpOutcome()) {
+                is ProviderHttpOutcome.Success ->
+                    DocumentFetchResult(lines = parseDocument(outcome.body)?.takeIf { it.isNotEmpty() })
+                is ProviderHttpOutcome.HttpFailure ->
+                    DocumentFetchResult(abortRemaining = outcome.code == 401 || outcome.code == 403 || outcome.code == 429 || outcome.code >= 500)
+                ProviderHttpOutcome.Timeout,
+                ProviderHttpOutcome.NetworkError,
+                -> DocumentFetchResult(abortRemaining = true)
+                ProviderHttpOutcome.NotFound ->
+                    DocumentFetchResult()
+            }
         } catch (cancellation: CancellationException) {
             throw cancellation
-        } catch (_: IOException) {
-            null
         } catch (_: Exception) {
-            null
+            DocumentFetchResult(abortRemaining = true)
         }
     }
 
@@ -253,6 +265,7 @@ class BetterLyricsApi @Inject constructor(
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
         private val TIME_ATTR_REGEX = Regex("""\b(begin|end|dur)\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+        private val AGENT_ATTR_REGEX = Regex("""\b(?:ttm:)?agent\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
         private val SPAN_TAG_REGEX = Regex(
             """<span\b[^>]*>(.*?)</span>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
@@ -264,6 +277,7 @@ class BetterLyricsApi @Inject constructor(
             // for documents the DOM pass skips.
             TtmlParser.parse(ttml).takeIf { it.isNotEmpty() }?.let { return it }
             val lines = mutableListOf<LyricLine>()
+            val primaryAgents = mutableListOf<String>()
             for (pMatch in P_TAG_REGEX.findAll(ttml)) {
                 val openTag = pMatch.value.substringBefore('>')
                 val attrs = TIME_ATTR_REGEX.findAll(openTag).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
@@ -271,6 +285,8 @@ class BetterLyricsApi @Inject constructor(
                 val lineEndMs = parseTtmlTime(attrs["end"] ?: "")
                     ?: attrs["dur"]?.let { parseTtmlTime(it)?.let { dur -> lineStartMs + dur } }
                     ?: (lineStartMs + 1500L)
+                val rawAgent = AGENT_ATTR_REGEX.find(openTag)?.groupValues?.getOrNull(1)
+                val vocalist = DuetVocalistHelper.resolveAgentSlot(rawAgent, emptyMap(), primaryAgents)
                 val inner = pMatch.groupValues[1]
 
                 val syllables = mutableListOf<LyricSyllable>()
@@ -304,6 +320,7 @@ class BetterLyricsApi @Inject constructor(
                             timeMs = lineStartMs,
                             durationMs = (lineEndMs - lineStartMs).coerceAtLeast(0L),
                             text = text,
+                            vocalist = vocalist,
                         ),
                     )
                 } else {
@@ -313,6 +330,7 @@ class BetterLyricsApi @Inject constructor(
                             durationMs = (lineEndMs - lineStartMs).coerceAtLeast(0L),
                             text = words.joinToString(" "),
                             syllables = syllables,
+                            vocalist = vocalist,
                         ),
                     )
                 }
@@ -320,22 +338,31 @@ class BetterLyricsApi @Inject constructor(
             return lines.sortedBy { it.timeMs }
         }
 
-        /** TTML times are seconds floats ("9.731") or clock times ("3:53.713"). */
+        /** TTML times are seconds floats ("9.731", "9.731s"), "500ms", or clock times ("3:53.713"). */
         fun parseTtmlTime(raw: String): Long? {
             val value = raw.trim()
             if (value.isEmpty()) return null
             return try {
-                if (':' in value) {
-                    val parts = value.split(':')
-                    var totalMs = 0L
-                    for (i in parts.indices) {
-                        val part = parts[i].toDoubleOrNull() ?: return null
-                        val power = parts.size - 1 - i
-                        totalMs += (part * 60.0.pow(power) * 1000L).toLong()
+                when {
+                    ':' in value -> {
+                        val parts = value.split(':')
+                        var totalMs = 0L
+                        for (i in parts.indices) {
+                            val part = parts[i].toDoubleOrNull() ?: return null
+                            val power = parts.size - 1 - i
+                            totalMs += (part * 60.0.pow(power) * 1000L).toLong()
+                        }
+                        totalMs
                     }
-                    totalMs
-                } else {
-                    (value.toDoubleOrNull() ?: return null).times(1000L).toLong()
+                    value.endsWith("ms", ignoreCase = true) -> {
+                        value.dropLast(2).trim().toDoubleOrNull()?.toLong()
+                    }
+                    value.endsWith("s", ignoreCase = true) -> {
+                        (value.dropLast(1).trim().toDoubleOrNull() ?: return null).times(1000L).toLong()
+                    }
+                    else -> {
+                        (value.toDoubleOrNull() ?: return null).times(1000L).toLong()
+                    }
                 }
             } catch (_: Exception) {
                 null

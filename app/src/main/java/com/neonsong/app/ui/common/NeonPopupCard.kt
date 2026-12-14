@@ -1,5 +1,8 @@
 package com.neonsong.app.ui.common
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -18,14 +21,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -34,8 +44,67 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neonsong.app.ui.player.LocalMusicPlayer
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
 import com.neonsong.app.ui.theme.SquircleShape
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+
+/**
+ * Target visibility propagated by [SmoothOverlayVisibility] / [SmoothNullableOverlay]
+ * so dialogs and bottom sheets complete their symmetric exit transition before unmount.
+ */
+internal val LocalOverlayTargetVisible = compositionLocalOf<Boolean?> { null }
+private val OverlayAppleEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/**
+ * Keeps [content] mounted long enough for its closing animation to finish when [visible]
+ * becomes `false`, canceling cleanly if reopened mid-exit.
+ */
+@Composable
+fun SmoothOverlayVisibility(
+    visible: Boolean,
+    exitDurationMs: Long = 220L,
+    content: @Composable () -> Unit,
+) {
+    var mounted by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            mounted = true
+        } else if (mounted) {
+            delay(exitDurationMs)
+            mounted = false
+        }
+    }
+    if (mounted) {
+        CompositionLocalProvider(LocalOverlayTargetVisible provides visible) {
+            content()
+        }
+    }
+}
+
+/**
+ * Keeps the last non-null [value] alive during exit when [value] becomes `null`,
+ * eliminating abrupt snap-offs on nullable dialog/sheet hosts.
+ */
+@Composable
+fun <T : Any> SmoothNullableOverlay(
+    value: T?,
+    exitDurationMs: Long = 220L,
+    content: @Composable (T) -> Unit,
+) {
+    var cached by remember { mutableStateOf(value) }
+    LaunchedEffect(value) {
+        if (value != null) {
+            cached = value
+        } else if (cached != null) {
+            delay(exitDurationMs)
+            cached = null
+        }
+    }
+    val renderValue = value ?: cached ?: return
+    CompositionLocalProvider(LocalOverlayTargetVisible provides (value != null)) {
+        content(renderValue)
+    }
+}
 
 /**
  * Floating Card-Style Dialog backed by the app's multi-color NeonLivingCanvas.
@@ -50,6 +119,7 @@ fun NeonPopupCardDialog(
     properties: DialogProperties = DialogProperties(usePlatformDefaultWidth = false),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val fullDark = com.neonsong.app.ui.theme.LocalFullDarkAmoled.current
     val isDark = LocalIsDarkTheme.current
     val musicPlayer = LocalMusicPlayer.current
     val currentTrack by remember(musicPlayer) {
@@ -66,22 +136,58 @@ fun NeonPopupCardDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+    val hostTargetRaw = LocalOverlayTargetVisible.current
+    val hasExternalHost = hostTargetRaw != null
+    val hostTargetVisible = hostTargetRaw ?: true
+    var selfDismissing by remember { mutableStateOf(false) }
+    val effectiveVisible = hostTargetVisible && !selfDismissing
+    val enterExitProgress = remember { Animatable(0f) }
+    val dismiss by rememberUpdatedState(onDismissRequest)
+
+    LaunchedEffect(effectiveVisible) {
+        enterExitProgress.animateTo(
+            targetValue = if (effectiveVisible) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (effectiveVisible) 220 else 190,
+                easing = OverlayAppleEaseOut,
+            ),
+        )
+        if (selfDismissing) dismiss()
+    }
+
+    val handleDismissRequest: () -> Unit = {
+        if (!selfDismissing) {
+            if (hasExternalHost) {
+                onDismissRequest()
+            } else {
+                selfDismissing = true
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = handleDismissRequest, properties = properties) {
         Box(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
                 .widthIn(max = maxWidth)
                 .heightIn(max = maxHeight)
+                .graphicsLayer {
+                    val p = enterExitProgress.value.coerceIn(0f, 1f)
+                    alpha = p
+                    val scale = 0.94f + (0.06f * p)
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .shadow(
-                    elevation = if (isDark) 20.dp else 14.dp,
+                    elevation = if (fullDark) 0.dp else if (isDark) 20.dp else 14.dp,
                     shape = cardShape,
                     ambientColor = songAccent.copy(alpha = 0.28f),
                     spotColor = Color.Black.copy(alpha = 0.55f),
                     clip = false,
                 )
                 .clip(cardShape)
-                .border(1.dp, rimBrush, cardShape),
+                .then(if (fullDark) Modifier else Modifier.border(1.dp, rimBrush, cardShape)),
         ) {
             NeonLivingCanvas(
                 currentTrack = currentTrack,
@@ -100,6 +206,21 @@ fun NeonPopupCardDialog(
 }
 
 /**
+ * Hides any Material 3 [ModalBottomSheet] cleanly when its enclosing [SmoothOverlayVisibility]
+ * or [SmoothNullableOverlay] flips invisible (for example on button or option clicks).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BindSmoothModalBottomSheet(sheetState: androidx.compose.material3.SheetState) {
+    val hostTargetVisible = LocalOverlayTargetVisible.current ?: true
+    LaunchedEffect(hostTargetVisible) {
+        if (!hostTargetVisible) {
+            runCatching { sheetState.hide() }
+        }
+    }
+}
+
+/**
  * Floating Card-Style Modal Sheet (detached inset card, same multi-color NeonLivingCanvas).
  * Replaces stock sheets & heavy live-blur modals across Player, AutoEQ, Lyrics, and Settings.
  */
@@ -112,6 +233,8 @@ fun NeonPopupCardSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    BindSmoothModalBottomSheet(sheetState)
+    val fullDark = com.neonsong.app.ui.theme.LocalFullDarkAmoled.current
     val isDark = LocalIsDarkTheme.current
     val musicPlayer = LocalMusicPlayer.current
     val currentTrack by remember(musicPlayer) {
@@ -146,14 +269,14 @@ fun NeonPopupCardSheet(
                 .padding(horizontal = 12.dp)
                 .padding(bottom = 12.dp + safeDrawingBottomPadding())
                 .shadow(
-                    elevation = if (isDark) 20.dp else 14.dp,
+                    elevation = if (fullDark) 0.dp else if (isDark) 20.dp else 14.dp,
                     shape = cardShape,
                     ambientColor = songAccent.copy(alpha = 0.28f),
                     spotColor = Color.Black.copy(alpha = 0.55f),
                     clip = false,
                 )
                 .clip(cardShape)
-                .border(1.dp, rimBrush, cardShape),
+                .then(if (fullDark) Modifier else Modifier.border(1.dp, rimBrush, cardShape)),
         ) {
             NeonLivingCanvas(
                 currentTrack = currentTrack,

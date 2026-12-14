@@ -282,11 +282,13 @@ int main(int argc, char** argv) {
         } else {
             // Read standard 44-byte WAV header
             char header[44];
-            file.read(header, 44);
-
-            int32_t sampleRate = *reinterpret_cast<int32_t*>(&header[24]);
-            int16_t channels = *reinterpret_cast<int16_t*>(&header[22]);
-            int16_t bitsPerSample = *reinterpret_cast<int16_t*>(&header[34]);
+            if (!file.read(header, sizeof(header))) return 1;
+            int32_t sampleRate;
+            int16_t channels, bitsPerSample;
+            std::memcpy(&sampleRate, header + 24, sizeof(sampleRate));
+            std::memcpy(&channels, header + 22, sizeof(channels));
+            std::memcpy(&bitsPerSample, header + 34, sizeof(bitsPerSample));
+            if (channels < 1 || channels > 2 || bitsPerSample != 16 || sampleRate <= 0) return 1;
 
             std::cout << "  Opened real music file: " << wavPath << "\n";
             std::cout << "  Format: " << sampleRate << " Hz, " << channels << " channels, " << bitsPerSample << "-bit\n";
