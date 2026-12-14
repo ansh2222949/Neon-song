@@ -38,8 +38,13 @@ Set `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `REL
 
 1. Bump `versionName` and `versionCode` in `app/build.gradle.kts`. Match both in `version.json` and update the changelog and tagged download URLs.
 2. Run `./gradlew :app:testDebugUnitTest :app:verifyReleaseSigner :app:assembleRelease`. To build the legacy APK, save the standard APK first and run `./gradlew :app:assembleRelease -PminSdk=24`.
-3. A code push to `main` runs the [build workflow](../.github/workflows/build.yml). It stages both APKs, checks the metadata, native libraries and signing certificates, then publishes a new tag and release with checksums. A manual build only uploads artifacts.
-4. The [manual release workflow](../.github/workflows/release.yml) is available for an existing version tag. Leave its notes blank to reuse the tagged changelog.
+3. With signing configured in GitHub Actions, a push to `main` runs the [build workflow](../.github/workflows/build.yml). It stages both APKs, checks the metadata, native libraries and signing certificates, then publishes a new tag and release with checksums. The [manual release workflow](../.github/workflows/release.yml) targets an existing version tag.
+
+### Local signing
+
+Keep the keystore on the release machine. Run `python .github/scripts/stage_apk.py standard` after the standard build and `python .github/scripts/stage_apk.py android7` after the legacy build. Verify both APKs with `apksigner`. From `final_apk` run `sha256sum *.apk > SHA256SUMS.txt` with a Unix shell.
+
+Create a GitHub release for the tested commit with the tag from `version.json`. Use the generated `release_body.md` for notes. Upload only the two APKs and `SHA256SUMS.txt`. When `SIGNING_KEY` is absent, the build workflow runs tests and checks the published files for that commit. If you publish after the test run, start **Build Neon Song APK** again on the release commit to verify the checksums and certificates.
 
 ## Provider configuration
 

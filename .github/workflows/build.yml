@@ -43,6 +43,8 @@ jobs:
     name: Build Release APKs
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      CI_SIGNING: ${{ secrets.SIGNING_KEY != '' }}
     permissions:
       contents: write
     steps:
@@ -75,7 +77,34 @@ jobs:
           name: unit-test-reports
           path: app/build/reports/tests/testDebugUnitTest
 
+      - name: Check for locally signed release assets
+        id: local_release
+        if: env.CI_SIGNING != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' version.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "Tests passed. Signing is local. Publish both signed APKs for $tag, then run this workflow again to verify them." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git fetch --no-tags origin "refs/tags/$tag"
+          if [ "$(git rev-parse FETCH_HEAD^{commit})" != "$GITHUB_SHA" ]; then
+            echo "Tests passed. $tag belongs to a different commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release download "$tag" --dir final_apk -p 'NeonSong.apk' -p "NeonSong-$tag-android7.apk" -p 'SHA256SUMS.txt'
+          for apk in NeonSong.apk "NeonSong-$tag-android7.apk"; do
+            digest=$(sha256sum "final_apk/$apk" | cut -d' ' -f1)
+            tr -d '\r' < final_apk/SHA256SUMS.txt | grep -Fx "$digest  $apk"
+          done
+          echo "verified_checksums=true" >> "$GITHUB_OUTPUT"
+
       - name: Build Android 10 Release APKs (optimized)
+        if: env.CI_SIGNING == 'true'
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
@@ -84,10 +113,12 @@ jobs:
         run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Stage standard APK and release notes
+        if: env.CI_SIGNING == 'true'
         id: prep_apk
         run: python3 .github/scripts/stage_apk.py standard
 
       - name: Build Android 7.0 Legacy APK (compressed)
+        if: env.CI_SIGNING == 'true'
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
@@ -96,13 +127,17 @@ jobs:
         run: ./gradlew :app:assembleRelease -PminSdk=24 --stacktrace
 
       - name: Stage Android 7 APK
+        if: env.CI_SIGNING == 'true'
         run: python3 .github/scripts/stage_apk.py android7
 
       - name: Verify release certificates and write checksums
+        if: env.CI_SIGNING == 'true' || steps.local_release.outputs.verified_checksums == 'true'
         run: |
           set -euo pipefail
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n1)
           test -x "$APKSIGNER"
+          test -f final_apk/NeonSong.apk
+          test -f "final_apk/NeonSong-v$(jq -er .version version.json)-android7.apk"
           for apk in final_apk/*.apk; do
             CERT_INFO=$("$APKSIGNER" verify --print-certs "$apk")
             grep -Fxq 'Signer #1 certificate SHA-256 digest: 78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65' <<< "$CERT_INFO"
@@ -111,6 +146,7 @@ jobs:
           (cd final_apk && sha256sum *.apk > SHA256SUMS.txt)
 
       - name: Upload Release APKs
+        if: env.CI_SIGNING == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Neon Song-v${{ steps.prep_apk.outputs.version }}-APKs
@@ -119,7 +155,7 @@ jobs:
 
       - name: Auto-Tag New Version Build
         id: auto_tag
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        if: env.CI_SIGNING == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
