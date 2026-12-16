@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.album
 
+import com.neonsong.app.ui.common.MovingProfileTitle
+import com.neonsong.app.ui.common.heroScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +66,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +80,7 @@ import com.neonsong.app.data.model.ArtistAlbumItem
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.ui.common.ArtworkImage
 import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
+import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.common.TrackContextMenuSheet
 import com.neonsong.app.ui.common.TrackMenuCapabilities
 import com.neonsong.app.ui.common.TrackMenuTarget
@@ -102,7 +107,11 @@ import com.neonsong.app.util.ArtistHelper
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import com.neonsong.app.ui.common.profileReveal
-import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.profileArtworkScale
+import com.neonsong.app.ui.common.profileHeaderProgress
+import com.neonsong.app.ui.common.profileRowStart
+import com.neonsong.app.ui.common.rememberProfileEntrance
+import com.neonsong.app.ui.common.revealOnFirstVisible
 import com.neonsong.app.ui.common.liquidHeaderEntrance
 
 private val AlbumHeroShape = SquircleShape(26.dp)
@@ -111,6 +120,13 @@ private val AlbumRowShape = SquircleShape(16.dp)
 private val AlbumDescShape = SquircleShape(22.dp)
 private val AlbumCardShape = SquircleShape(22.dp)
 private val AlbumCardThumbShape = SquircleShape(14.dp)
+private val AlbumHeaderButtonSize = 48.dp
+private val AlbumHeaderInset = 10.dp
+private val AlbumHeaderVerticalPadding = 6.dp
+private val AlbumHeaderCoverSize = 36.dp
+private val AlbumTitleInset = 20.dp
+private val AlbumTitleGap = 20.dp
+private val AlbumHeroPadding = 6.dp
 private val AlbumHeaderShape = SquircleShape(
     topStart = CornerSize(0.dp),
     topEnd = CornerSize(0.dp),
@@ -144,17 +160,28 @@ fun AlbumDetailScreen(
     val heroSize = rememberAdaptiveHeroSize(
         smallPhone = 206.dp, standardPhone = 248.dp, largePhone = 272.dp, tablet = 290.dp,
     )
-    val travel = with(androidx.compose.ui.platform.LocalDensity.current) { (heroSize + 34.dp).toPx() }
-    fun scrollProgress() = if (listState.firstVisibleItemIndex > 0) 1f else
-        (listState.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
-    val showScrolledHeader by remember(listState, travel) { derivedStateOf { scrollProgress() > 0.91f } }
+    val density = LocalDensity.current
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val listTop = statusTop + 56.dp
+    val titleTop = listTop + AlbumHeroPadding + heroSize + AlbumTitleGap
+    val headerCenter = statusTop + AlbumHeaderVerticalPadding + AlbumHeaderButtonSize / 2
+    val travel = with(density) { (titleTop - headerCenter).toPx() }
+    fun scrollPx() = listState.heroScroll(travel)
+    fun headerFraction() = profileHeaderProgress(scrollPx(), travel)
+    val showScrolledHeader by remember(listState, travel) { derivedStateOf { headerFraction() > 0f } }
     val albumBackdrop = rememberLayerBackdrop()
     val isGlass = com.neonsong.app.ui.theme.LocalLiquidGlass.current && isLiquidGlassBackdropSupported()
     val loadedAlbum = (uiState as? AlbumUiState.Success)?.data
-    val entrance = remember(albumTitle, artistName, browseId) { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(entrance, loadedAlbum != null) {
-        if (loadedAlbum != null) entrance.animateTo(1f, androidx.compose.animation.core.tween(340, easing = ExpressiveMotion.AppleEaseOut))
+    val titleStyle = (if ((loadedAlbum?.title ?: albumTitle).length > 23) MaterialTheme.typography.headlineMedium
+        else MaterialTheme.typography.displaySmall).copy(
+        fontWeight = FontWeight.Black,
+        letterSpacing = (-1.0).sp,
+        textAlign = TextAlign.Center,
+    )
+    var titleHeight by remember(loadedAlbum?.title, density) {
+        mutableIntStateOf(with(density) { titleStyle.lineHeight.roundToPx() })
     }
+    val entrance = rememberProfileEntrance(albumTitle, artistName, browseId, ready = loadedAlbum != null)
     val isAlbumPlaying = loadedAlbum != null && playbackState.isPlaying &&
         (playbackState.sourceLabel.contains(loadedAlbum.title, ignoreCase = true) ||
             playbackState.current?.album.equals(loadedAlbum.title, ignoreCase = true))
@@ -206,7 +233,7 @@ fun AlbumDetailScreen(
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
-                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 56.dp,
+                        top = listTop,
                         bottom = 32.dp + LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding(),
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -221,19 +248,18 @@ fun AlbumDetailScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                                .profileReveal(entrance, 0f),
+                                .padding(horizontal = AlbumTitleInset - 16.dp, vertical = AlbumHeroPadding),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(heroSize)
                                     .graphicsLayer {
-                                        val p = scrollProgress()
-                                        scaleX = 0.94f + 0.06f * entrance.value - 0.18f * p
+                                        val p = scrollPx() / travel
+                                        scaleX = profileArtworkScale(entrance.value) - 0.18f * p
                                         scaleY = scaleX
                                         translationY = 12.dp.toPx() * p
-                                        alpha = 1f - p * p
+                                        alpha = entrance.value * (1f - p * p)
                                     }
                                     .drawWithCache {
                                         val halo = Brush.radialGradient(
@@ -261,26 +287,8 @@ fun AlbumDetailScreen(
                                 )
                             }
 
-                            Spacer(Modifier.height(20.dp))
-
-                            Text(
-                                text = data.title,
-                                modifier = Modifier.graphicsLayer {
-                                    val p = scrollProgress()
-                                    scaleX = 1f - 0.16f * p
-                                    scaleY = scaleX
-                                    alpha = ((0.96f - p) / 0.14f).coerceIn(0f, 1f)
-                                },
-                                style = (if (data.title.length > 23) MaterialTheme.typography.headlineMedium
-                                    else MaterialTheme.typography.displaySmall).copy(
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = (-1.0).sp,
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                textAlign = TextAlign.Center,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            // Reserve the measured height of the single title drawn above the list and header.
+                            Spacer(Modifier.height(AlbumTitleGap + with(density) { titleHeight.toDp() }))
 
                             Spacer(Modifier.height(8.dp))
 
@@ -289,6 +297,7 @@ fun AlbumDetailScreen(
                                 ArtistHelper.splitArtists(data.artist)
                             }
                             FlowRow(
+                                modifier = Modifier.profileReveal(entrance, 0.12f),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -322,6 +331,7 @@ fun AlbumDetailScreen(
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = metaText,
+                                modifier = Modifier.profileReveal(entrance, 0.18f),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,7 +340,7 @@ fun AlbumDetailScreen(
                             Spacer(Modifier.height(20.dp))
 
                             Row(
-                                modifier = Modifier.fillMaxWidth().profileReveal(entrance, 0.20f),
+                                modifier = Modifier.fillMaxWidth().profileReveal(entrance, 0.32f),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -414,7 +424,7 @@ fun AlbumDetailScreen(
                         item(key = "track_heading", contentType = "heading") {
                             Text("Tracks", style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp).profileReveal(entrance, 0.3f))
+                                modifier = Modifier.revealOnFirstVisible(0.38f).padding(6.dp))
                         }
                     }
                     if (data.tracks.isEmpty()) {
@@ -423,7 +433,7 @@ fun AlbumDetailScreen(
                                 text = "No tracks listed for this album right now — try again later.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 8.dp),
+                                modifier = Modifier.revealOnFirstVisible(0.38f).padding(vertical = 8.dp),
                             )
                         }
                     }
@@ -440,6 +450,7 @@ fun AlbumDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .revealOnFirstVisible(profileRowStart(index))
                                 .background(
                                     if (isPlayingThis) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)
                                     else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.44f),
@@ -529,6 +540,7 @@ fun AlbumDetailScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .revealOnFirstVisible()
                                     .padding(top = 10.dp)
                                     .liquidGlassSurface(
                                         shape = AlbumDescShape,
@@ -563,12 +575,13 @@ fun AlbumDetailScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                                modifier = Modifier.revealOnFirstVisible().padding(top = 12.dp, bottom = 4.dp),
                             )
                         }
 
                         item(key = "other_albums_row") {
                             LazyRow(
+                                modifier = Modifier.revealOnFirstVisible(0.18f),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp),
                             ) {
@@ -594,30 +607,33 @@ fun AlbumDetailScreen(
                 .fillMaxWidth()
                 .zIndex(10f)
                 .liquidHeaderEntrance()
-                .align(Alignment.TopCenter)
-                .then(
-                    if (showScrolledHeader && !isGlass) {
-                        Modifier.background(MaterialTheme.colorScheme.surface, AlbumHeaderShape)
-                    } else if (showScrolledHeader) {
-                        Modifier.liquidGlassChrome(
-                            shape = AlbumHeaderShape,
-                            preset = LiquidGlassPreset.Header,
-                            backdrop = albumBackdrop,
-                        )
-                    } else Modifier,
-                ),
+                .align(Alignment.TopCenter),
         ) {
+            if (showScrolledHeader) {
+                Box(
+                    Modifier.matchParentSize()
+                        .graphicsLayer { alpha = headerFraction() }
+                        .then(
+                            if (isGlass) Modifier.liquidGlassChrome(
+                                shape = AlbumHeaderShape,
+                                preset = LiquidGlassPreset.Header,
+                                backdrop = albumBackdrop,
+                            ) else Modifier.background(MaterialTheme.colorScheme.surface, AlbumHeaderShape),
+                        ),
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .adaptiveContentWidth(maxWidth = 860.dp)
+                    .safeHorizontalContentPadding()
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = AlbumHeaderInset, vertical = AlbumHeaderVerticalPadding),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LiquidGlassIconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(AlbumHeaderButtonSize),
                     contentDescription = "Back",
                 ) {
                     Icon(
@@ -628,34 +644,24 @@ fun AlbumDetailScreen(
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AnimatedVisibility(
-                        visible = showScrolledHeader,
-                        enter = fadeIn() + scaleIn(initialScale = 0.92f),
-                        exit = fadeOut() + scaleOut(targetScale = 0.92f),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ArtworkImage(
-                                name = loadedAlbum?.title ?: albumTitle, artist = loadedAlbum?.artist ?: artistName,
-                                embeddedUrl = loadedAlbum?.artworkUrl, fallbackIcon = Icons.Filled.Album,
-                                decodeSizePx = 128, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)),
-                            )
-                            Text(
-                                text = loadedAlbum?.title ?: albumTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                if (showScrolledHeader && loadedAlbum != null) {
+                    Spacer(Modifier.width(AlbumHeaderInset))
+                    ArtworkImage(
+                        name = loadedAlbum.title, artist = loadedAlbum.artist,
+                        embeddedUrl = loadedAlbum.artworkUrl, fallbackIcon = Icons.Filled.Album,
+                        decodeSizePx = 128,
+                        modifier = Modifier.size(AlbumHeaderCoverSize).graphicsLayer {
+                            val p = headerFraction()
+                            alpha = p
+                            scaleX = 0.82f + 0.18f * p
+                            scaleY = scaleX
+                        }.clip(RoundedCornerShape(9.dp)),
+                    )
                 }
+                Spacer(Modifier.weight(1f))
 
                 AnimatedVisibility(
-                    visible = showScrolledHeader && (uiState as? AlbumUiState.Success)?.data?.tracks?.isNotEmpty() == true,
+                    visible = showScrolledHeader && loadedAlbum?.tracks?.isNotEmpty() == true,
                     enter = fadeIn() + scaleIn(),
                     exit = fadeOut() + scaleOut(),
                 ) {
@@ -664,7 +670,7 @@ fun AlbumDetailScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             if (isAlbumPlaying) musicPlayer.togglePlayPause() else viewModel.playAll()
                         },
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(AlbumHeaderButtonSize),
                         accentTint = MaterialTheme.colorScheme.primary,
                         contentDescription = if (isAlbumPlaying) "Pause album" else "Play album",
                     ) {
@@ -677,6 +683,21 @@ fun AlbumDetailScreen(
                     }
                 }
             }
+        }
+
+        if (loadedAlbum != null) {
+            MovingProfileTitle(
+                title = loadedAlbum.title,
+                style = titleStyle,
+                list = listState,
+                top = titleTop,
+                travel = travel,
+                inset = AlbumTitleInset,
+                toolbarStart = AlbumHeaderButtonSize + AlbumHeaderCoverSize + AlbumHeaderInset * 3,
+                toolbarEnd = AlbumHeaderButtonSize + AlbumHeaderInset * 2,
+                entrance = { entrance.value },
+                onHeight = { titleHeight = it },
+            )
         }
     }
 

@@ -32,7 +32,11 @@ data class AutoEqEntry(
 ) {
     val formFactor: FormFactor
         get() {
-            val folder = URLDecoder.decode(encodedPath.replace("+", "%2B"), "UTF-8").lowercase()
+            val folder = try {
+                URLDecoder.decode(encodedPath.replace("+", "%2B"), "UTF-8")
+            } catch (_: IllegalArgumentException) {
+                encodedPath
+            }.lowercase()
             return if ("in-ear" in folder || "earbud" in folder) FormFactor.IN_EAR else FormFactor.OVER_EAR
         }
 
@@ -64,7 +68,13 @@ object AutoEqIndexParser {
             rig = m.groupValues[4].trim().ifBlank { null },
             encodedPath = m.groupValues[2].trim(),
         )
-    }.toList()
+    }.distinctBy { it.encodedPath }.toList()
+
+    fun browse(entries: List<AutoEqEntry>, query: String, formFactor: FormFactor?): List<AutoEqEntry> {
+        // Apply headphone type before the ranked search limit, even for common brand names.
+        val models = if (formFactor == null) entries else entries.filter { it.formFactor == formFactor }
+        return if (query.isBlank()) models else search(models, query)
+    }
 
     /** Every query word must appear in name, source or rig (case-insensitive). */
     fun search(entries: List<AutoEqEntry>, query: String, limit: Int = 200): List<AutoEqEntry> {

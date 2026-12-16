@@ -1,5 +1,11 @@
 package com.neonsong.app.ui.home
 
+import com.neonsong.app.ui.common.ScrollHeaderRow
+import com.neonsong.app.ui.common.HeaderMotion
+import com.neonsong.app.ui.common.rememberColumnHeader
+import com.neonsong.app.ui.common.scrollHeader
+import com.neonsong.app.ui.common.liquidHeaderEntrance
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -132,6 +138,7 @@ import com.neonsong.app.ui.common.TrackMiniTrayData
 import com.neonsong.app.ui.common.TrackMiniTraySheet
 import com.neonsong.app.ui.common.adaptiveContentWidth
 import com.neonsong.app.ui.common.rememberAdaptiveCardWidth
+import com.neonsong.app.ui.common.revealingItem
 import com.neonsong.app.ui.common.safeHorizontalContentPadding
 import com.neonsong.app.ui.navigation.ArtistAlbumNavigator
 import com.neonsong.app.ui.player.LocalMiniPlayerScrollClearance
@@ -308,13 +315,13 @@ fun HomeScreen(
                 }
 
                 val bottomPadding = LocalBottomChromePadding.current
-                val topPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp
+                val headerMotion = rememberColumnHeader(activeUsername)
 
                 val scope = rememberCoroutineScope()
                 val openRanking: (HomeSortMode) -> Unit = { mode ->
                     viewModel.setSortMode(mode)
-                    // Profile and shortcuts are always present above the sticky rankings.
-                    val headerIndex = 2 + listOf(
+                    // The pinned profile sits outside the list. Shortcuts are always present.
+                    val headerIndex = 1 + listOf(
                         uiState.error != null,
                         uiState.stats != null,
                         uiState.isLocalStatsMode && !uiState.isViewingFriend,
@@ -323,291 +330,290 @@ fun HomeScreen(
                     scope.launch { listState.animateScrollToItem(headerIndex) }
                 }
 
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(
-                        start = NeonSpacing.ScreenHorizontal,
-                        end = NeonSpacing.ScreenHorizontal,
-                        top = topPadding,
-                        bottom = bottomPadding,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(NeonSpacing.SectionGap),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    // 1. Apple Music Header with Live Timer, Search, Friend Switcher & Avatar
-                    item(key = "apple_home_header", contentType = "header") {
-                        AppleHomeHeader(
-                            title = if (uiState.isViewingFriend) activeUsername else "Stats",
-                            subtitle = if (uiState.isViewingFriend) "Friend's Listening Profile" else "Listening Insights & History",
-                            isViewingFriend = uiState.isViewingFriend,
-                            avatarUrl = uiState.stats?.avatarUrl,
-                            customPhotoUri = if (uiState.isViewingFriend) null else uiState.customPhotoUri,
-                            viewModel = viewModel,
-                            onSearchClick = {
-                                hapticManager.click()
-                                onOpenSearch()
-                            },
-                            onReturnToOwnProfile = {
-                                hapticManager.click()
-                                viewModel.returnToOwnProfile()
-                            },
-                            onAvatarClick = {
-                                hapticManager.click()
-                                if (uiState.isViewingFriend) {
-                                    onOpenFriends()
-                                } else {
-                                    showProfileSheet = true
-                                }
-                            },
-                        )
-                    }
-
-                    // Optional Error Banner
-                    if (uiState.error != null) {
-                        item(key = "home_error_banner", contentType = "error") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .liquidGlassSurface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        borderWidth = 0.8.dp,
-                                        accentTint = MaterialTheme.colorScheme.error,
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = uiState.error ?: "",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(onClick = viewModel::refresh) {
-                                        Text("Retry", color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    TextButton(onClick = viewModel::dismissError) {
-                                        Text("Dismiss", color = Color.White.copy(alpha = 0.7f))
-                                    }
-                                }
+                Column(Modifier.fillMaxSize().nestedScroll(headerMotion)) {
+                    AppleHomeHeader(
+                        motion = headerMotion,
+                        title = if (uiState.isViewingFriend) activeUsername else "Stats",
+                        subtitle = if (uiState.isViewingFriend) "Friend's Listening Profile" else "Listening Insights & History",
+                        isViewingFriend = uiState.isViewingFriend,
+                        avatarUrl = uiState.stats?.avatarUrl,
+                        customPhotoUri = if (uiState.isViewingFriend) null else uiState.customPhotoUri,
+                        viewModel = viewModel,
+                        onSearchClick = {
+                            hapticManager.click()
+                            onOpenSearch()
+                        },
+                        onReturnToOwnProfile = {
+                            hapticManager.click()
+                            viewModel.returnToOwnProfile()
+                        },
+                        onAvatarClick = {
+                            hapticManager.click()
+                            if (uiState.isViewingFriend) {
+                                onOpenFriends()
+                            } else {
+                                showProfileSheet = true
                             }
-                        }
-                    }
-
-                    uiState.stats?.let { stats ->
-                        item(key = "stats_bento_card", contentType = "stats") {
-                            StatsCard(
-                                sortMode = uiState.sortMode,
-                                onOpenRanking = openRanking,
-                                scrobbles = stats.scrobbles,
-                                trackCount = stats.trackCount,
-                                artistCount = stats.artistCount,
-                                albumCount = stats.albumCount,
-                                topTags = uiState.topTags,
-                                hasAnimatedStats = hasAnimatedStats,
-                                onStatsAnimated = { hasAnimatedStats = true },
-                                headlineLabel = if (uiState.isLocalStatsMode && !uiState.isViewingFriend) {
-                                    "Total Plays"
-                                } else {
-                                    "Total Scrobbles"
-                                },
-                                onOpenGenres = onOpenGenres,
-                            )
-                        }
-                    }
-
-                    item(key = "quick_actions", contentType = "actions") {
-                        QuickActionsRow(
-                            onOpenDiscover = onOpenDiscover,
-                            onOpenFriends = onOpenFriends,
-                            onOpenDownloads = onOpenDownloads,
-                            isViewingFriend = uiState.isViewingFriend,
-                        )
-                    }
-
-                    if (uiState.isLocalStatsMode && !uiState.isViewingFriend) {
-                        item(key = "local_stats_banner", contentType = "banner") {
-                            LocalStatsBanner(
-                                onOpenSettings = onOpenSettings,
-                            )
-                        }
-                    }
-
-                    // 5. Heavy Rotation Carousel (156dp Square Apple Cards)
-                    if (heavyRotationTracks.isNotEmpty()) {
-                        item(key = "apple_heavy_rotation_section", contentType = "section") {
-                            AppleSectionHeader(
-                                title = "Heavy Rotation",
-                                onChevronClick = {
-                                    val queue = heavyRotationTracks.map { track ->
-                                        PlayableTrack(
-                                            title = track.name,
-                                            artist = track.artist,
-                                            artworkUrl = track.artworkUrl,
-                                            videoId = track.videoId,
+                        },
+                    )
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            start = NeonSpacing.ScreenHorizontal,
+                            end = NeonSpacing.ScreenHorizontal,
+                            top = NeonSpacing.SectionGap,
+                            bottom = bottomPadding,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(NeonSpacing.SectionGap),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        // Optional Error Banner
+                        if (uiState.error != null) {
+                            item(key = "home_error_banner", contentType = "error") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .liquidGlassSurface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            borderWidth = 0.8.dp,
+                                            accentTint = MaterialTheme.colorScheme.error,
                                         )
-                                    }
-                                    if (queue.isNotEmpty()) {
-                                        musicPlayer.playQueue(
-                                            tracks = queue,
-                                            startIndex = 0,
-                                            sourceLabel = "Heavy Rotation",
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = uiState.error ?: "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White,
+                                            modifier = Modifier.weight(1f),
                                         )
-                                    }
-                                },
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            AppleRecentlyPlayedCarousel(
-                                tracks = heavyRotationTracks,
-                                onTrackClick = { track ->
-                                    val queue = heavyRotationTracks.map {
-                                        PlayableTrack(
-                                            title = it.name,
-                                            artist = it.artist,
-                                            artworkUrl = it.artworkUrl,
-                                            videoId = it.videoId,
-                                        )
-                                    }
-                                    val idx = queue.indexOfFirst {
-                                        (track.videoId != null && it.videoId == track.videoId) ||
-                                            (it.title == track.name && it.artist == track.artist)
-                                    }.coerceAtLeast(0)
-                                    musicPlayer.playQueue(
-                                        tracks = queue,
-                                        startIndex = idx,
-                                        sourceLabel = "Heavy Rotation",
-                                    )
-                                },
-                            )
-                            Spacer(Modifier.height(22.dp))
-                        }
-                    }
-
-                    // 6. Sticky Mix & Sort Header
-                    stickyHeader(key = "sticky_mix_header", contentType = "sticky_header") {
-                        MixHeader(
-                            sortMode = uiState.sortMode,
-                            onSortModeChange = openRanking,
-                            onPlayAll = if (playbackQueue.isEmpty()) null else ({
-                                musicPlayer.playQueue(
-                                    tracks = playbackQueue,
-                                    startIndex = 0,
-                                    sourceLabel = "Stats",
-                                )
-                            }),
-                        )
-                    }
-
-                    // 7. Track / Artist / Album Feed
-                    itemsIndexed(
-                        items = rows,
-                        key = { index, row -> row.stableKey(index) },
-                        contentType = { _, row -> row.type },
-                    ) { rowIndex, row ->
-                        val currentRowIndex by rememberUpdatedState(rowIndex)
-
-                        when (row) {
-                            is HomeRow.DateHeader -> DateHeaderRow(row.label)
-                            is HomeRow.Track -> {
-                                val onTrackClick = remember(row.track.key) {
-                                    {
-                                        val targetIdx = latestPlaybackQueue.indexOfFirst {
-                                            (row.track.videoId != null && it.videoId == row.track.videoId) ||
-                                                (it.title == row.track.name && it.artist == row.track.artist)
-                                        }.takeIf { it >= 0 } ?: latestPlaybackIndexByRow.getOrElse(currentRowIndex) { -1 }
-
-                                        if (targetIdx >= 0 && latestPlaybackQueue.isNotEmpty()) {
-                                            musicPlayer.playQueue(
-                                                tracks = latestPlaybackQueue,
-                                                startIndex = targetIdx,
-                                                sourceLabel = "Home",
-                                            )
-                                        } else {
-                                            musicPlayer.play(
-                                                PlayableTrack(
-                                                    title = row.track.name,
-                                                    artist = row.track.artist,
-                                                    artworkUrl = row.track.artworkUrl,
-                                                    videoId = row.track.videoId,
-                                                ),
-                                                sourceLabel = "Home",
-                                            )
+                                        TextButton(onClick = viewModel::refresh) {
+                                            Text("Retry", color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        TextButton(onClick = viewModel::dismissError) {
+                                            Text("Dismiss", color = Color.White.copy(alpha = 0.7f))
                                         }
                                     }
                                 }
-                                val onLongClick = remember(row.track) {
-                                    { miniTrayTrack = row.track }
-                                }
-                                val onMenuClick = remember(row.track) {
-                                    { menuTrack = row.track }
-                                }
-                                TrackRow(
-                                    track = row.track,
-                                    badge = row.badge,
-                                    isPlaying = uiState.nowPlaying != null,
-                                    onClick = onTrackClick,
-                                    onLongClick = onLongClick,
-                                    onMenuClick = onMenuClick,
-                                )
                             }
-                            is HomeRow.Album -> {
-                                val onAlbumClick = remember(row.album.artist, row.album.name) {
-                                    {
-                                        artistAlbumNavigator.openAlbum(
-                                            title = row.album.name,
-                                            artist = row.album.artist,
-                                            browseId = "",
-                                        )
-                                    }
-                                }
-                                AlbumRow(
-                                    album = row.album,
-                                    badge = row.badge,
-                                    onClick = onAlbumClick,
-                                )
-                            }
-                            is HomeRow.Artist -> {
-                                val onArtistClick = remember(row.artist.name) {
-                                    {
-                                        artistAlbumNavigator.openArtist(
-                                            name = row.artist.name,
-                                            browseId = "",
-                                        )
-                                    }
-                                }
-                                ArtistRow(
-                                    artist = row.artist,
-                                    badge = row.badge,
-                                    onClick = onArtistClick,
+                        }
+
+                        uiState.stats?.let { stats ->
+                            revealingItem(key = "stats_bento_card", contentType = "stats", start = 0.18f) {
+                                StatsCard(
+                                    sortMode = uiState.sortMode,
+                                    onOpenRanking = openRanking,
+                                    scrobbles = stats.scrobbles,
+                                    trackCount = stats.trackCount,
+                                    artistCount = stats.artistCount,
+                                    albumCount = stats.albumCount,
+                                    topTags = uiState.topTags,
+                                    hasAnimatedStats = hasAnimatedStats,
+                                    onStatsAnimated = { hasAnimatedStats = true },
+                                    headlineLabel = if (uiState.isLocalStatsMode && !uiState.isViewingFriend) {
+                                        "Total Plays"
+                                    } else {
+                                        "Total Scrobbles"
+                                    },
+                                    onOpenGenres = onOpenGenres,
                                 )
                             }
                         }
-                    }
 
-                    if (rows.isEmpty()) {
-                        item(key = "empty_state", contentType = "empty") {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 56.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        Icons.Filled.MusicNote,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(36.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        revealingItem(key = "quick_actions", contentType = "actions", start = 0.32f) {
+                            QuickActionsRow(
+                                onOpenDiscover = onOpenDiscover,
+                                onOpenFriends = onOpenFriends,
+                                onOpenDownloads = onOpenDownloads,
+                                isViewingFriend = uiState.isViewingFriend,
+                            )
+                        }
+
+                        if (uiState.isLocalStatsMode && !uiState.isViewingFriend) {
+                            revealingItem(key = "local_stats_banner", contentType = "banner", start = 0.4f) {
+                                LocalStatsBanner(
+                                    onOpenSettings = onOpenSettings,
+                                )
+                            }
+                        }
+
+                        // 5. Heavy Rotation Carousel (156dp Square Apple Cards)
+                        if (heavyRotationTracks.isNotEmpty()) {
+                            revealingItem(key = "apple_heavy_rotation_section", contentType = "section", start = 0.44f) {
+                                AppleSectionHeader(
+                                    title = "Heavy Rotation",
+                                    onChevronClick = {
+                                        val queue = heavyRotationTracks.map { track ->
+                                            PlayableTrack(
+                                                title = track.name,
+                                                artist = track.artist,
+                                                artworkUrl = track.artworkUrl,
+                                                videoId = track.videoId,
+                                            )
+                                        }
+                                        if (queue.isNotEmpty()) {
+                                            musicPlayer.playQueue(
+                                                tracks = queue,
+                                                startIndex = 0,
+                                                sourceLabel = "Heavy Rotation",
+                                            )
+                                        }
+                                    },
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                AppleRecentlyPlayedCarousel(
+                                    tracks = heavyRotationTracks,
+                                    onTrackClick = { track ->
+                                        val queue = heavyRotationTracks.map {
+                                            PlayableTrack(
+                                                title = it.name,
+                                                artist = it.artist,
+                                                artworkUrl = it.artworkUrl,
+                                                videoId = it.videoId,
+                                            )
+                                        }
+                                        val idx = queue.indexOfFirst {
+                                            (track.videoId != null && it.videoId == track.videoId) ||
+                                                (it.title == track.name && it.artist == track.artist)
+                                        }.coerceAtLeast(0)
+                                        musicPlayer.playQueue(
+                                            tracks = queue,
+                                            startIndex = idx,
+                                            sourceLabel = "Heavy Rotation",
+                                        )
+                                    },
+                                )
+                                Spacer(Modifier.height(22.dp))
+                            }
+                        }
+
+                        // 6. Sticky Mix & Sort Header
+                        stickyHeader(key = "sticky_mix_header", contentType = "sticky_header") {
+                            MixHeader(
+                                sortMode = uiState.sortMode,
+                                onSortModeChange = openRanking,
+                                onPlayAll = if (playbackQueue.isEmpty()) null else ({
+                                    musicPlayer.playQueue(
+                                        tracks = playbackQueue,
+                                        startIndex = 0,
+                                        sourceLabel = "Stats",
                                     )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        "No listening activity yet",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                }),
+                            )
+                        }
+
+                        // 7. Track / Artist / Album Feed
+                        itemsIndexed(
+                            items = rows,
+                            key = { index, row -> row.stableKey(index) },
+                            contentType = { _, row -> row.type },
+                        ) { rowIndex, row ->
+                            val currentRowIndex by rememberUpdatedState(rowIndex)
+
+                            when (row) {
+                                is HomeRow.DateHeader -> DateHeaderRow(row.label)
+                                is HomeRow.Track -> {
+                                    val onTrackClick = remember(row.track.key) {
+                                        {
+                                            val targetIdx = latestPlaybackQueue.indexOfFirst {
+                                                (row.track.videoId != null && it.videoId == row.track.videoId) ||
+                                                    (it.title == row.track.name && it.artist == row.track.artist)
+                                            }.takeIf { it >= 0 } ?: latestPlaybackIndexByRow.getOrElse(currentRowIndex) { -1 }
+
+                                            if (targetIdx >= 0 && latestPlaybackQueue.isNotEmpty()) {
+                                                musicPlayer.playQueue(
+                                                    tracks = latestPlaybackQueue,
+                                                    startIndex = targetIdx,
+                                                    sourceLabel = "Home",
+                                                )
+                                            } else {
+                                                musicPlayer.play(
+                                                    PlayableTrack(
+                                                        title = row.track.name,
+                                                        artist = row.track.artist,
+                                                        artworkUrl = row.track.artworkUrl,
+                                                        videoId = row.track.videoId,
+                                                    ),
+                                                    sourceLabel = "Home",
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val onLongClick = remember(row.track) {
+                                        { miniTrayTrack = row.track }
+                                    }
+                                    val onMenuClick = remember(row.track) {
+                                        { menuTrack = row.track }
+                                    }
+                                    TrackRow(
+                                        track = row.track,
+                                        badge = row.badge,
+                                        isPlaying = uiState.nowPlaying != null,
+                                        onClick = onTrackClick,
+                                        onLongClick = onLongClick,
+                                        onMenuClick = onMenuClick,
                                     )
+                                }
+                                is HomeRow.Album -> {
+                                    val onAlbumClick = remember(row.album.artist, row.album.name) {
+                                        {
+                                            artistAlbumNavigator.openAlbum(
+                                                title = row.album.name,
+                                                artist = row.album.artist,
+                                                browseId = "",
+                                            )
+                                        }
+                                    }
+                                    AlbumRow(
+                                        album = row.album,
+                                        badge = row.badge,
+                                        onClick = onAlbumClick,
+                                    )
+                                }
+                                is HomeRow.Artist -> {
+                                    val onArtistClick = remember(row.artist.name) {
+                                        {
+                                            artistAlbumNavigator.openArtist(
+                                                name = row.artist.name,
+                                                browseId = "",
+                                            )
+                                        }
+                                    }
+                                    ArtistRow(
+                                        artist = row.artist,
+                                        badge = row.badge,
+                                        onClick = onArtistClick,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (rows.isEmpty()) {
+                            item(key = "empty_state", contentType = "empty") {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 56.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Filled.MusicNote,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(36.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            "No listening activity yet",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -845,6 +851,7 @@ private suspend fun snapshotFlowNearEnd(listState: LazyListState, onNearEnd: () 
 
 @Composable
 private fun AppleHomeHeader(
+    motion: HeaderMotion,
     title: String,
     subtitle: String? = null,
     isViewingFriend: Boolean = false,
@@ -863,37 +870,17 @@ private fun AppleHomeHeader(
         label = "avatarScale",
     )
 
-    Row(
+    ScrollHeaderRow(
+        motion = motion,
+        title = title,
+        subtitle = subtitle,
+        captionColor = MaterialTheme.colorScheme.primary,
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .liquidHeaderEntrance()
+            .scrollHeader(motion)
+            .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp)
+            .padding(horizontal = NeonSpacing.ScreenHorizontal, vertical = 4.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle.uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.6).sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

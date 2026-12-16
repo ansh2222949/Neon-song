@@ -2,7 +2,7 @@ package com.neonsong.app.ui.watch
 
 import android.content.Intent
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
+import com.neonsong.app.ui.common.rememberProfileEntrance
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.asPaddingValues
@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.profileArtworkScale
 import com.neonsong.app.ui.common.profilePhotoFade
 import com.neonsong.app.ui.common.profileTitleProgress
 import androidx.compose.foundation.background
@@ -155,7 +156,7 @@ fun ChannelDetailScreen(
     val density = LocalDensity.current
     val titleStyle = MaterialTheme.typography.headlineSmall
     val titleScale = MaterialTheme.typography.titleMedium.fontSize.value / titleStyle.fontSize.value
-    val entrance = remember(channelIdOrUrl) { Animatable(0f) }
+    val entrance = rememberProfileEntrance(channelIdOrUrl, ready = successState != null)
     var titleHeight by remember(channelIdOrUrl, density) { mutableIntStateOf(with(density) { titleStyle.lineHeight.roundToPx() }) }
     var infoHeight by remember(channelIdOrUrl, density) { mutableIntStateOf(0) }
     val heroStart = 170.dp
@@ -218,9 +219,6 @@ fun ChannelDetailScreen(
             }
             is ChannelDetailUiState.Success -> {
                 val detail = current.detail
-                LaunchedEffect(entrance) {
-                    entrance.animateTo(1f, tween(ExpressiveMotion.Emphasized, easing = ExpressiveMotion.AppleEaseOut))
-                }
                 val colors = MaterialTheme.colorScheme
                 val cover = remember(colors) {
                     Brush.linearGradient(listOf(colors.primaryContainer, colors.tertiaryContainer, colors.surface))
@@ -259,7 +257,7 @@ fun ChannelDetailScreen(
                                                 listState.firstVisibleItemScrollOffset.toFloat()
                                             } else 0f
                                             translationY = off * 0.28f
-                                            scaleX = 1f + (1f - entrance.value) * 0.055f
+                                            scaleX = profileArtworkScale(entrance.value, zoom = 0.055f)
                                             scaleY = scaleX
                                         },
                                     )

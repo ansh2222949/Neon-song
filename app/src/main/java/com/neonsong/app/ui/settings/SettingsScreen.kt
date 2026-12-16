@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.settings
 
+import com.neonsong.app.ui.common.rememberOverlayHeader
+import com.neonsong.app.ui.common.scrollHeaderBody
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,6 +79,7 @@ import com.neonsong.app.features.settings.SettingsBrandBadge
 import com.neonsong.app.features.settings.SettingsBrandLogo
 import com.neonsong.app.ui.common.ExpressiveHeader
 import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.revealingItem
 import com.neonsong.app.ui.common.GroupPosition
 import com.neonsong.app.ui.common.HeaderActionIcon
 import com.neonsong.app.ui.common.NeonLivingCanvas
@@ -382,6 +385,7 @@ fun SettingsScreen(
         }
     }
 
+    val pageEnter = ExpressiveMotion.rememberPageEnter()
     val qualityDestination: SettingsQualityRoute? = when {
         qualityPickerTarget != null -> SettingsQualityRoute.Picker(qualityPickerTarget!!)
         showAudioQualityScreen -> SettingsQualityRoute.Overview
@@ -400,7 +404,7 @@ fun SettingsScreen(
                     else -> false
                 }
                 if (isForward) {
-                    ExpressiveMotion.forwardEnter() togetherWith ExpressiveMotion.forwardExit()
+                    pageEnter togetherWith ExpressiveMotion.forwardExit()
                 } else {
                     ExpressiveMotion.backEnter() togetherWith ExpressiveMotion.backExit()
                 }
@@ -455,6 +459,7 @@ fun SettingsScreen(
                             else -> tabListStates.getOrPut(activeTab!!) { LazyListState() }
                         }
                     }
+                    val headerMotion = rememberOverlayHeader(if (isSearchBarVisible) null else activeListState)
                     val bottomPadding = LocalBottomChromePadding.current
                     val backdrop = if (isGlassSupported) settingsBackdrop else null
 
@@ -487,6 +492,7 @@ fun SettingsScreen(
 
                             val headerPlaceables = subcompose("settings_header") {
                                 ExpressiveHeader(
+                                    motion = headerMotion,
                                     title = headerTitle,
                                     subtitle = headerSubtitle,
                                     backdrop = backdrop,
@@ -577,18 +583,18 @@ fun SettingsScreen(
                                                         fadeOut(tween(140, easing = AppleSearchEaseOut))
                                                 }
                                                 initialState is SettingsMainPane.Root && targetState is SettingsMainPane.Tab -> {
-                                                    ExpressiveMotion.forwardEnter() togetherWith ExpressiveMotion.forwardExit()
+                                                    pageEnter togetherWith ExpressiveMotion.forwardExit()
                                                 }
                                                 initialState is SettingsMainPane.Tab && targetState is SettingsMainPane.Root -> {
                                                     ExpressiveMotion.backEnter() togetherWith ExpressiveMotion.backExit()
                                                 }
                                                 else -> {
-                                                    ExpressiveMotion.forwardEnter() togetherWith ExpressiveMotion.forwardExit()
+                                                    pageEnter togetherWith ExpressiveMotion.forwardExit()
                                                 }
                                             }
                                         },
                                         label = "SettingsMainPaneTransition",
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier.fillMaxSize().scrollHeaderBody(headerMotion),
                                     ) { pane ->
                                         when (pane) {
                                             SettingsMainPane.Search -> {
@@ -644,7 +650,7 @@ fun SettingsScreen(
                                                 ) {
                                                     when (tab) {
                                                         null -> {
-                                                            item(key = "root_profile_hero", contentType = "hero") {
+                                                            revealingItem(key = "root_profile_hero", contentType = "hero") {
                                                                 val downloadCount by viewModel.downloadCount.collectAsStateWithLifecycle()
                                                                 val (ytConnected, ytAccountName) = ytAccountSummary
                                                                 val displayName = when {
@@ -678,13 +684,13 @@ fun SettingsScreen(
                                                                 )
                                                             }
 
-                                                            item(key = "root_search_prompt", contentType = "search_prompt") {
+                                                            revealingItem(key = "root_search_prompt", contentType = "search_prompt", start = 0.18f) {
                                                                 SettingsSearchPromptBar(
                                                                     onClick = { isSearchBarVisible = true },
                                                                 )
                                                             }
 
-                                                            item(key = "root_overview_tiles", contentType = "settings_group") {
+                                                            revealingItem(key = "root_overview_tiles", contentType = "settings_group", start = 0.32f) {
                                                                 val downloadCount by viewModel.downloadCount.collectAsStateWithLifecycle()
                                                                 val audioTrailing = if (misc.preferLosslessStreaming && (misc.wifiStreamingQuality in listOf(6, 7, 27, 28) || misc.cellularStreamingQuality in listOf(6, 7, 27, 28))) {
                                                                     "Lossless"
@@ -707,7 +713,7 @@ fun SettingsScreen(
                                                                 )
                                                             }
 
-                                                            item(key = "root_quick_shortcuts", contentType = "quick_shortcuts") {
+                                                            revealingItem(key = "root_quick_shortcuts", contentType = "quick_shortcuts", start = 0.44f) {
                                                                 SettingsQuickShortcutsRow(
                                                                     onShortcutClick = { entry ->
                                                                         activeTab = entry.parentTab

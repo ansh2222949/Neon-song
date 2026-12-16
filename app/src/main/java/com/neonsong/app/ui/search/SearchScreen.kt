@@ -1,5 +1,10 @@
 package com.neonsong.app.ui.search
 
+import com.neonsong.app.ui.common.ScrollHeaderRow
+import com.neonsong.app.ui.common.scrollHeader
+import com.neonsong.app.ui.common.liquidHeaderEntrance
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -10,8 +15,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -193,36 +196,30 @@ fun SearchScreen(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val headerMotion = rememberColumnHeader()
         Column(
             Modifier
+                .nestedScroll(headerMotion)
                 .adaptiveContentWidth(maxWidth = 860.dp)
                 .fillMaxSize()
                 .imePadding(),
         ) {
-            // Top Header: Minimalist Title, Back Button, and Quiet Filter Pills
             Column(
                 modifier = Modifier
+                    .liquidHeaderEntrance()
+                    .scrollHeader(headerMotion)
                     .fillMaxWidth()
                     .windowInsetsPadding(
                         WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                     )
                     .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    HeaderActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "Search",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
+                ScrollHeaderRow(
+                    motion = headerMotion,
+                    title = "Search",
+                    leading = { HeaderActionIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack) },
+                )
+                Spacer(Modifier.height(8.dp))
 
                 SearchFilterPills(
                     tabs = visibleFilterTabs,
@@ -257,15 +254,11 @@ fun SearchScreen(
                     else -> "status_${state.status}"
                 }
 
+                val pageEnter = ExpressiveMotion.rememberPageEnter()
                 AnimatedContent(
                     targetState = searchMode,
                     transitionSpec = {
-                        (fadeIn(tween(200, easing = ExpressiveMotion.AppleEaseOut)) +
-                            slideInVertically(tween(220, easing = ExpressiveMotion.AppleEaseOut)) { it / 28 })
-                            .togetherWith(
-                                fadeOut(tween(130)) +
-                                    slideOutVertically(tween(140)) { -it / 40 },
-                            )
+                        pageEnter togetherWith ExpressiveMotion.forwardExit()
                     },
                     label = "searchModeTransition",
                 ) { mode ->

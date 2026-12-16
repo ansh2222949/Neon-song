@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.newreleases
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -152,12 +154,15 @@ fun NewReleasesScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+        val headerMotion = rememberColumnHeader()
         Column(
             Modifier
+                .nestedScroll(headerMotion)
                 .fillMaxSize()
                 .adaptiveContentWidth(maxWidth = 860.dp),
         ) {
             ExpressiveHeader(
+                motion = headerMotion,
                 title = "New releases",
                 subtitle = "Find fresh drops",
                 onBack = onBack,

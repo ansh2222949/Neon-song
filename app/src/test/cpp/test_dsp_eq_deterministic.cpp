@@ -457,6 +457,107 @@ void testSpatialRoomReflections() {
     TEST_ASSERT(hallMs > nearMs * 1.15 && domeMs > hallMs * 1.15, "Larger rooms must move reflected energy later");
 }
 
+void testSpatialPlacement() {
+    constexpr int frames = 48000;
+    auto process = [&](std::vector<float>& audio, int channels) {
+        DspProcessor dsp;
+        dsp.setStudioMasterClarity(false);
+        dsp.setSpatialImmersionEnabled(true);
+        dsp.setSpatialImmersionStrength(1.0F);
+        dsp.configure(48000);
+        for (int f = 0; f < frames; f += 192) {
+            dsp.process(audio.data() + channels * f, std::min(192, frames - f), channels);
+        }
+    };
+    for (int source : {0, 1}) {
+        std::vector<float> audio(frames * 2);
+        for (int f = 0; f < frames / 2; ++f) {
+            audio[f * 2 + source] = 0.2F * std::sin(2.0 * M_PI * f * (400 + f * 0.16) / 48000.0);
+        }
+        process(audio, 2);
+        double direct = 0.0, other = 0.0;
+        for (int f = 0; f < frames; ++f) {
+            const float l = audio[f * 2 + source], r = audio[f * 2 + 1 - source];
+            direct += l * l;
+            other += r * r;
+            if (f >= frames - 1024) {
+                TEST_ASSERT(std::max(std::abs(l), std::abs(r)) < 1e-5F, "Room feedback must decay");
+            }
+        }
+        TEST_ASSERT(direct > frames * 0.005 && other < direct * 0.04, "Lost hard pan");
+        std::printf("Hard pan %d, opposite channel %.2f dB relative to direct\n",
+                    source, 10.0 * std::log10(other / direct));
+    }
+    for (int channels : {6, 8, 12}) {
+        for (int source : {2, 3}) {
+            std::vector<float> audio(frames * channels);
+            audio[channels * 2048 + source] = 0.4F;
+            process(audio, channels);
+            TEST_ASSERT(audio[channels * 2048 + source] > 0.35F, "Missing center or LFE");
+            for (int f = 0; f < frames; ++f) {
+                for (int ch = 0; ch < channels; ++ch) {
+                    if (ch == source) continue;
+                    TEST_ASSERT(audio[f * channels + ch] == 0.0F, "Leaking center or LFE to another channel");
+                }
+            }
+        }
+    }
+}
+
+void testSpatialBalance() {
+    constexpr int frames = 12288;
+    double maxError = 0;
+    int runs = 0;
+    for (int rate : {44100, 48000, 96000, 192000}) {
+        for (int channels : {2, 6, 8, 12}) {
+            for (float strength : {0.52F, 0.74F, 0.94F}) {
+                for (bool symmetric : {false, true}) {
+                    std::vector<float> a(frames * channels), b(a.size());
+                    auto mirror = [channels](int ch) {
+                        return channels > 2 && (ch == 2 || ch == 3) ? ch : (ch ^ 1);
+                    };
+                    for (int f = 0; f < frames; ++f) {
+                        const double t = 2 * M_PI * f / rate;
+                        for (int ch = 0; ch < channels; ++ch) {
+                            const int k = f * channels + ch;
+                            const int src = symmetric ? std::min(ch, mirror(ch)) : ch;
+                            a[k] = static_cast<float>(0.12 * std::sin(t * (220 + src * 93)) +
+                                0.08 * std::sin(t * (7400 + src * 120)) + (f == 1071 ? 0.85 : 0));
+                            b[f * channels + mirror(ch)] = a[k];
+                        }
+                    }
+                    for (auto* audio : {&a, &b}) {
+                        DspProcessor dsp;
+                        dsp.setStudioMasterClarity(false);
+                        dsp.setSpatialImmersionEnabled(true);
+                        dsp.setHrtfHeadScale(strength < 0.6F ? 0.85F : 1.18F);
+                        dsp.setSpatialImmersionStrength(strength);
+                        dsp.setVocalInstrumentSeparation(1.0F);
+                        dsp.configure(rate);
+                        dsp.process(audio->data(), frames / 2, channels);
+                        dsp.setSpatialImmersionStrength(1.0F - strength);
+                        dsp.process(audio->data() + channels * frames / 2, frames / 2, channels);
+                    }
+                    double energy = 0.0;
+                    for (int f = 0; f < frames; ++f) {
+                        for (int ch = 0; ch < channels; ++ch) {
+                            const float sample = a[f * channels + ch];
+                            const float opposite = b[f * channels + mirror(ch)];
+                            TEST_ASSERT(std::isfinite(sample) && std::abs(sample) <= 1, "Spatial peak");
+                            energy += sample * sample;
+                            maxError = std::max(maxError, std::abs(double(sample) - opposite));
+                        }
+                    }
+                    TEST_ASSERT(energy > frames * channels * 0.001, "Spatial output went silent");
+                    TEST_ASSERT(maxError < 1e-6, "Center drift or incorrect mirrored panning");
+                    ++runs;
+                }
+            }
+        }
+    }
+    std::printf("Spatial balance across %d cases, peak mirror error %.9g\n", runs, maxError);
+}
+
 int main() {
     std::printf("================================================================\n");
     std::printf(" NEON SONG NATIVE DSP & EQUALIZER COMPREHENSIVE VERIFICATION   \n");
@@ -469,6 +570,8 @@ int main() {
     testSampleRates();
     testSpatialTone();
     testSpatialRoomReflections();
+    testSpatialBalance();
+    testSpatialPlacement();
 
     std::printf("================================================================\n");
     std::printf(" ALL DSP & EQUALIZER TESTS PASSED PERFECTLY ON TARGET HARDWARE! \n");

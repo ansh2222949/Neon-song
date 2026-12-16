@@ -316,11 +316,8 @@ private:
         static constexpr std::size_t kItdMask = kItdBufferSize - 1U;
 
         float bassAlpha{0.023F};
-        float lfeAlpha{0.012F};
-        float vocalLowAlpha{0.041F};   // 310 Hz lower vocal formant boundary
-        float vocalHighAlpha{0.310F};  // 3500 Hz upper vocal formant boundary
-        float presenceAlpha{0.220F};   // 2200 Hz vocal articulation focus pole
-        float airAlpha{0.32F};
+        float vocalLowAlpha{0.041F};
+        float vocalHighAlpha{0.310F};
         float hfDampAlpha{0.42F};
         float headShadowAlpha{0.22F};
         float rearShadowAlpha{0.46F};
@@ -350,56 +347,21 @@ private:
         std::array<float, 4> pinnaIc2EqL{};
         std::array<float, 4> pinnaIc1EqR{};
         std::array<float, 4> pinnaIc2EqR{};
-        std::array<float, 4> atmosDecorApL{};
-        std::array<float, 4> atmosDecorApR{};
-
-        float lowSideState{0.0F};
-        float midBassState{0.0F};
-        float vocalLowState{0.0F};
-        float vocalHighState{0.0F};
-        float vocalPresenceState{0.0F};
-        float lfeRecoverState{0.0F};
-        float lfeHarmonicState{0.0F};
-        float centerPresenceState{0.0F};
-        float centerVocalLowState{0.0F};
-        float centerVocalHighState{0.0F};
-        float centerEnvState{0.0F};
-        float airShelfState{0.0F};
-        float sidePresenceStateL{0.0F};
-        float sidePresenceStateR{0.0F};
-        float dampStateL{0.0F};
-        float dampStateR{0.0F};
-        float midVocalEnv{0.0F};
-        float heightApStateL{0.0F};
-        float heightApStateR{0.0F};
-        float pinnaIc1EqLState{0.0F};
-        float pinnaIc2EqLState{0.0F};
-        float pinnaIc1EqRState{0.0F};
-        float pinnaIc2EqRState{0.0F};
+        float lowSideState{};
+        float vocalLowState{};
+        float vocalHighState{};
+        float midVocalEnv{};
+        float dampState{};
         std::array<float, 4> surroundPairStates{};
-        float apStateL{0.0F};
-        float apStateR{0.0F};
+
+        // Store only the stereo difference. Every tap then has identical timing
+        // and magnitude in both ears, and a mono source cannot excite the room.
         struct ReflectionTaps {
-            std::size_t lateL, lateR, rearL, rearR, heightL, heightR, sideL, sideR;
+            std::size_t late, rear, height, side;
         };
         std::array<ReflectionTaps, 3> rooms{};
         std::size_t writeIdx{0U};
-        std::array<float, kMaxDelaySamples> haasBufferL{};
-        std::array<float, kMaxDelaySamples> haasBufferR{};
-
-        float cachedTrimIntensity_{-1.0F};
-        float cachedStereoTrim_{1.0F};
-        float cachedPairTrim_{1.0F};
-        float cachedFrontNorm_{1.0F};
-
-        inline void updateIntensityTrims(float intensity) noexcept {
-            if (std::abs(intensity - cachedTrimIntensity_) <= 1.0e-6F) return;
-            cachedTrimIntensity_ = intensity;
-            const float i2 = intensity * intensity;
-            cachedStereoTrim_ = 1.0F / std::sqrt(1.0F + (0.42F * i2));
-            cachedPairTrim_ = 1.0F / std::sqrt(1.0F + (0.22F * i2));
-            cachedFrontNorm_ = 1.0F / std::sqrt(1.0F + (0.24F * i2));
-        }
+        std::array<float, kMaxDelaySamples> roomDelay{};
 
         inline void updateHeadScale(double sampleRate, float headSizeScale) noexcept {
             const double sr = std::max(sampleRate, 8000.0);
@@ -431,11 +393,8 @@ private:
             constexpr double kTwoPi = 6.2831853071795864769;
 
             bassAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 180.0 / sr));
-            lfeAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 95.0 / sr));
             vocalLowAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 310.0 / sr));
             vocalHighAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 3500.0 / sr));
-            presenceAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 2200.0 / sr));
-            airAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 3600.0 / sr));
             hfDampAlpha = static_cast<float>(1.0 - std::exp(-kTwoPi * 4200.0 / sr));
             vocalEnvAlpha = static_cast<float>(1.0 - std::exp(-1.0 / (sr * 0.012)));
 
@@ -447,8 +406,7 @@ private:
                     const auto frames = static_cast<std::size_t>(std::llround(sr * roomSizes[i] * ms / 1000.0));
                     return std::clamp<std::size_t>(frames, 1U, kDelayMask);
                 };
-                rooms[i] = {tap(12.7), tap(19.3), tap(7.9), tap(11.9),
-                            tap(4.6), tap(7.1), tap(2.7), tap(3.9)};
+                rooms[i] = {tap(16.0), tap(9.9), tap(5.85), tap(3.3)};
             }
 
             updateHeadScale(sr, headSizeScale);
@@ -456,29 +414,7 @@ private:
         }
 
         inline void clear() noexcept {
-            lowSideState = 0.0F;
-            midBassState = 0.0F;
-            vocalLowState = 0.0F;
-            vocalHighState = 0.0F;
-            vocalPresenceState = 0.0F;
-            lfeRecoverState = 0.0F;
-            lfeHarmonicState = 0.0F;
-            centerPresenceState = 0.0F;
-            centerVocalLowState = 0.0F;
-            centerVocalHighState = 0.0F;
-            centerEnvState = 0.0F;
-            airShelfState = 0.0F;
-            sidePresenceStateL = 0.0F;
-            sidePresenceStateR = 0.0F;
-            dampStateL = 0.0F;
-            dampStateR = 0.0F;
-            midVocalEnv = 0.0F;
-            heightApStateL = 0.0F;
-            heightApStateR = 0.0F;
-            pinnaIc1EqLState = 0.0F;
-            pinnaIc2EqLState = 0.0F;
-            pinnaIc1EqRState = 0.0F;
-            pinnaIc2EqRState = 0.0F;
+            lowSideState = vocalLowState = vocalHighState = midVocalEnv = dampState = 0.0F;
             surroundPairStates.fill(0.0F);
             contraShadowL.fill(0.0F);
             contraShadowR.fill(0.0F);
@@ -488,17 +424,11 @@ private:
             pinnaIc2EqL.fill(0.0F);
             pinnaIc1EqR.fill(0.0F);
             pinnaIc2EqR.fill(0.0F);
-            atmosDecorApL.fill(0.0F);
-            atmosDecorApR.fill(0.0F);
             for (auto& buf : itdDelayL) buf.fill(0.0F);
             for (auto& buf : itdDelayR) buf.fill(0.0F);
             itdWriteIdx = 0U;
-            apStateL = 0.0F;
-            apStateR = 0.0F;
             writeIdx = 0U;
-            haasBufferL.fill(0.0F);
-            haasBufferR.fill(0.0F);
-            cachedTrimIntensity_ = -1.0F;
+            roomDelay.fill(0.0F);
         }
 
         [[nodiscard]] inline float readFractionalItd(
@@ -530,9 +460,7 @@ private:
             float inL,
             float inR,
             float& outBusL,
-            float& outBusR,
-            float& outIpsL,
-            float& outIpsR) noexcept {
+            float& outBusR) noexcept {
             itdDelayL[pair][itdWriteIdx] = inL;
             itdDelayR[pair][itdWriteIdx] = inR;
 
@@ -559,323 +487,104 @@ private:
             }
 
             const bool elevated = (pair >= 2U);
-            outIpsL = processPinna(shapedInL, pinnaIc1EqL[pair], pinnaIc2EqL[pair], elevated);
-            outIpsR = processPinna(shapedInR, pinnaIc1EqR[pair], pinnaIc2EqR[pair], elevated);
+            const float outIpsL = processPinna(shapedInL, pinnaIc1EqL[pair], pinnaIc2EqL[pair], elevated);
+            const float outIpsR = processPinna(shapedInR, pinnaIc1EqR[pair], pinnaIc2EqR[pair], elevated);
 
             const float crossWeight = (pair == 1U) ? 0.26F : (pair == 0U ? 0.30F : 0.24F);
             outBusL += outIpsL + crossWeight * (diffractedToL - 0.65F * highDiffL);
             outBusR += outIpsR + crossWeight * (diffractedToR - 0.65F * highDiffR);
         }
 
-        // Virtual 12-Channel (7.1.4) Holographic Bed Upmixer with dedicated Vocal/Instrument Separation:
-        // `vocalSeparation` (0..1) controls how aggressively the 310 Hz - 3.5 kHz vocal core is anchored
-        // forward at 0° FC while non-vocal mid/side instruments are steered into the 12ch surround field.
+        // A mirrored binaural room for decoded stereo, independent of codec or bitrate.
         inline void process(
             float& left,
             float& right,
             float wet,
             float strength,
             float vocalSeparation,
-            bool isNativeAtmos,
+            bool preserveSpatialMix,
             float roomPosition,
             bool synthesizeBinauralBed = true) noexcept {
-            const float rawStrength = std::clamp(strength, 0.0F, 1.0F);
-            const float curvedStrength = rawStrength * (1.35F - 0.35F * rawStrength);
-            const float intensity = wet * curvedStrength;
-            if (intensity <= 0.0001F) return;
-
-            updateIntensityTrims(intensity);
-
+            const float intensity = wet * strength * (1.35F - 0.35F * strength);
             const float sep = std::clamp(vocalSeparation, kVocalSeparationMin, kVocalSeparationMax);
-            const float dryL = left;
-            const float dryR = right;
+            const float mid = 0.5F * (left + right);
+            const float side = 0.5F * (left - right);
 
-            // 1. Decompose Mid into LFE (<180 Hz), Vocal Formant Core (310 Hz - 3.5 kHz), & Mid Instruments
-            const float rawMid = 0.5F * (dryL + dryR);
-            midBassState += bassAlpha * (rawMid - midBassState);
-            if (std::abs(midBassState) < 1.0e-20F) midBassState = 0.0F;
-
-            lfeHarmonicState += lfeAlpha * (midBassState - lfeHarmonicState);
-            if (std::abs(lfeHarmonicState) < 1.0e-20F) lfeHarmonicState = 0.0F;
-            const float subPunch = std::clamp(lfeHarmonicState, -0.85F, 0.85F);
-            const float subHarmonic =
-                (subPunch - 0.333333F * subPunch * subPunch * subPunch) * (0.115F * intensity);
-            const float virtualLfe = midBassState * (1.0F + 0.14F * intensity) + subHarmonic;
-
-            const float midAboveBass = rawMid - midBassState;
-            vocalLowState += vocalLowAlpha * (midAboveBass - vocalLowState);
-            if (std::abs(vocalLowState) < 1.0e-20F) vocalLowState = 0.0F;
-            const float midWarmInst = vocalLowState; // 180 Hz - 310 Hz instrument body
-            const float midAbove310 = midAboveBass - vocalLowState;
-
-            vocalHighState += vocalHighAlpha * (midAbove310 - vocalHighState);
-            if (std::abs(vocalHighState) < 1.0e-20F) vocalHighState = 0.0F;
-            const float vocalCoreRaw = vocalHighState; // 310 Hz - 3.5 kHz lead vocal formants
-            const float midHighInst = midAbove310 - vocalHighState; // >3.5 kHz harmonic transients
-
-            // Scale 2.2 kHz vocal presence clarity & forward anchor by `sep`
-            vocalPresenceState += presenceAlpha * (vocalCoreRaw - vocalPresenceState);
-            if (std::abs(vocalPresenceState) < 1.0e-20F) vocalPresenceState = 0.0F;
-            const float vocalArticulation = vocalCoreRaw - vocalPresenceState;
-            const float vocalFocusLift = (0.08F + 0.22F * sep) * intensity;
-            const float vocalArticulationLift = (0.12F + 0.32F * sep) * intensity;
-            const float vocalCenterFocused =
-                vocalCoreRaw * (1.0F + vocalFocusLift) + vocalArticulation * vocalArticulationLift;
-
-            midVocalEnv += vocalEnvAlpha * (std::abs(vocalCoreRaw) - midVocalEnv);
-            if (std::abs(midVocalEnv) < 1.0e-20F) midVocalEnv = 0.0F;
-            const float vocalActivity = std::clamp(midVocalEnv * (1.8F + 1.2F * sep), 0.0F, 1.0F);
-            const float vocalDuck = 1.0F / (1.0F + (0.90F + 0.95F * sep) * midVocalEnv);
-
-            // Recess non-vocal mid instruments from dead-center proportional to `sep` as they move to 3D surround
-            const float centerInstRecess = 1.0F - ((0.10F + 0.28F * sep) * intensity);
-            const float mid = virtualLfe + vocalCenterFocused +
-                (midWarmInst + midHighInst) * centerInstRecess;
-
-            // 2. Decompose Side & carve a dynamic vocal-formant pocket in the side bed proportional to `sep`
-            const float side = 0.5F * (dryL - dryR);
+            // Vocal-band energy steers both ears together. Keep the dry mid at
+            // unity before headroom trim so the stereo fold-down stays intact.
+            vocalLowState += vocalLowAlpha * (mid - vocalLowState);
+            vocalHighState += vocalHighAlpha * (mid - vocalLowState - vocalHighState);
+            midVocalEnv += vocalEnvAlpha * (std::abs(vocalHighState) - midVocalEnv);
+            const float focus = std::clamp(3.0F * midVocalEnv, 0.0F, 1.0F) * sep;
             lowSideState += bassAlpha * (side - lowSideState);
-            if (std::abs(lowSideState) < 1.0e-20F) lowSideState = 0.0F;
-            const float sideLow = lowSideState * (1.0F - 0.28F * intensity);
-            const float sideHigh = side - lowSideState;
-
-            airShelfState += airAlpha * (sideHigh - airShelfState);
-            if (std::abs(airShelfState) < 1.0e-20F) airShelfState = 0.0F;
-            const float sideBody = airShelfState;
-            const float sideAir = sideHigh - airShelfState;
-
-            sidePresenceStateL += presenceAlpha * (sideBody - sidePresenceStateL);
-            if (std::abs(sidePresenceStateL) < 1.0e-20F) sidePresenceStateL = 0.0F;
-            const float sideVocalBand = sideBody - sidePresenceStateL;
-            const float pocketDepth = (0.10F + 0.34F * sep) * intensity * vocalActivity;
-            const float cleanSideBody = sideBody - sideVocalBand * pocketDepth;
-
-            // 3. Front Left / Front Right (+-30 deg) + Pinna Elevation Shimmer
-            const float instSpreadScale = 0.65F + 0.55F * sep;
-            const float heightExciterInL = sideAir + (0.38F * instSpreadScale) * midHighInst;
-            const float heightExciterInR = -sideAir + (0.38F * instSpreadScale) * midHighInst;
-            const float pinnaShapedL = processPinna(
-                heightExciterInL, pinnaIc1EqLState, pinnaIc2EqLState, true);
-            const float pinnaShapedR = processPinna(
-                heightExciterInR, pinnaIc1EqRState, pinnaIc2EqRState, true);
-
-            constexpr float kPinnaCoeff = 0.44F;
-            const float elevL = -kPinnaCoeff * pinnaShapedL + heightApStateL;
-            heightApStateL = pinnaShapedL + kPinnaCoeff * elevL;
-            const float elevR = kPinnaCoeff * pinnaShapedR + heightApStateR;
-            heightApStateR = pinnaShapedR - kPinnaCoeff * elevR;
-
-            const float widthBoost = (isNativeAtmos ? 0.58F : 0.74F) * instSpreadScale * intensity;
-            const float airWidthBoost = (isNativeAtmos ? 0.70F : 0.88F) * instSpreadScale * intensity;
-            const float expandedSideL = sideLow + (cleanSideBody * (1.0F + widthBoost)) +
-                (sideAir * (1.0F + airWidthBoost)) + (elevL * 0.42F * intensity);
-            const float expandedSideR = sideLow + (cleanSideBody * (1.0F + widthBoost)) +
-                (sideAir * (1.0F + airWidthBoost)) - (elevR * 0.42F * intensity);
-
-            // 4. Virtual 7.1.4 Surround & Overhead Array Synthesis
-            float virtual12BusL = 0.0F;
-            float virtual12BusR = 0.0F;
+            const float highSide = side - lowSideState;
+            const float send = (preserveSpatialMix ? 0.40F : 1.0F) * intensity;
+            const float width = (0.10F + 0.10F * sep) * (1.0F - 0.50F * focus);
+            float spread = width * highSide - 0.10F * lowSideState;
 
             if (synthesizeBinauralBed) {
-                const auto room = static_cast<std::size_t>(roomPosition);
+                const float position = std::clamp(roomPosition, 0.0F, 2.0F);
+                const auto room = static_cast<std::size_t>(position);
                 const auto& from = rooms[room];
                 const auto& to = rooms[std::min(room + 1U, rooms.size() - 1U)];
-                const float fraction = roomPosition - static_cast<float>(room);
-                const auto reflection = [&](const auto& buffer, std::size_t a, std::size_t b) {
-                    const float first = buffer[(writeIdx - a) & kDelayMask];
-                    if (fraction == 0.0F) return first;
-                    return first + fraction * (buffer[(writeIdx - b) & kDelayMask] - first);
+                const float fraction = position - static_cast<float>(room);
+                const auto reflection = [&](std::size_t a, std::size_t b) {
+                    const float first = roomDelay[(writeIdx - a) & kDelayMask];
+                    return first + fraction * (roomDelay[(writeIdx - b) & kDelayMask] - first);
                 };
-                const float delLateL = reflection(haasBufferL, from.lateL, to.lateL);
-                const float delLateR = reflection(haasBufferR, from.lateR, to.lateR);
-                const float delRearL = reflection(haasBufferL, from.rearL, to.rearL);
-                const float delRearR = reflection(haasBufferR, from.rearR, to.rearR);
-                const float delHeightL = reflection(haasBufferL, from.heightL, to.heightL);
-                const float delHeightR = reflection(haasBufferR, from.heightR, to.heightR);
-                const float delSideL = reflection(haasBufferL, from.sideL, to.sideL);
-                const float delSideR = reflection(haasBufferR, from.sideR, to.sideR);
-
-                // Higher `sep` extracts more mid-channel instruments into the 12ch surround network
-                // while sending less lead vocal into the room reverb so vocals stay razor-sharp in front
-                const float vocalRoomBleed = 0.24F * (1.0F - 0.65F * sep);
-                const float extractedMidInst =
-                    (0.55F * instSpreadScale) * midWarmInst +
-                    (0.65F * instSpreadScale) * midHighInst +
-                    vocalRoomBleed * vocalCenterFocused;
-                const float feedbackGain = isNativeAtmos ? 0.12F : 0.18F;
-                const float feedL = sideHigh + extractedMidInst + delLateR * feedbackGain;
-                const float feedR = -sideHigh + extractedMidInst - delLateL * feedbackGain;
-                dampStateL += hfDampAlpha * (feedL - dampStateL);
-                dampStateR += hfDampAlpha * (feedR - dampStateR);
-
-                haasBufferL[writeIdx] = dampStateL;
-                haasBufferR[writeIdx] = dampStateR;
+                const float late = reflection(from.late, to.late);
+                const float rear = reflection(from.rear, to.rear);
+                const float height = reflection(from.height, to.height);
+                const float lateral = reflection(from.side, to.side);
+                dampState += hfDampAlpha * (highSide + 0.14F * late - dampState);
+                roomDelay[writeIdx] = dampState;
                 writeIdx = (writeIdx + 1U) & kDelayMask;
 
-                constexpr float kApL = 0.562F;
-                constexpr float kApR = -0.514F;
-                const float apOutL = -kApL * delLateL + apStateL;
-                apStateL = delLateL + kApL * apOutL;
-                const float apOutR = -kApR * delLateR + apStateR;
-                apStateR = delLateR + kApR * apOutR;
-
-                float dummyIpsL = 0.0F;
-                float dummyIpsR = 0.0F;
-                const float bedUnmask = (1.0F - 0.30F * sep) + (0.30F * sep) * vocalDuck;
-                const float roomScale = isNativeAtmos ? 0.72F : 1.0F;
-
-                // Pair 1 (ch 6,7 SL/SR +-90 deg Side)
-                const float virtSL = (0.78F * cleanSideBody + 0.48F * delSideL * roomScale +
-                    (0.38F * instSpreadScale) * midWarmInst) * bedUnmask;
-                const float virtSR = (-0.78F * cleanSideBody + 0.48F * delSideR * roomScale -
-                    (0.38F * instSpreadScale) * midWarmInst) * bedUnmask;
-                renderBinauralPair(1U, virtSL, virtSR, virtual12BusL, virtual12BusR, dummyIpsL, dummyIpsR);
-
-                // Pair 0 (ch 4,5 BL/BR +-135 deg Rear)
-                const float virtBL = (0.72F * apOutL * roomScale + 0.48F * delRearL * roomScale) * bedUnmask;
-                const float virtBR = (0.72F * apOutR * roomScale + 0.48F * delRearR * roomScale) * bedUnmask;
-                renderBinauralPair(0U, virtBL, virtBR, virtual12BusL, virtual12BusR, dummyIpsL, dummyIpsR);
-
-                // Pair 2 (ch 8,9 TFL/TFR +-45 deg Az, +45 deg El)
-                const float virtTFL = 0.75F * elevL + 0.50F * delHeightL * roomScale +
-                    (0.38F * instSpreadScale) * midHighInst;
-                const float virtTFR = 0.75F * elevR + 0.50F * delHeightR * roomScale -
-                    (0.38F * instSpreadScale) * midHighInst;
-                renderBinauralPair(2U, virtTFL, virtTFR, virtual12BusL, virtual12BusR, dummyIpsL, dummyIpsR);
-
-                // Pair 3 (ch 10,11 TBL/TBR +-135 deg Az, +45 deg El)
-                const float virtTBL = (0.58F * apOutL * roomScale + 0.62F * elevR) * bedUnmask;
-                const float virtTBR = (0.58F * apOutR * roomScale + 0.62F * elevL) * bedUnmask;
-                renderBinauralPair(3U, virtTBL, virtTBR, virtual12BusL, virtual12BusR, dummyIpsL, dummyIpsR);
-
+                float busL = 0.0F, busR = 0.0F;
+                renderBinauralPair(0U, rear, -rear, busL, busR);
+                renderBinauralPair(1U, lateral, -lateral, busL, busR);
+                renderBinauralPair(2U, height, -height, busL, busR);
+                renderBinauralPair(3U, late, -late, busL, busR);
                 itdWriteIdx = (itdWriteIdx + 1U) & kItdMask;
+                spread += 0.5F * (busL - busR) * (0.065F - 0.035F * focus);
             }
 
-            const float send = (isNativeAtmos ? 0.38F : 0.46F) * intensity;
-            const float refL = virtual12BusL * send;
-            const float refR = virtual12BusR * send;
-
-            const float trim = cachedStereoTrim_;
-            left = (mid + expandedSideL + refL) * trim;
-            right = (mid - expandedSideR + refR) * trim;
+            const float stagedSide = side + send * spread;
+            const float trim = 1.0F - 0.085F * send;
+            left = (mid + stagedSide) * trim;
+            right = (mid - stagedSide) * trim;
         }
 
-        // True Binaural 7.1.4 (12-Channel) Virtual Speaker Renderer for Dolby Atmos with Vocal/Instrument Split
         inline void processMultichannelAtmos(
             std::array<float, kMaxChannels>& chOut,
             std::size_t channels,
             float wet,
             float strength,
             float vocalSeparation) noexcept {
-            const float rawStrength = std::clamp(strength, 0.0F, 1.0F);
-            const float curvedStrength = rawStrength * (1.35F - 0.35F * rawStrength);
-            const float intensity = wet * curvedStrength;
-            if (intensity <= 0.0001F || channels < 6U) return;
-
-            updateIntensityTrims(intensity);
-
-            const float sep = std::clamp(vocalSeparation, kVocalSeparationMin, kVocalSeparationMax);
-            const float instSpreadScale = 0.65F + 0.55F * sep;
-
-            // 1. Center Channel (ch 2 FC) Lead Vocal Formant Isolation & Forward Anchor
-            const float centerIn = chOut[2];
-            centerPresenceState += bassAlpha * (centerIn - centerPresenceState);
-            if (std::abs(centerPresenceState) < 1.0e-20F) centerPresenceState = 0.0F;
-            const float centerHigh = centerIn - centerPresenceState;
-
-            centerVocalLowState += vocalLowAlpha * (centerHigh - centerVocalLowState);
-            if (std::abs(centerVocalLowState) < 1.0e-20F) centerVocalLowState = 0.0F;
-            const float centerAbove310 = centerHigh - centerVocalLowState;
-            centerVocalHighState += vocalHighAlpha * (centerAbove310 - centerVocalHighState);
-            if (std::abs(centerVocalHighState) < 1.0e-20F) centerVocalHighState = 0.0F;
-            const float centerVocalCore = centerVocalHighState;
-            const float centerInstHarmonics = centerAbove310 - centerVocalHighState;
-
-            centerEnvState += vocalEnvAlpha * (std::abs(centerVocalCore) - centerEnvState);
-            if (std::abs(centerEnvState) < 1.0e-20F) centerEnvState = 0.0F;
-            const float surroundMidDuck =
-                1.0F - ((0.14F + 0.24F * sep) * intensity * std::clamp(centerEnvState * 2.4F, 0.0F, 1.0F));
-
-            chOut[2] = centerPresenceState +
-                centerHigh * (1.0F + (0.10F + 0.14F * sep) * intensity) +
-                centerVocalCore * ((0.12F + 0.26F * sep) * intensity);
-
-            const float centerVocalAnchor =
-                (centerVocalCore * (0.12F + 0.16F * sep) + centerHigh * 0.08F) * intensity;
-            chOut[0] += centerVocalAnchor;
-            chOut[1] += centerVocalAnchor;
-
-            // 2. LFE (ch 3) Sub-Bass Harmonic Reinforcer + Front Stage Recovery Remap
-            const float lfeIn = chOut[3];
-            lfeRecoverState += lfeAlpha * (lfeIn - lfeRecoverState);
-            if (std::abs(lfeRecoverState) < 1.0e-20F) lfeRecoverState = 0.0F;
-            const float lfeDrive = std::clamp(lfeRecoverState, -0.9F, 0.9F);
-            const float lfeHarmonic =
-                (lfeDrive - 0.333333F * lfeDrive * lfeDrive * lfeDrive) * (0.12F * intensity);
-            chOut[3] = lfeIn + lfeHarmonic;
-            const float lfeSubFeed = (lfeRecoverState + lfeHarmonic) * (0.32F * intensity);
-            chOut[0] += lfeSubFeed;
-            chOut[1] += lfeSubFeed;
-
-            // 3. Process Front L/R (ch 0 & 1) at +-30 deg azimuth
-            process(chOut[0], chOut[1], wet, strength, sep, true, 1.0F, false);
-
-            // 4. Discrete Surround & Overhead Binaural Rendering (BL/BR, SL/SR, TFL/TFR, TBL/TBR)
-            float binauralBusL = 0.0F;
-            float binauralBusR = 0.0F;
-
-            constexpr std::array<float, 4> kDecorCoeffL{0.47F, 0.53F, 0.41F, 0.59F};
-            constexpr std::array<float, 4> kDecorCoeffR{-0.43F, -0.49F, -0.37F, -0.55F};
-
-            for (std::size_t pair = 0U; pair < 4U; ++pair) {
-                const std::size_t chL = 4U + (pair * 2U);
-                const std::size_t chR = chL + 1U;
-                if (chR >= channels) break;
-
-                const float inL = chOut[chL] +
-                    (pair >= 2U ? (0.22F * instSpreadScale) * centerInstHarmonics * intensity : 0.0F);
-                const float inR = chOut[chR] -
-                    (pair >= 2U ? (0.22F * instSpreadScale) * centerInstHarmonics * intensity : 0.0F);
-
-                const float kL = kDecorCoeffL[pair];
-                const float kR = kDecorCoeffR[pair];
-                const float apL = -kL * inL + atmosDecorApL[pair];
-                atmosDecorApL[pair] = inL + kL * apL;
-                const float apR = -kR * inR + atmosDecorApR[pair];
-                atmosDecorApR[pair] = inR + kR * apR;
-
-                const float decorAmount = (0.35F + 0.25F * sep) * intensity;
-                const float decorInL = inL + (apL - inL) * decorAmount;
-                const float decorInR = inR + (apR - inR) * decorAmount;
-
-                float pairBusL = 0.0F;
-                float pairBusR = 0.0F;
-                float ipsiL = 0.0F;
-                float ipsiR = 0.0F;
-                renderBinauralPair(pair, decorInL, decorInR, pairBusL, pairBusR, ipsiL, ipsiR);
-
-                const float pairGain = (pair >= 2U) ? 1.28F : 1.15F;
-                binauralBusL += pairBusL * surroundMidDuck * pairGain;
-                binauralBusR += pairBusR * surroundMidDuck * pairGain;
-
-                const float mid = 0.5F * (ipsiL + ipsiR) * surroundMidDuck;
-                const float side = 0.5F * (ipsiL - ipsiR) + (0.24F * instSpreadScale) * (apL - apR) * intensity;
-                float& state = surroundPairStates[pair];
-                state += bassAlpha * (side - state);
-                const float sideHigh = side - state;
-                const float pairWidth = ((pair >= 2U) ? 0.62F : 0.50F) * instSpreadScale * intensity;
-                const float expandedSide = state + sideHigh * (1.0F + pairWidth);
-                const float trim = cachedPairTrim_;
-                chOut[chL] = (mid + expandedSide) * trim;
-                chOut[chR] = (mid - expandedSide) * trim;
+            // Only apply the bed mapping to layouts with complete mirrored
+            // pairs. Keep discrete center and LFE at their original positions.
+            if (channels != 6U && channels != 8U && channels != 12U) return;
+            process(chOut[0], chOut[1], wet, strength, vocalSeparation, true, 1.0F, false);
+            const float intensity = wet * strength * (1.35F - 0.35F * strength);
+            const std::size_t pairs = (channels - 4U) / 2U;
+            float busL = 0.0F, busR = 0.0F;
+            for (std::size_t pair = 0U; pair < pairs; ++pair) {
+                float& left = chOut[4U + 2U * pair];
+                float& right = chOut[5U + 2U * pair];
+                // Retain the direct signal. Pinna filtering belongs only on
+                // the low-level binaural send, so a dry fade has no phase jump.
+                renderBinauralPair(pair, left, right, busL, busR);
+                const float side = 0.5F * (left - right);
+                float& low = surroundPairStates[pair];
+                low += bassAlpha * (side - low);
+                const float delta = (side - low) * (0.06F + 0.04F * vocalSeparation) * intensity;
+                left += delta;
+                right -= delta;
             }
-
             itdWriteIdx = (itdWriteIdx + 1U) & kItdMask;
-
-            const float binauralSend = 0.42F * intensity;
-            const float frontNorm = cachedFrontNorm_;
-            chOut[0] = (chOut[0] + binauralBusL * binauralSend) * frontNorm;
-            chOut[1] = (chOut[1] + binauralBusR * binauralSend) * frontNorm;
+            const float send = 0.12F * intensity / static_cast<float>(pairs);
+            chOut[0] += busL * send;
+            chOut[1] += busR * send;
         }
 
         inline void sanitizeState() noexcept {
@@ -883,30 +592,10 @@ private:
                 if (!std::isfinite(v) || std::abs(v) < 1.0e-20F) v = 0.0F;
             };
             scrub(lowSideState);
-            scrub(midBassState);
             scrub(vocalLowState);
             scrub(vocalHighState);
-            scrub(vocalPresenceState);
-            scrub(lfeRecoverState);
-            scrub(lfeHarmonicState);
-            scrub(centerPresenceState);
-            scrub(centerVocalLowState);
-            scrub(centerVocalHighState);
-            scrub(centerEnvState);
-            scrub(airShelfState);
-            scrub(sidePresenceStateL);
-            scrub(sidePresenceStateR);
-            scrub(dampStateL);
-            scrub(dampStateR);
             scrub(midVocalEnv);
-            scrub(heightApStateL);
-            scrub(heightApStateR);
-            scrub(pinnaIc1EqLState);
-            scrub(pinnaIc2EqLState);
-            scrub(pinnaIc1EqRState);
-            scrub(pinnaIc2EqRState);
-            scrub(apStateL);
-            scrub(apStateR);
+            scrub(dampState);
             for (std::size_t i = 0; i < 4U; ++i) {
                 scrub(surroundPairStates[i]);
                 scrub(contraShadowL[i]);
@@ -917,8 +606,6 @@ private:
                 scrub(pinnaIc2EqL[i]);
                 scrub(pinnaIc1EqR[i]);
                 scrub(pinnaIc2EqR[i]);
-                scrub(atmosDecorApL[i]);
-                scrub(atmosDecorApR[i]);
             }
         }
     };

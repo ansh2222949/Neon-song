@@ -6,9 +6,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.drawBehind
 import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.profileArtworkScale
+import com.neonsong.app.ui.common.profileHeaderProgress
+import com.neonsong.app.ui.common.profileRowStart
+import com.neonsong.app.ui.common.rememberProfileEntrance
+import com.neonsong.app.ui.common.revealOnFirstVisible
 import com.neonsong.app.ui.common.profilePhotoFade
 import com.neonsong.app.ui.common.profileTitleProgress
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.heightIn
@@ -185,7 +189,7 @@ fun ArtistDetailScreen(
     fun scrollPx() = if (listState.firstVisibleItemIndex == 0) {
         listState.firstVisibleItemScrollOffset.toFloat().coerceAtMost(travel)
     } else travel
-    fun headerFraction() = ((scrollPx() / travel - 0.66f) / 0.34f).coerceIn(0f, 1f)
+    fun headerFraction() = profileHeaderProgress(scrollPx(), travel)
     val showScrolledHeader by remember(listState, travel) { derivedStateOf { headerFraction() > 0f } }
     val nameStyle = MaterialTheme.typography.displayMedium.copy(
         fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp,
@@ -193,7 +197,7 @@ fun ArtistDetailScreen(
     var nameHeight by remember(artistName, browseId, density) {
         mutableIntStateOf(with(density) { nameStyle.lineHeight.roundToPx() })
     }
-    val entrance = remember(artistName, browseId) { Animatable(0f) }
+    val entrance = rememberProfileEntrance(artistName, browseId, ready = uiState is ArtistUiState.Success)
     val isHeroVisible by remember {
         derivedStateOf { listState.firstVisibleItemIndex == 0 }
     }
@@ -274,9 +278,6 @@ fun ArtistDetailScreen(
                 is ArtistUiState.Success -> {
                     val data = state.data
                     var heroHeight by remember { mutableIntStateOf(0) }
-                    LaunchedEffect(entrance) {
-                        entrance.animateTo(1f, tween(ExpressiveMotion.Emphasized, easing = ExpressiveMotion.AppleEaseOut))
-                    }
 
                     val context = LocalContext.current
                     val artworkCandidates = remember(data) {
@@ -318,7 +319,7 @@ fun ArtistDetailScreen(
                                         .height(titleTop + 100.dp)
                                         .graphicsLayer {
                                             translationY = listState.firstVisibleItemScrollOffset * 0.36f
-                                            scaleX = 1f + (1f - entrance.value) * 0.07f
+                                            scaleX = profileArtworkScale(entrance.value)
                                             scaleY = scaleX
                                         },
                                     onError = { artworkIndex++ },
@@ -556,7 +557,7 @@ fun ArtistDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .profileReveal(entrance, 0.44f)
+                                    .revealOnFirstVisible(0.44f)
                                     .padding(vertical = 2.dp),
                             ) {
                                 Box(
@@ -651,6 +652,7 @@ fun ArtistDetailScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .revealOnFirstVisible(0.38f)
                                     .padding(top = 6.dp, bottom = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -692,12 +694,8 @@ fun ArtistDetailScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItem(
-                                        fadeInSpec = tween(180),
-                                        fadeOutSpec = tween(130),
-                                        // Metadata can insert Latest Release above already visible songs.
-                                        placementSpec = null,
-                                    )
+                                    .animateItem(fadeInSpec = null, fadeOutSpec = tween(130), placementSpec = null)
+                                    .revealOnFirstVisible(profileRowStart(index))
                                     .expressivePressScale(rowInteraction)
                                     .clip(ArtistTrackRowShape)
                                     .drawBehind {
@@ -806,6 +804,7 @@ fun ArtistDetailScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .revealOnFirstVisible(0.24f)
                                         .padding(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
@@ -860,12 +859,13 @@ fun ArtistDetailScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
-                                modifier = Modifier.padding(top = 8.dp),
+                                modifier = Modifier.revealOnFirstVisible().padding(top = 8.dp),
                             )
                         }
 
                         item(key = "albums_row") {
                             LazyRow(
+                                modifier = Modifier.revealOnFirstVisible(0.18f),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp),
                             ) {
@@ -889,12 +889,13 @@ fun ArtistDetailScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
-                                modifier = Modifier.padding(top = 8.dp),
+                                modifier = Modifier.revealOnFirstVisible().padding(top = 8.dp),
                             )
                         }
 
                         item(key = "singles_row") {
                             LazyRow(
+                                modifier = Modifier.revealOnFirstVisible(0.18f),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp),
                             ) {
@@ -918,7 +919,7 @@ fun ArtistDetailScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
-                                modifier = Modifier.padding(top = 8.dp),
+                                modifier = Modifier.revealOnFirstVisible().padding(top = 8.dp),
                             )
                         }
 
@@ -933,6 +934,7 @@ fun ArtistDetailScreen(
                                 }.distinctBy { it.name.lowercase().trim() }
                             }
                             LazyRow(
+                                modifier = Modifier.revealOnFirstVisible(0.18f),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp),
                             ) {
@@ -959,7 +961,7 @@ fun ArtistDetailScreen(
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().revealOnFirstVisible(),
                                     ) {
                                         data.tags.take(6).forEach { tag ->
                                             LiquidGlassChip(
@@ -976,6 +978,7 @@ fun ArtistDetailScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .revealOnFirstVisible(0.18f)
                                             .liquidGlassSurface(
                                                 shape = ArtistBioCardShape,
                                                 borderWidth = 0.7.dp,
@@ -1126,7 +1129,7 @@ fun ArtistDetailScreen(
                             scaleY = scaleX
                             translationX = (targetStart - 16.dp).toPx() * p * (if (rtl) -1f else 1f)
                             translationY = titleTop.toPx() - scroll + (10.dp.toPx() - size.height * compact / 2f) * p +
-                                14.dp.toPx() * (1f - entrance.value)
+                                ExpressiveMotion.ProfileTravel.toPx() * (1f - entrance.value)
                             alpha = entrance.value
                         },
                 )

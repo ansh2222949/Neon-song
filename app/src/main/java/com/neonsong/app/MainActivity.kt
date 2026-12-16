@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.neonsong.app.playback.OtherAppEffectsMonitor
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +62,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     lateinit var settingsPreferences: com.neonsong.app.data.local.SettingsPreferences
 
     @Inject
+    lateinit var otherAppEffects: OtherAppEffectsMonitor
+
+    @Inject
     lateinit var appLocaleManager: AppLocaleManager
 
     @Inject
@@ -82,6 +88,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             .onFailure { android.util.Log.e(STARTUP_TAG, "Splash compatibility layer unavailable", it) }
             .getOrNull()
         super.onCreate(savedInstanceState)
+        // Start only from a visible activity. The service observes subsequent disable events too.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                settingsPreferences.settings.map { it.otherAppEffectsEnabled }
+                    .distinctUntilChanged()
+                    .collect { if (it) otherAppEffects.start(this@MainActivity) }
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Adopt choices made via system Settings -> App languages so the
             // in-app picker shows the truth. The framework recreates us itself.

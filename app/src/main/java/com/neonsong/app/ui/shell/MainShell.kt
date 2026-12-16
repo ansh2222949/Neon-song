@@ -195,7 +195,7 @@ fun MainShell(
     onOpenGenres: () -> Unit,
     onOpenFriends: () -> Unit,
     onOpenFriendProfile: (username: String, displayName: String?, avatarUrl: String?) -> Unit = { _, _, _ -> },
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenPlaylist: (Long) -> Unit = {},
     onOpenGenerator: () -> Unit = {},
     onOpenNewReleases: () -> Unit = {},
@@ -283,9 +283,9 @@ fun MainShell(
                     PredictiveBackScreen(
                         modifier = Modifier.graphicsLayer {
                             val distance = kotlin.math.abs(pagerState.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
-                            alpha = 1f - 0.48f * distance
-                            scaleX = 1f - 0.035f * distance
-                            scaleY = scaleX
+                            val reveal = ExpressiveMotion.AppleEaseOut.transform(1f - distance)
+                            alpha = reveal
+                            translationY = ExpressiveMotion.ProfileTravel.toPx() * (1f - reveal)
                         },
                         enabled = isCurrent && tabs[page] != MainTab.FEED,
                         onBack = {

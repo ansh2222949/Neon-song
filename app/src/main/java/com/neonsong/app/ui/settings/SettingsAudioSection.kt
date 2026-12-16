@@ -638,6 +638,11 @@ private fun SettingsAudioOutputSection(
     val eq by viewModel.equalizer.collectAsStateWithLifecycle()
     val usbExclusiveEnabled by viewModel.usbExclusiveEnabled.collectAsStateWithLifecycle()
     val loudness by viewModel.loudness.collectAsStateWithLifecycle()
+    val otherAppStatus by viewModel.otherAppEffectsStatus.collectAsStateWithLifecycle()
+    var showLiveSound by rememberSaveable { mutableStateOf(false) }
+    if (showLiveSound && misc.otherAppEffectsEnabled) {
+        ExternalSoundSheet(viewModel, misc, eq) { showLiveSound = false }
+    }
 
     SettingsGlassSection(title = "Output & Equalizer", edgeToEdge = true) {
         val clarityPreset = remember(misc.clarityPreset) { ClarityPresets.fromIndex(misc.clarityPreset) }
@@ -651,7 +656,7 @@ private fun SettingsAudioOutputSection(
             LoudnessMode.ALBUM -> "Preserve album dynamics"
             else -> "Play tracks at original level"
         }
-        SettingsGroup(rowCount = 8) { index, position ->
+        SettingsGroup(rowCount = if (misc.otherAppEffectsEnabled) 11 else 9) { index, position ->
             when (index) {
                 0 -> SettingsToggleCard(
                     icon = Icons.Filled.Usb,
@@ -736,7 +741,7 @@ private fun SettingsAudioOutputSection(
                     position = position,
                     isHighlighted = (highlightedSettingId == "audio.clarity_spatial_bypass"),
                 )
-                else -> SettingsActionCard(
+                7 -> SettingsActionCard(
                     icon = Icons.Filled.Headphones,
                     iconContainer = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -745,6 +750,37 @@ private fun SettingsAudioOutputSection(
                     onClick = onOpenAutoEq,
                     position = position,
                     isHighlighted = (highlightedSettingId == "audio.autoeq"),
+                )
+                8 -> SettingsToggleCard(
+                    icon = Icons.Filled.GraphicEq,
+                    iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    title = "Effects for other apps",
+                    subtitle = if (misc.otherAppEffectsEnabled) otherAppStatus
+                        else "Auto-connect EQ, AutoEQ and supported effects",
+                    checked = misc.otherAppEffectsEnabled,
+                    onCheckedChange = viewModel::setOtherAppEffects,
+                    position = position,
+                    isHighlighted = (highlightedSettingId == "audio.other_app_effects"),
+                )
+                9 -> SettingsActionCard(
+                    icon = Icons.Filled.Waves,
+                    iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    title = "Live sound",
+                    subtitle = "Sound health, spatial status and individual effects",
+                    onClick = { showLiveSound = true },
+                    position = position,
+                )
+                else -> SettingsToggleCard(
+                    icon = Icons.Filled.Headphones,
+                    iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    title = "Shared output fallback",
+                    subtitle = "Try shared EQ when a player does not connect. Other mixed sounds may change until music stops.",
+                    checked = misc.sharedOutputFallback,
+                    onCheckedChange = viewModel::setSharedOutputFallback,
+                    position = position,
                 )
             }
         }

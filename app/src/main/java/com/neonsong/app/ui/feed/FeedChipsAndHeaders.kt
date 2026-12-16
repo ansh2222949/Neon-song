@@ -1,5 +1,8 @@
 package com.neonsong.app.ui.feed
 
+import com.neonsong.app.ui.common.HeaderMotion
+import com.neonsong.app.ui.common.ScrollHeaderRow
+import com.neonsong.app.ui.common.scrollHeader
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -103,8 +106,8 @@ import com.neonsong.app.ui.theme.isLiquidGlassBackdropSupported
 import com.neonsong.app.ui.theme.liquidGlassChrome
 import com.neonsong.app.ui.theme.liquidGlassSurface
 import com.neonsong.app.util.LocalHapticManager
-import com.neonsong.app.ui.common.makeRoomForHomeLogo
 import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.rememberProfileEntrance
 import com.neonsong.app.ui.common.NeonGlassSection
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Tune
@@ -217,7 +220,7 @@ private fun RadioCoverStack(covers: List<String>) {
     val spread = remember { Animatable(if (opened) 1f else 0f) }
     LaunchedEffect(Unit) {
         opened = true
-        spread.animateTo(1f, tween(ExpressiveMotion.Emphasized, easing = ExpressiveMotion.AppleEaseOut))
+        spread.animateTo(1f, ExpressiveMotion.ProfileTween)
     }
     val shape = SquircleShape(14.dp)
     Box(
@@ -644,7 +647,7 @@ internal fun LiquidGlassHomeHeader(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
-    scrollFraction: () -> Float,
+    motion: HeaderMotion,
     modifier: Modifier = Modifier,
     chipThumbnails: Map<String, String> = emptyMap(),
 ) {
@@ -672,6 +675,7 @@ internal fun LiquidGlassHomeHeader(
         modifier = modifier
             .fillMaxWidth()
             .liquidHeaderEntrance()
+            .scrollHeader(motion)
             .liquidGlassChrome(
                 shape = FeedHeaderShape,
                 enabled = isGlassActive,
@@ -688,33 +692,13 @@ internal fun LiquidGlassHomeHeader(
                 )
                 .padding(bottom = if (chips.isNotEmpty()) 10.dp else 14.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            ScrollHeaderRow(
+                motion = motion,
+                title = title,
+                color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                leading = { com.neonsong.app.ui.common.HomeHeaderLogo() },
             ) {
-                com.neonsong.app.ui.common.HomeHeaderLogo()
-                Spacer(Modifier.width(8.dp))
-                val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-                Text(
-                    text = title,
-                    modifier = Modifier.weight(1f).makeRoomForHomeLogo().graphicsLayer {
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (rtl) 1f else 0f, 0.5f)
-                        scaleX = 1f - 0.15f * scrollFraction()
-                        scaleY = scaleX
-                    }.semantics { heading() },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
-                    ),
-                    color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface,
-                )
-
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -919,10 +903,7 @@ fun AppleAccountModalSheet(
 ) {
     val haptics = LocalHapticManager.current
     val colors = MaterialTheme.colorScheme
-    val entrance = remember { Animatable(0f) }
-    LaunchedEffect(entrance) {
-        entrance.animateTo(1f, tween(280, easing = ExpressiveMotion.AppleEaseOut))
-    }
+    val entrance = rememberProfileEntrance()
     fun open(action: () -> Unit) {
         haptics.click()
         onDismiss()

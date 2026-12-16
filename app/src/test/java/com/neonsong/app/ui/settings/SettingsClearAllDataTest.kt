@@ -134,6 +134,7 @@ class SettingsClearAllDataTest {
             sessionPreferences = sessionPreferences,
             themeRepository = themeRepository,
             settingsPreferences = settingsPreferences,
+            otherAppEffects = com.neonsong.app.playback.OtherAppEffectsMonitor(),
             audioEngine = audioEngine,
             generateRepository = generateRepository,
             discoverRepository = discoverRepository,

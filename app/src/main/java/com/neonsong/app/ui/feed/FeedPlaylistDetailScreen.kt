@@ -1,5 +1,9 @@
 package com.neonsong.app.ui.feed
 
+import com.neonsong.app.ui.common.PlaylistHeroBar
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.draw.clipToBounds
@@ -46,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -54,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neonsong.app.data.music.YouTubeMusicTrack
@@ -62,7 +64,6 @@ import com.neonsong.app.data.music.YouTubePlaylistResult
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.ui.common.ArtworkImage
 import com.neonsong.app.ui.common.ExpressiveGroupTrackRow
-import com.neonsong.app.ui.common.ExpressiveHeader
 import com.neonsong.app.ui.common.ExpressiveInlineLoadingIndicator
 import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
 import com.neonsong.app.ui.common.ExpressiveMotion
@@ -92,6 +93,7 @@ import com.neonsong.app.ui.theme.liquidGlassSource
 fun FeedPlaylistDetailScreen(
     playlistId: String,
     onBack: () -> Unit,
+    initialTitle: String = "",
     viewModel: FeedPlaylistDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -99,12 +101,18 @@ fun FeedPlaylistDetailScreen(
     val musicPlayer = LocalMusicPlayer.current
     val chromeState by musicPlayer.chromeState.collectAsStateWithLifecycle()
 
-    var headerHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val headerHeight = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 64.dp
+    val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+    var titleHeight by remember(playlistId, density) { mutableIntStateOf(0) }
+    val coverHeight = rememberAdaptiveHeroSize(
+        smallPhone = 180.dp,
+        standardPhone = 210.dp,
+        largePhone = 240.dp,
+        tablet = 260.dp,
+    )
 
     LaunchedEffect(playlistId) {
-        viewModel.load(playlistId)
+        viewModel.load(playlistId, initialTitle = initialTitle)
     }
 
     val playlist = (state as? FeedPlaylistDetailUiState.Success)?.playlist
@@ -164,7 +172,7 @@ fun FeedPlaylistDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(18.dp))
-                        FilledTonalButton(onClick = { viewModel.load(playlistId) }) {
+                        FilledTonalButton(onClick = { viewModel.load(playlistId, initialTitle = initialTitle) }) {
                             Text("Try again")
                         }
                     }
@@ -176,7 +184,7 @@ fun FeedPlaylistDetailScreen(
                         onPlay = viewModel::playFrom,
                         onShuffle = viewModel::shuffle,
                         onSave = viewModel::saveToLibrary,
-                        onRetry = { viewModel.load(playlistId, force = true) },
+                        onRetry = { viewModel.load(playlistId, force = true, initialTitle = initialTitle) },
                         isSaving = current.isSaving,
                         savedToLibrary = current.savedToLibrary,
                         saveError = current.saveError,
@@ -184,6 +192,8 @@ fun FeedPlaylistDetailScreen(
                         loadError = current.loadError,
                         backdrop = headerBackdrop,
                         headerHeight = headerHeight,
+                        coverHeight = coverHeight,
+                        titleHeight = with(density) { titleHeight.toDp() },
                         currentPlayingVideoId = chromeState.current?.videoId,
                         isPlaying = chromeState.isPlaying,
                         listState = listState,
@@ -191,16 +201,15 @@ fun FeedPlaylistDetailScreen(
                 }
             }
 
-            ExpressiveHeader(
-                title = playlist?.title?.takeIf(String::isNotBlank) ?: "Playlist",
-                subtitle = playlist?.author ?: "YouTube Music",
-                onBack = onBack,
+            PlaylistHeroBar(
+                title = playlist?.title?.takeIf(String::isNotBlank) ?: initialTitle.ifBlank { "Playlist" },
+                loaded = playlist != null,
+                list = listState,
+                barHeight = headerHeight,
+                top = headerHeight + coverHeight + 16.dp,
                 backdrop = headerBackdrop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .zIndex(2f)
-                    .onSizeChanged { headerHeightPx = it.height },
+                onBack = onBack,
+                onHeight = { titleHeight = it },
             )
         }
     }
@@ -220,6 +229,8 @@ private fun PlaylistContent(
     loadError: String?,
     backdrop: LayerBackdrop?,
     headerHeight: Dp,
+    coverHeight: Dp,
+    titleHeight: Dp,
     currentPlayingVideoId: String?,
     isPlaying: Boolean,
     listState: LazyListState = rememberLazyListState(),
@@ -241,13 +252,6 @@ private fun PlaylistContent(
             totalDurationLabel,
         ).joinToString(" · ")
     }
-
-    val coverHeight = rememberAdaptiveHeroSize(
-        smallPhone = 180.dp,
-        standardPhone = 210.dp,
-        largePhone = 240.dp,
-        tablet = 260.dp,
-    )
 
     LazyColumn(
         state = listState,
@@ -282,18 +286,7 @@ private fun PlaylistContent(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.Start,
                 ) {
-                    Text(
-                        text = playlist.title.ifBlank { "Playlist" },
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = (-1.0).sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Start,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(titleHeight + 8.dp))
                     Text(
                         text = subtitleInfo,
                         style = MaterialTheme.typography.titleSmall,

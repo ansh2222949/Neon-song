@@ -99,6 +99,7 @@ class SettingsViewModel @Inject constructor(
     private val sessionPreferences: SessionPreferences,
     private val themeRepository: ThemeRepository,
     private val settingsPreferences: SettingsPreferences,
+    otherAppEffects: com.neonsong.app.playback.OtherAppEffectsMonitor,
     private val audioEngine: dagger.Lazy<NativeAudioEngine>,
     private val generateRepository: GenerateRepository,
     private val discoverRepository: com.neonsong.app.data.discover.DiscoverRepository,
@@ -129,6 +130,8 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val spotifyAuthState: StateFlow<SpotifyAuthState> = spotifyAuthManager.authState
+    val otherAppEffectsStatus = otherAppEffects.status
+    val externalSoundHealth = otherAppEffects.health
     val spotifyClientId: StateFlow<String> = spotifyAuthManager.clientIdFlow
     val spotifyRedirectUri: StateFlow<String> = spotifyAuthManager.redirectUriFlow
     private val _spotifyPlaylists = MutableStateFlow<List<SavedPlaylist>>(emptyList())
@@ -591,6 +594,21 @@ class SettingsViewModel @Inject constructor(
      *  it automatically in the player; no native call needed here. */
     fun setSystemEffectsMode(enabled: Boolean) = launchSettingsAction("update system effects mode") {
         settingsPreferences.setSystemEffectsMode(enabled)
+    }
+
+    fun setOtherAppEffects(enabled: Boolean) = launchSettingsAction("update effects for other apps") {
+        settingsPreferences.setOtherAppEffects(enabled)
+    }
+
+    fun setSharedOutputFallback(enabled: Boolean) = launchSettingsAction("update shared output fallback") {
+        settingsPreferences.setSharedOutputFallback(enabled)
+    }
+
+    fun setExternalEffect(effect: com.neonsong.app.data.local.ExternalEffect, enabled: Boolean) =
+        launchSettingsAction("update external effect") { settingsPreferences.setExternalEffect(effect, enabled) }
+
+    fun resetExternalEffects() = launchSettingsAction("reset external effects") {
+        settingsPreferences.resetExternalEffects()
     }
 
     /** Synced Music Video (Settings -> Experimental, default OFF). */

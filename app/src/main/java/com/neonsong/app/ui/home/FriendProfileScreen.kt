@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.home
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -145,12 +147,15 @@ fun FriendProfileScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val headerMotion = rememberColumnHeader()
             Column(
                 modifier = Modifier
+                    .nestedScroll(headerMotion)
                     .fillMaxSize()
                     .adaptiveContentWidth(maxWidth = 760.dp),
             ) {
                 ExpressiveHeader(
+                    motion = headerMotion,
                     title = displayTitle,
                     subtitle = "@$username",
                     onBack = onBack,

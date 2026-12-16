@@ -367,9 +367,9 @@ object SettingsSearchIndex {
                 SettingsEntry(
                     id = "audio.equalizer",
                     title = "Equalizer",
-                    subtitle = "Shape sound across 15 frequency bands with custom curves and presets",
+                    subtitle = "Shape sound across 16 frequency bands with custom curves and presets",
                     keywords = listOf(
-                        "equalizer", "eq", "15-band", "presets", "bass", "treble", "midrange",
+                        "equalizer", "eq", "16-band", "presets", "bass", "treble", "midrange",
                         "bass boost", "sound profile", "frequencies", "audio shape"
                     ),
                     icon = Icons.Filled.GraphicEq,
@@ -390,6 +390,20 @@ object SettingsSearchIndex {
                         "dsp apps", "system equalizer", "sound enhancer"
                     ),
                     icon = Icons.AutoMirrored.Filled.VolumeUp,
+                    iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Output & Loudness",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "audio.other_app_effects",
+                    title = "Effects for other apps",
+                    subtitle = "Use Neon Song EQ, Clarity and spatial effects in compatible music apps",
+                    keywords = listOf("wavelet", "other apps", "global eq", "system wide", "spatial", "autoeq", "live sound", "sound health", "voice focus", "dolby", "360 reality"),
+                    icon = Icons.Filled.GraphicEq,
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.AUDIO,

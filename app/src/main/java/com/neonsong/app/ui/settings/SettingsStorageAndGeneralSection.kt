@@ -142,6 +142,7 @@ import com.neonsong.app.ui.common.NeonGlassSection
 import com.neonsong.app.ui.common.SettingsHairlineDivider
 import com.neonsong.app.ui.common.expressivePressScale
 import com.neonsong.app.ui.common.groupShape
+import com.neonsong.app.ui.common.revealOnFirstVisible
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1132,7 +1133,7 @@ internal fun SettingsGlassSection(
     edgeToEdge: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth().revealOnFirstVisible(0.18f)) {
         if (title != null || trailingBadge != null) {
             Row(
                 modifier = Modifier

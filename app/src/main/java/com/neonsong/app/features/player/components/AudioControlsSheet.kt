@@ -252,7 +252,11 @@ private fun PlaybackStudioControls(player: MusicPlayer, state: MusicPlayerState,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = if (isLocked) "Linked tape varispeed mode" else "Independent time/pitch stretch",
+                        text = when {
+                            isBitPerfect -> "Turn off Bit-Perfect to adjust playback"
+                            isLocked -> "Linked • speed and pitch move together"
+                            else -> "Free • change speed or pitch separately"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -341,7 +345,7 @@ private fun PlaybackStudioControls(player: MusicPlayer, state: MusicPlayerState,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Bit-Perfect Mode: DSP time-stretch and pitch shifting are bypassed for bit-exact DAC output.",
+                            text = "Bit-Perfect keeps the original speed and pitch. Turn it off in Audio settings to use these controls.",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF00E676),
                         )

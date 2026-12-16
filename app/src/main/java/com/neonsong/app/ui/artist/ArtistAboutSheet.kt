@@ -71,6 +71,9 @@ import com.neonsong.app.data.model.ArtistExternalLink
 import com.neonsong.app.data.model.ArtistLinkPlatform
 import com.neonsong.app.data.model.ArtistPageData
 import com.neonsong.app.ui.common.ArtworkImage
+import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.rememberProfileEntrance
+import com.neonsong.app.ui.common.revealOnFirstVisible
 
 internal object OfficialBrandVectorPaths {
     const val X_LOGO_SVG =
@@ -131,6 +134,7 @@ internal fun ArtistAboutSheet(
         tonalElevation = 0.dp,
         dragHandle = null,
     ) {
+        val entrance = rememberProfileEntrance(artistName)
         Column(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -148,7 +152,7 @@ internal fun ArtistAboutSheet(
                         .background(colors.onSurfaceVariant.copy(alpha = 0.34f), CircleShape),
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().profileReveal(entrance),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -170,6 +174,7 @@ internal fun ArtistAboutSheet(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth()
+                        .profileReveal(entrance, 0.18f)
                         .liquidGlassSurface(shape = SquircleShape(22.dp), accentTint = accent, borderWidth = 0.8.dp)
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -205,12 +210,13 @@ internal fun ArtistAboutSheet(
                 val bio = data.bio?.trim()?.takeIf(String::isNotEmpty)
                 Text(
                     text = bio ?: stringResource(R.string.artist_about_bio_missing, artistName),
+                    modifier = Modifier.profileReveal(entrance, 0.32f),
                     style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
                     color = if (bio == null) colors.onSurfaceVariant else colors.onSurface,
                 )
 
                 if (data.tags.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.revealOnFirstVisible(0.44f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             stringResource(R.string.artist_about_genres),
                             style = MaterialTheme.typography.titleSmall,
@@ -239,7 +245,7 @@ internal fun ArtistAboutSheet(
                 }
 
                 if (data.externalLinks.isNotEmpty()) {
-                    Column {
+                    Column(Modifier.revealOnFirstVisible(0.50f)) {
                         Text(
                             stringResource(R.string.artist_about_links),
                             style = MaterialTheme.typography.titleSmall,

@@ -168,10 +168,11 @@ fun NeonSongNavHost(
         }
     }
 
+    val pageEnter = ExpressiveMotion.rememberPageEnter()
     NavHost(
         navController = navController,
         startDestination = Screen.Splash.route,
-        enterTransition = { ExpressiveMotion.forwardEnter() },
+        enterTransition = { pageEnter },
         exitTransition = { ExpressiveMotion.forwardExit() },
         popEnterTransition = { ExpressiveMotion.backEnter() },
         popExitTransition = { ExpressiveMotion.backExit() },
@@ -211,11 +212,6 @@ fun NeonSongNavHost(
 
         composable(
             route = Screen.Login.route,
-            enterTransition = {
-                if (initialState.destination.route == Screen.Splash.route) {
-                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(ExpressiveMotion.Quick))
-                } else ExpressiveMotion.forwardEnter()
-            },
         ) {
             val authViewModel: AuthViewModel = hiltViewModel()
             val gateViewModel: LaunchGateViewModel = hiltViewModel()
@@ -263,17 +259,6 @@ fun NeonSongNavHost(
         // clear session) return all the way to Login.
         composable(
             route = Screen.MainShell.route,
-            enterTransition = {
-                if (initialState.destination.route == Screen.Splash.route) {
-                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(280, easing = ExpressiveMotion.AppleEaseOut)) +
-                        androidx.compose.animation.scaleIn(
-                            animationSpec = androidx.compose.animation.core.tween(320, easing = ExpressiveMotion.AppleEaseOut),
-                            initialScale = 0.965f,
-                        )
-                } else {
-                    ExpressiveMotion.forwardEnter()
-                }
-            },
         ) {
             MainShell(
                 onOpenSettings = {
@@ -294,8 +279,8 @@ fun NeonSongNavHost(
                 onOpenPlaylist = { playlistId ->
                     navController.navigate(Screen.PlaylistDetail.createRoute(playlistId))
                 },
-                onOpenFeedPlaylist = { playlistId ->
-                    navController.navigate(Screen.FeedPlaylistDetail.createRoute(playlistId))
+                onOpenFeedPlaylist = { playlistId, title ->
+                    navController.navigate(Screen.FeedPlaylistDetail.createRoute(playlistId, title))
                 },
                 onOpenGenerator = {
                     navController.navigate(Screen.Create.route) { launchSingleTop = true }
@@ -764,12 +749,17 @@ fun NeonSongNavHost(
                 androidx.navigation.navArgument("playlistId") {
                     type = androidx.navigation.NavType.StringType
                 },
+                androidx.navigation.navArgument("title") {
+                    type = androidx.navigation.NavType.StringType
+                    defaultValue = ""
+                },
             ),
         ) { backStackEntry ->
             val playlistId = backStackEntry.arguments?.getString("playlistId").orEmpty()
             PredictiveBackScreen(onBack = { navController.popBackStack() }) {
                 com.neonsong.app.ui.feed.FeedPlaylistDetailScreen(
                     playlistId = playlistId,
+                    initialTitle = backStackEntry.arguments?.getString("title").orEmpty(),
                     onBack = { navController.popBackStack() },
                 )
             }

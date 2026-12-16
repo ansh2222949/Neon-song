@@ -56,7 +56,7 @@ object WidgetUpdater {
                 while (isActive) {
                     delay(PROGRESS_TICK_MS)
                     val snapshot = WidgetSnapshot.read(app)
-                    if (!snapshot.hasSession || !snapshot.isPlaying || !hasPlacedWidgets(app)) {
+                    if (!snapshot.hasSession || !snapshot.isPlaying) {
                         stopWaveAnimation()
                         return@launch
                     }
@@ -86,7 +86,7 @@ object WidgetUpdater {
         }
     }
 
-    /** Stops the ticker if neither Standard nor Obsidian widgets are placed on the home screen. */
+    /** Stops the ticker when the last player widget is removed. */
     fun stopIfNoWidgets(context: Context) {
         if (!hasPlacedWidgets(context.applicationContext)) {
             stopWaveAnimation()
@@ -95,12 +95,9 @@ object WidgetUpdater {
 
     private fun hasPlacedWidgets(context: Context): Boolean = runCatching {
         val manager = AppWidgetManager.getInstance(context)
-        val standard = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidgetReceiver::class.java))
-        if (standard.isNotEmpty()) return@runCatching true
-        val obsidian = manager.getAppWidgetIds(ComponentName(context, ObsidianGlassWidgetReceiver::class.java))
-        if (obsidian.isNotEmpty()) return@runCatching true
-        val aura = manager.getAppWidgetIds(ComponentName(context, AuraWidgetReceiver::class.java))
-        aura.isNotEmpty()
+        PlayerWidget.entries.any {
+            manager.getAppWidgetIds(ComponentName(context, it.provider)).isNotEmpty()
+        }
     }.getOrDefault(false)
 
     private val publishMutex = Mutex()
@@ -189,64 +186,60 @@ object WidgetUpdater {
         context: Context,
         manager: AppWidgetManager,
         ids: IntArray,
-        isObsidian: Boolean,
-        isAura: Boolean = false,
+        widget: PlayerWidget,
+        eqFrame: Int? = 0,
+        progress: Float? = null,
     ) {
         val app = context.applicationContext
         val art = memoryArtBitmap
-        for (appWidgetId in ids) {
+        for (id in ids) {
             runCatching {
-                val views = when {
-                    isAura -> AuraWidgetViews.build(app, appWidgetId, eqFrame = 0, progressOverride = null, memoryArt = art)
-                    isObsidian -> ObsidianWidgetViews.build(app, appWidgetId, eqFrame = 0, progressOverride = null, memoryArt = art)
-                    else -> WidgetViews.build(app, appWidgetId, eqFrame = 0, progressOverride = null, memoryArt = art)
+                val views = when (widget) {
+                    PlayerWidget.STANDARD -> WidgetViews.build(app, id, eqFrame, progress, art)
+                    PlayerWidget.OBSIDIAN -> ObsidianWidgetViews.build(app, id, eqFrame, progress, art)
+                    PlayerWidget.AURA -> AuraWidgetViews.build(app, id, eqFrame, progress, art)
+                    else -> PlayerWidgetViews.build(app, widget, progress, art)
                 }
-                manager.updateAppWidget(appWidgetId, views)
-            }
+                manager.updateAppWidget(id, views)
+            }.onFailure { Log.w(TAG, "Unable to update $widget", it) }
         }
     }
 
-    private fun pushAll(context: Context, eqFrame: Int? = null, progressOverride: Float? = null): Boolean =
-        runCatching {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidgetReceiver::class.java))
-            for (appWidgetId in ids) {
-                val views = WidgetViews.build(context, appWidgetId, eqFrame, progressOverride, memoryArtBitmap)
-                runCatching { manager.updateAppWidget(appWidgetId, views) }
-            }
-            val obsidianIds = manager.getAppWidgetIds(ComponentName(context, ObsidianGlassWidgetReceiver::class.java))
-            for (appWidgetId in obsidianIds) {
-                val views = ObsidianWidgetViews.build(context, appWidgetId, eqFrame, progressOverride, memoryArtBitmap)
-                runCatching { manager.updateAppWidget(appWidgetId, views) }
-            }
-            val auraIds = manager.getAppWidgetIds(ComponentName(context, AuraWidgetReceiver::class.java))
-            for (appWidgetId in auraIds) {
-                val views = AuraWidgetViews.build(context, appWidgetId, eqFrame, progressOverride, memoryArtBitmap)
-                runCatching { manager.updateAppWidget(appWidgetId, views) }
-            }
-            ids.isNotEmpty() || obsidianIds.isNotEmpty() || auraIds.isNotEmpty()
-        }.onFailure { Log.w(TAG, "widget push failed", it) }.getOrDefault(false)
+    private inline fun forPlacedWidgets(
+        context: Context,
+        update: (AppWidgetManager, PlayerWidget, IntArray) -> Unit,
+    ): Boolean {
+        val manager = AppWidgetManager.getInstance(context)
+        var placed = false
+        for (widget in PlayerWidget.entries) {
+            runCatching {
+                val ids = manager.getAppWidgetIds(ComponentName(context, widget.provider))
+                if (ids.isNotEmpty()) {
+                    placed = true
+                    update(manager, widget, ids)
+                }
+            }.onFailure { Log.w(TAG, "Widget refresh failed for $widget", it) }
+        }
+        return placed
+    }
 
-    private fun pushProgressOnly(context: Context, progress: Float): Boolean =
-        runCatching {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidgetReceiver::class.java))
-            for (appWidgetId in ids) {
-                val partial = WidgetViews.buildProgressOnly(context, appWidgetId, progress)
-                runCatching { manager.partiallyUpdateAppWidget(appWidgetId, partial) }
+    private fun pushAll(context: Context, eqFrame: Int? = null, progressOverride: Float? = null) =
+        forPlacedWidgets(context) { manager, widget, ids ->
+            updateWidgetIds(context, manager, ids, widget, eqFrame, progressOverride)
+        }
+
+    private fun pushProgressOnly(context: Context, progress: Float) =
+        forPlacedWidgets(context) { manager, widget, ids ->
+            for (id in ids) {
+                val partial = when (widget) {
+                    PlayerWidget.STANDARD -> WidgetViews.buildProgressOnly(context, id, progress)
+                    PlayerWidget.OBSIDIAN -> ObsidianWidgetViews.buildProgressOnly(context, id, progress)
+                    PlayerWidget.AURA -> AuraWidgetViews.buildProgressOnly(context, id, progress)
+                    else -> PlayerWidgetViews.progress(context, widget, progress)
+                }
+                manager.partiallyUpdateAppWidget(id, partial)
             }
-            val obsidianIds = manager.getAppWidgetIds(ComponentName(context, ObsidianGlassWidgetReceiver::class.java))
-            for (appWidgetId in obsidianIds) {
-                val partial = ObsidianWidgetViews.buildProgressOnly(context, appWidgetId, progress)
-                runCatching { manager.partiallyUpdateAppWidget(appWidgetId, partial) }
-            }
-            val auraIds = manager.getAppWidgetIds(ComponentName(context, AuraWidgetReceiver::class.java))
-            for (appWidgetId in auraIds) {
-                val partial = AuraWidgetViews.buildProgressOnly(context, appWidgetId, progress)
-                runCatching { manager.partiallyUpdateAppWidget(appWidgetId, partial) }
-            }
-            ids.isNotEmpty() || obsidianIds.isNotEmpty() || auraIds.isNotEmpty()
-        }.onFailure { Log.w(TAG, "widget partial progress push failed", it) }.getOrDefault(false)
+        }
 
     private fun readLiveFraction(context: Context, fallback: Float): Float = runCatching {
         val controller = WidgetActions.resolveController(context) ?: return fallback

@@ -81,8 +81,11 @@ sealed class Screen(val route: String) {
             return "watch_playlist/$encId?title=$encTitle"
         }
     }
-    data object FeedPlaylistDetail : Screen("feed_playlist/{playlistId}") {
-        fun createRoute(playlistId: String) = "feed_playlist/${encodeArg(playlistId)}"
+    data object FeedPlaylistDetail : Screen("feed_playlist/{playlistId}?title={title}") {
+        fun createRoute(playlistId: String, title: String = ""): String {
+            val route = "feed_playlist/${encodeArg(playlistId)}"
+            return if (title.isBlank()) route else "$route?title=${encodeArg(title)}"
+        }
     }
     data object PlaylistDetail : Screen("playlist_detail/{playlistId}") {
         fun createRoute(playlistId: Long) = "playlist_detail/$playlistId"

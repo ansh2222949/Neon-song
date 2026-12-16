@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.settings
 
+import com.neonsong.app.ui.common.rememberOverlayHeader
+import com.neonsong.app.ui.common.scrollHeaderBody
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
@@ -49,6 +51,7 @@ fun SettingsGlassScaffold(
     val settingsBackdrop = rememberLayerBackdrop { drawContent() }
     val backdrop: LayerBackdrop? = if (isGlassSupported) settingsBackdrop else null
     val bottomChromePadding = LocalBottomChromePadding.current
+    val headerMotion = rememberOverlayHeader(listState)
 
     SubcomposeLayout(
         modifier = modifier.fillMaxSize(),
@@ -56,6 +59,7 @@ fun SettingsGlassScaffold(
         val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
         val headerPlaceables = subcompose("settings_header") {
             ExpressiveHeader(
+                motion = headerMotion,
                 title = title,
                 subtitle = subtitle,
                 onBack = onBack,
@@ -79,7 +83,11 @@ fun SettingsGlassScaffold(
                 rotatingBackgroundEnabled = rotatingBackgroundEnabled,
                 backdrop = backdrop,
                 contentPadding = contentPadding,
-                content = content,
+                content = { padding, source ->
+                    Box(Modifier.fillMaxSize().scrollHeaderBody(headerMotion), contentAlignment = Alignment.TopCenter) {
+                        content(padding, source)
+                    }
+                },
             )
         }.map { it.measure(constraints) }
 

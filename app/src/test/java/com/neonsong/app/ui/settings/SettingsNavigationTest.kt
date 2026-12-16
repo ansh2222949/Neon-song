@@ -22,6 +22,7 @@ class SettingsNavigationTest {
         }
         assertEquals(5, getTargetSectionIndex("appearance.reactive_lyrics_bounce"))
         assertEquals(3, getTargetSectionIndex("audio.equalizer"))
+        assertEquals(3, getTargetSectionIndex("audio.other_app_effects"))
         assertEquals(6, getTargetSectionIndex("audio.automix"))
         assertEquals(1, getTargetSectionIndex("library.spotify_import"))
         assertEquals(2, getTargetSectionIndex("library.modules"))

@@ -7,14 +7,31 @@ import android.content.Intent
 import android.os.Bundle
 import kotlinx.coroutines.launch
 
-class ObsidianGlassWidgetReceiver : AppWidgetProvider() {
+class NowPlayingWidgetReceiver : PlayerWidgetReceiver()
+class ObsidianGlassWidgetReceiver : PlayerWidgetReceiver()
+class AuraWidgetReceiver : PlayerWidgetReceiver()
+class VinylWidgetReceiver : PlayerWidgetReceiver()
+class MidnightWidgetReceiver : PlayerWidgetReceiver()
+class PulseWidgetReceiver : PlayerWidgetReceiver()
+
+internal enum class PlayerWidget(val provider: Class<out PlayerWidgetReceiver>) {
+    STANDARD(NowPlayingWidgetReceiver::class.java),
+    OBSIDIAN(ObsidianGlassWidgetReceiver::class.java),
+    AURA(AuraWidgetReceiver::class.java),
+    VINYL(VinylWidgetReceiver::class.java),
+    MIDNIGHT(MidnightWidgetReceiver::class.java),
+    PULSE(PulseWidgetReceiver::class.java),
+}
+
+abstract class PlayerWidgetReceiver : AppWidgetProvider() {
+    private val widget get() = PlayerWidget.entries.first { it.provider == javaClass }
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val pending = goAsync()
         val app = context.applicationContext
         WidgetUpdater.scope.launch {
             try {
-                WidgetUpdater.updateWidgetIds(app, manager, ids, isObsidian = true)
+                WidgetUpdater.updateWidgetIds(app, manager, ids, widget)
                 val snapshot = WidgetSnapshot.read(app)
                 if (snapshot.hasSession && snapshot.isPlaying) {
                     WidgetUpdater.startWaveAnimation(app)
@@ -31,16 +48,7 @@ class ObsidianGlassWidgetReceiver : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle?,
     ) {
-        super.onAppWidgetOptionsChanged(context, manager, appWidgetId, newOptions)
-        val pending = goAsync()
-        val app = context.applicationContext
-        WidgetUpdater.scope.launch {
-            try {
-                WidgetUpdater.updateWidgetIds(app, manager, intArrayOf(appWidgetId), isObsidian = true)
-            } finally {
-                runCatching { pending.finish() }
-            }
-        }
+        onUpdate(context, manager, intArrayOf(appWidgetId))
     }
 
     override fun onReceive(context: Context, intent: Intent) {

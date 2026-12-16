@@ -1,13 +1,10 @@
 package com.neonsong.app.ui.common
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,7 +12,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material.icons.Icons
@@ -23,10 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -36,13 +29,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.kyant.backdrop.Backdrop
 import com.neonsong.app.ui.theme.LayerBackdrop
@@ -73,23 +61,12 @@ fun rememberExpressiveHeaderBackdrop(): LayerBackdrop? {
 }
 
 @Composable
-fun Modifier.liquidHeaderEntrance(): Modifier {
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(reveal) {
-        reveal.animateTo(1f, androidx.compose.animation.core.tween(270, easing = ExpressiveMotion.AppleEaseOut))
-    }
-    return graphicsLayer {
-        translationY = -10.dp.toPx() * (1f - reveal.value)
-        alpha = 0.70f + 0.30f * reveal.value
-        scaleX = 0.985f + 0.015f * reveal.value
-        scaleY = scaleX
-        transformOrigin = TransformOrigin(0.5f, 0f)
-    }
-}
+fun Modifier.liquidHeaderEntrance(): Modifier = profileReveal(rememberProfileEntrance())
 
 @Composable
 fun ExpressiveHeader(
     title: String,
+    motion: HeaderMotion,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
@@ -105,7 +82,7 @@ fun ExpressiveHeader(
         backdrop != null &&
         isLiquidGlassBackdropSupported()
 
-    Box(modifier.fillMaxWidth().liquidHeaderEntrance().zIndex(1f)) {
+    Box(modifier.fillMaxWidth().liquidHeaderEntrance().scrollHeader(motion).zIndex(1f)) {
         Surface(
             shape = HeaderShape,
             color = if (isGlassActive) {
@@ -188,63 +165,40 @@ fun ExpressiveHeader(
                     )
                     .padding(top = 6.dp, bottom = 10.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onBack != null) {
-                        LiquidGlassIconButton(
-                            onClick = onBack,
-                            modifier = Modifier.size(40.dp),
-                            accentTint = Color.Unspecified,
-                            contentDescription = "Back",
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
+                ScrollHeaderRow(
+                    motion = motion,
+                    title = title,
+                    subtitle = subtitle,
+                    color = contentColor,
+                    captionColor = secondaryContentColor,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    leading = {
+                        if (onBack != null) {
+                            LiquidGlassIconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(40.dp),
+                                accentTint = Color.Unspecified,
                                 contentDescription = "Back",
-                                tint = contentColor,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = contentColor,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        } else {
+                            NeonAppLogo(size = 36.dp)
                         }
-                        Spacer(Modifier.width(6.dp))
-                    }
-
-                    NeonAppLogo(size = 36.dp)
-                    Spacer(Modifier.width(12.dp))
-
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.25).sp,
-                            ),
-                            color = contentColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                    },
+                    actions = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = actions,
                         )
-                        subtitle?.takeUnless { it.equals(title, ignoreCase = true) }?.let {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = secondaryContentColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        actions()
-                    }
-                }
+                    },
+                )
             }
         }
     }

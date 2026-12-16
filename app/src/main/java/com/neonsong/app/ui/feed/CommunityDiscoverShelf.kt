@@ -26,7 +26,7 @@ internal fun CommunityDiscoverShelf(
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
     onPlayTracksQueue: (List<YouTubeMusicTrack>, Int, String) -> Unit,
     onPlayPlaylist: (YouTubePlaylistSummary) -> Unit,
-    onOpenPlaylist: (String) -> Unit,
+    onOpenPlaylist: (playlistId: String, title: String) -> Unit,
     onTrackMenu: (YouTubeMusicTrack) -> Unit,
     onTrackLongClick: (YouTubeMusicTrack) -> Unit,
     modifier: Modifier = Modifier,
@@ -42,7 +42,7 @@ internal fun CommunityDiscoverShelf(
             eyebrow = shelf.strapline,
             subtitle = shelf.subtitle,
             showMore = moreId != null,
-            onMoreClick = moreId?.let { { onOpenPlaylist(it) } },
+            onMoreClick = moreId?.let { { onOpenPlaylist(it, shelf.title) } },
             onPlayAll = if (daily) { { onPlayTracksQueue(tracks, 0, shelf.title) } } else null,
             outlinedPlayAll = daily,
         )
@@ -71,7 +71,7 @@ internal fun CommunityDiscoverShelf(
                         isCommunityPlaylistItem(item) -> {
                             val playlist = item as HomeShelfItem.Playlist
                             CommunityPlaylistShelfItem(playlist, visible, width,
-                                onOpen = { onOpenPlaylist(playlist.playlist.id) },
+                                onOpen = { onOpenPlaylist(playlist.playlist.id, playlist.playlist.title) },
                                 onPlay = { onPlayPlaylist(playlist.playlist) },
                                 onSong = { onPlayTrack(it, playlist.playlist.title) },
                                 onMenu = onTrackMenu)

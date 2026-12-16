@@ -2183,8 +2183,8 @@ class MusicPlayer @Inject constructor(
                             // Bulletproofing: tempo stretch resamples and any
                             // leftover fade gain scales samples — both defeat
                             // bit-perfect, so engaging the mode resets them.
-                            if (runCatching { player.playbackParameters.speed }.getOrDefault(1f) != 1f) {
-                                runCatching { player.setPlaybackSpeed(1f) }
+                            if (player.playbackParameters != PlaybackParameters.DEFAULT) {
+                                player.playbackParameters = PlaybackParameters.DEFAULT
                             }
                             if (!castBrowserAudioMuted && runCatching { player.volume }.getOrDefault(1f) != 1f) {
                                 runCatching { player.volume = 1f }
@@ -5475,7 +5475,7 @@ class MusicPlayer @Inject constructor(
             player.playbackParameters.speed < 2f -> 2f
             else -> 0.75f
         }
-        player.setPlaybackSpeed(next)
+        setPlaybackParameters(next, player.playbackParameters.pitch)
     }
 
     fun setPlaybackParameters(speed: Float, pitch: Float) = onMain {

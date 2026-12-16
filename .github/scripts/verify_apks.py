@@ -10,7 +10,7 @@ import subprocess
 from zipfile import ZipFile
 
 
-CERTIFICATE = "78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65"
+CERTIFICATE = "66fd545e602187c733267b38094fced644d8fbb3a5d88e908e6c402255bc32a0"
 BUILD_TOOLS = "36.0.0"
 
 

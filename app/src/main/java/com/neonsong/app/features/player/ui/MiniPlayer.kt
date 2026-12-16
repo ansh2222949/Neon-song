@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -19,8 +18,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -339,7 +336,7 @@ fun MiniPlayer(
         label = "Mini player play press",
     )
     val playing = animateFloatAsState(if (state.isPlaying) 1f else 0f,
-        tween(220, easing = FastOutSlowInEasing), label = "Mini player playback")
+        tween(ExpressiveMotion.Standard, easing = ExpressiveMotion.AppleEaseOut), label = "Mini player playback")
 
     var dragX by remember(track.videoId, track.title) { mutableFloatStateOf(0f) }
     var dragY by remember(track.videoId, track.title) { mutableFloatStateOf(0f) }
@@ -353,6 +350,7 @@ fun MiniPlayer(
     )
 
     val density = LocalDensity.current
+    val travelPx = with(density) { ExpressiveMotion.PlayerTravel.roundToPx() }
     val horizontalThreshold = with(density) { 48.dp.toPx() }
     val expandThreshold = with(density) { 30.dp.toPx() }
     val dismissThreshold = with(density) { 52.dp.toPx() }
@@ -624,8 +622,9 @@ fun MiniPlayer(
                                     targetState = track,
                                     contentKey = { it.stableId },
                                     transitionSpec = {
-                                        (fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.92f)) togetherWith
-                                            fadeOut(tween(115))
+                                        (fadeIn(tween(ExpressiveMotion.Standard, easing = ExpressiveMotion.AppleEaseOut)) +
+                                            scaleIn(ExpressiveMotion.ProfileTween, initialScale = 1.04f)) togetherWith
+                                            fadeOut(tween(ExpressiveMotion.Quick))
                                     },
                                     label = "Mini cover",
                                 ) { item ->
@@ -644,8 +643,8 @@ fun MiniPlayer(
                         AnimatedContent(
                             targetState = track,
                             transitionSpec = {
-                                (fadeIn(tween(170)) + slideInVertically(tween(210)) { it / 5 }) togetherWith
-                                    (fadeOut(tween(105)) + slideOutVertically(tween(140)) { -it / 6 })
+                                ExpressiveMotion.revealEnter(travelPx, ExpressiveMotion.Standard) togetherWith
+                                    ExpressiveMotion.revealExit(-travelPx / 2)
                             },
                             contentKey = { "${it.videoId}_${it.title}_${it.artist}" },
                             modifier = Modifier

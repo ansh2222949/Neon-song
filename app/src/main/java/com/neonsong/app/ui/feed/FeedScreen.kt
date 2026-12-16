@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.feed
 
+import com.neonsong.app.ui.common.rememberOverlayHeader
+import com.neonsong.app.ui.common.scrollHeaderBody
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
@@ -85,8 +87,7 @@ import com.neonsong.app.ui.feed.cards.rememberWideCardWidth
 import com.neonsong.app.ui.navigation.ArtistAlbumNavigator
 import com.neonsong.app.ui.player.LocalMusicPlayer
 import com.neonsong.app.ui.common.NeonGlassSection
-import com.neonsong.app.ui.common.profileReveal
-import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.revealingItem
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
 import com.neonsong.app.ui.theme.SquircleShape
 import com.neonsong.app.ui.theme.isLiquidGlassBackdropSupported
@@ -114,7 +115,7 @@ fun FeedScreen(
     onOpenSettingsSection: (String) -> Unit = { onOpenSettings() },
     onOpenSearch: () -> Unit,
     onOpenDiscover: () -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenPlaylist: (Long) -> Unit = {},
     onOpenGenerator: () -> Unit = {},
     onOpenFriends: () -> Unit = {},
@@ -199,12 +200,6 @@ fun FeedScreen(
         }
     }
 
-    val feedEntrance = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(hasFeedContent) {
-        if (hasFeedContent && feedEntrance.value < 1f) {
-            feedEntrance.animateTo(1f, androidx.compose.animation.core.tween(350, easing = ExpressiveMotion.AppleEaseOut))
-        }
-    }
     val radioPreview = remember(state.feedData) {
         state.feedData.radioSeeds().take(12).toList()
     }
@@ -240,6 +235,7 @@ fun FeedScreen(
     // Keep glass source stable so starting/stopping scroll never tears down the modifier chain or flickers the header
     val isGlassSupported = isLiquidGlassBackdropSupported()
 
+    val headerMotion = rememberOverlayHeader(listState)
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
     val headerTopPadding = remember(headerHeightPx, density) {
@@ -332,6 +328,7 @@ fun FeedScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
+                            .scrollHeaderBody(headerMotion)
                             .fillMaxHeight()
                             .adaptiveContentWidth(maxWidth = 1000.dp)
                             .safeHorizontalContentPadding(),
@@ -342,8 +339,8 @@ fun FeedScreen(
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
                         if (showSynthetic && isSectionVisible(HomeSection.HERO)) {
-                            item(key = "hero", contentType = "hero") {
-                                Column(Modifier.profileReveal(feedEntrance, 0f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            revealingItem(key = "hero", contentType = "hero") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     FlowRow(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -381,7 +378,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && spotifyImports.isNotEmpty()) {
-                            item(key = "spotify_imports", contentType = "media_row") {
+                            revealingItem(key = "spotify_imports", contentType = "media_row", start = 0.12f) {
                                 Column {
                                     FeedSectionHeader(title = "Your Spotify playlists")
                                     FeedMediaRow {
@@ -399,7 +396,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.QUICK_TILES) && quickTiles.isNotEmpty()) {
-                            item(key = "quick_tiles", contentType = "quick_tiles") {
+                            revealingItem(key = "quick_tiles", contentType = "quick_tiles", start = 0.18f) {
                                 FeedGlassSection {
                                     FeedSectionHeader(
                                         title = "Quick access",
@@ -413,11 +410,11 @@ fun FeedScreen(
                                                 tile.collection == "discover_mix" -> viewModel.playDiscoverMix(tile)
                                                 tile.collection == "mix" -> onOpenGenerator()
                                                 tile.collection == "my_mix" -> viewModel.playMyMix(tile)
-                                                tile.collection == "yt_liked" || tile.playlistId == "yt_liked" -> onOpenFeedPlaylist("yt_liked")
-                                                tile.collection == "yt_recent" || tile.playlistId == "yt_recent" -> onOpenFeedPlaylist("yt_recent")
+                                                tile.collection == "yt_liked" || tile.playlistId == "yt_liked" -> onOpenFeedPlaylist("yt_liked", tile.title)
+                                                tile.collection == "yt_recent" || tile.playlistId == "yt_recent" -> onOpenFeedPlaylist("yt_recent", tile.title)
                                                 tile.collection == "new_releases" -> onOpenNewReleases()
                                                 tile.localPlaylistId != null -> onOpenPlaylist(tile.localPlaylistId)
-                                                !tile.playlistId.isNullOrBlank() -> onOpenFeedPlaylist(tile.playlistId)
+                                                !tile.playlistId.isNullOrBlank() -> onOpenFeedPlaylist(tile.playlistId, tile.title)
                                                 else -> viewModel.handleQuickTileClick(tile)
                                             }
                                         },
@@ -430,7 +427,7 @@ fun FeedScreen(
                             val displayTags = state.feedData.tasteTags.ifEmpty {
                                 listOf("Rock", "Indie", "Pop", "Electronic", "Hip-Hop", "R&B", "Synthwave", "Alternative")
                             }
-                            item(key = "taste_strip", contentType = "taste_strip") {
+                            revealingItem(key = "taste_strip", contentType = "taste_strip", start = 0.24f) {
                                 TasteStrip(
                                     tags = displayTags,
                                     launching = state.launchingRadio,
@@ -454,8 +451,9 @@ fun FeedScreen(
                             } else {
                                 for ((shelfIndex, shelf) in state.chipShelves.withIndex()) {
                                     if (shelf.items.isEmpty()) continue
-                                    item(
+                                    revealingItem(
                                         key = "chip_shelf_${shelfIndex}_${shelf.title}",
+                                        start = 0.09f * shelfIndex.coerceAtMost(4),
                                         contentType = "home_shelf",
                                     ) {
                                         HomeShelfCard(
@@ -474,8 +472,9 @@ fun FeedScreen(
                             }
                         } else {
                             for ((shelfIndex, shelf) in visibleNativeShelves.withIndex()) {
-                                item(
+                                revealingItem(
                                     key = "native_shelf_${shelfIndex}_${shelf.title}",
+                                    start = 0.09f * shelfIndex.coerceAtMost(4),
                                     contentType = "home_shelf",
                                 ) {
                                     HomeShelfCard(
@@ -494,8 +493,8 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.QUICK_PICKS) && state.feedData.quickPicks.isNotEmpty()) {
-                            item(key = "quick_picks", contentType = "quick_picks") {
-                                Column(modifier = Modifier.fillMaxWidth().profileReveal(feedEntrance, 0.18f)) {
+                            revealingItem(key = "quick_picks", contentType = "quick_picks", start = 0.32f) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     val title = "Picked for you"
                                     val subtitle = if (state.feedData.hasYtRecommendations) {
                                         "From your listening · refreshed for you"
@@ -535,7 +534,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && discoveryTracks.isNotEmpty()) {
-                            item(key = "discover_new_music", contentType = "media_row") {
+                            revealingItem(key = "discover_new_music", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = stringResource(R.string.feed_discover),
@@ -573,7 +572,7 @@ fun FeedScreen(
 
                         if (showSynthetic && isSectionVisible(HomeSection.BECAUSE_YOU_LISTEN_TO)) {
                             state.feedData.becauseYouListenTo?.takeIf { it.items.isNotEmpty() }?.let { section ->
-                                item(key = "because_you_listen_to", contentType = "media_row") {
+                                revealingItem(key = "because_you_listen_to", contentType = "media_row") {
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         FeedSectionHeader(
                                             title = section.title,
@@ -617,7 +616,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.FRESH_FINDS) && state.feedData.freshFinds.isNotEmpty()) {
-                            item(key = "fresh_finds", contentType = "media_row") {
+                            revealingItem(key = "fresh_finds", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Fresh finds",
@@ -659,7 +658,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.JUMP_BACK_IN) && state.feedData.jumpBackIn.isNotEmpty()) {
-                            item(key = "jump_back_in", contentType = "media_row") {
+                            revealingItem(key = "jump_back_in", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Recently Played",
@@ -694,7 +693,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.MIXES) && state.feedData.mixes.isNotEmpty()) {
-                            item(key = "mixed_for_you", contentType = "media_row") {
+                            revealingItem(key = "mixed_for_you", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Mixes to explore",
@@ -726,7 +725,7 @@ fun FeedScreen(
 
                         if (showSynthetic && isSectionVisible(HomeSection.SPOTLIGHT)) {
                             state.feedData.spotlight?.let { spotlight ->
-                                item(key = "spotlight_hero", contentType = "spotlight") {
+                                revealingItem(key = "spotlight_hero", contentType = "spotlight") {
                                     SpotlightHeroCard(
                                         spotlight = spotlight,
                                         onPlayRadio = {
@@ -750,7 +749,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.TOP_ARTISTS) && individualTopArtists.isNotEmpty()) {
-                            item(key = "top_artists", contentType = "artists_row") {
+                            revealingItem(key = "top_artists", contentType = "artists_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Artists for you",
@@ -781,7 +780,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.HEAVY_ROTATION) && state.feedData.heavyRotation.isNotEmpty()) {
-                            item(key = "heavy_rotation", contentType = "media_row") {
+                            revealingItem(key = "heavy_rotation", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Favorites to revisit",
@@ -820,7 +819,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.ALBUMS) && state.feedData.recentAlbums.isNotEmpty()) {
-                            item(key = "albums_in_rotation", contentType = "media_row") {
+                            revealingItem(key = "albums_in_rotation", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Albums for you",
@@ -852,7 +851,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.CHARTS) && state.feedData.charts.isNotEmpty()) {
-                            item(key = "trending_charts", contentType = "charts") {
+                            revealingItem(key = "trending_charts", contentType = "charts") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Trending now",
@@ -894,7 +893,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.NEW_RELEASES) && state.feedData.newReleases.isNotEmpty()) {
-                            item(key = "new_releases", contentType = "media_row") {
+                            revealingItem(key = "new_releases", contentType = "media_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "New Releases for You",
@@ -930,7 +929,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic && isSectionVisible(HomeSection.FRIENDS) && state.feedData.friends.isNotEmpty()) {
-                            item(key = "friends_activity", contentType = "friends_row") {
+                            revealingItem(key = "friends_activity", contentType = "friends_row") {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     FeedSectionHeader(
                                         title = "Your friends",
@@ -962,8 +961,9 @@ fun FeedScreen(
                         if (!state.isChipActive) {
                             for ((shelfIndex, shelf) in state.pagedShelves.withIndex()) {
                                 if (shelf.items.isEmpty()) continue
-                                item(
+                                revealingItem(
                                     key = "paged_shelf_${shelfIndex}_${shelf.title}",
+                                    start = 0.09f * shelfIndex.coerceAtMost(4),
                                     contentType = "home_shelf",
                                 ) {
                                     HomeShelfCard(
@@ -995,7 +995,7 @@ fun FeedScreen(
                         }
 
                         if (showSynthetic) {
-                            item(key = "feed_footer", contentType = "footer") {
+                            revealingItem(key = "feed_footer", contentType = "footer") {
                                 FeedFooter(lastUpdatedMillis = state.feedData.lastUpdatedMillis)
                             }
                         }
@@ -1017,10 +1017,7 @@ fun FeedScreen(
             onOpenSearch = onOpenSearch,
             onOpenSettings = onOpenSettings,
             onOpenAccount = { showAccountSheet = true },
-            scrollFraction = {
-                if (listState.firstVisibleItemIndex > 0) 1f
-                else (listState.firstVisibleItemScrollOffset / (density.density * 88f)).coerceIn(0f, 1f)
-            },
+            motion = headerMotion,
             modifier = Modifier
                 .fillMaxWidth()
                 .adaptiveContentWidth(maxWidth = 920.dp)

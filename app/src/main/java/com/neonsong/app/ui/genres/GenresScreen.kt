@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.genres
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -103,12 +105,15 @@ fun GenresScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val headerMotion = rememberColumnHeader()
             Column(
                 Modifier
+                    .nestedScroll(headerMotion)
                     .fillMaxSize()
                     .adaptiveContentWidth(maxWidth = 860.dp),
             ) {
                 ExpressiveHeader(
+                    motion = headerMotion,
                     title = "Your Genres",
                     subtitle = "Based on your listening history",
                     onBack = onBack,

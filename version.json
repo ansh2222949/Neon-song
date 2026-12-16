@@ -1,8 +1,8 @@
 {
-  "version": "5.0.3",
-  "versionCode": 29,
-  "changelog": "• Try Mix Studio with Familiar, Balanced and Explore mixes. Suggestions adapt to your listening time, repeat plays and skips.\n• Random Auto DJ can mix mid-song when the beats line up.\n• Explore the updated Home, profile and album screens with smoother transitions.\n• Open full soundtrack listings from the player and expand the mini-player more reliably.",
-  "downloadUrl": "https://github.com/ansh2222949/Neon-song/releases/download/v5.0.3/NeonSong.apk",
-  "releaseUrl": "https://github.com/ansh2222949/Neon-song/releases/tag/v5.0.3",
+  "version": "5.0.7",
+  "versionCode": 33,
+  "changelog": "• Live sound shows which effects are connected, EQ levels and audio route status. Switch effects individually while listening.\n• External EQ stays connected across short track gaps and when opening Neon. Live adjustments fade between settings.\n• Voice focus and level guard help keep vocals clear. See Android spatial status separately from the app session.",
+  "downloadUrl": "https://github.com/ansh2222949/Neon-song/releases/download/v5.0.7/NeonSong.apk",
+  "releaseUrl": "https://github.com/ansh2222949/Neon-song/releases/tag/v5.0.7",
   "isMandatory": false
 }

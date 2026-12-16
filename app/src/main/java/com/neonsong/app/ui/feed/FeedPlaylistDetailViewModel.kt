@@ -21,6 +21,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+internal fun feedPlaylistName(loaded: String, fallback: String): String =
+    loaded.takeUnless { it.isBlank() || it.equals("Playlist", ignoreCase = true) }
+        ?: fallback.ifBlank { "Playlist" }
+
 sealed interface FeedPlaylistDetailUiState {
     data object Loading : FeedPlaylistDetailUiState
 
@@ -52,7 +56,7 @@ class FeedPlaylistDetailViewModel @Inject constructor(
 
     private var loadJob: Job? = null
 
-    fun load(playlistId: String, force: Boolean = false) {
+    fun load(playlistId: String, force: Boolean = false, initialTitle: String = "") {
         if (playlistId.isBlank()) {
             _uiState.value = FeedPlaylistDetailUiState.Error("This playlist is unavailable.")
             return
@@ -65,7 +69,11 @@ class FeedPlaylistDetailViewModel @Inject constructor(
         loadJob = viewModelScope.launch {
             val liked = playlistId == "yt_liked"
             val recent = playlistId == "yt_recent"
-            val title = if (liked) "Liked on YouTube" else if (recent) "Recently played" else "Playlist"
+            val title = when {
+                liked -> "Liked on YouTube"
+                recent -> "Recently played"
+                else -> previous?.playlist?.title?.takeIf(String::isNotBlank) ?: initialTitle.ifBlank { "Playlist" }
+            }
             val author = if (liked) "Your favorites" else "YouTube Music"
             fun showTracks(tracks: List<YouTubeMusicTrack>) {
                 coroutineContext.ensureActive()
@@ -98,7 +106,7 @@ class FeedPlaylistDetailViewModel @Inject constructor(
                 }
                 if (result != null) {
                     _uiState.value = FeedPlaylistDetailUiState.Success(
-                        result.copy(id = playlistId, title = if (liked || recent) title else result.title.ifBlank { title },
+                        result.copy(id = playlistId, title = if (liked || recent) title else feedPlaylistName(result.title, title),
                             author = result.author?.takeIf(String::isNotBlank) ?: author),
                         // Truncated continuation pages still show what loaded, with
                         // an inline retry for the remainder (fixes logged-out

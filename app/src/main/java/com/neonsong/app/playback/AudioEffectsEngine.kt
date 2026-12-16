@@ -1,5 +1,6 @@
 package com.neonsong.app.playback
 
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.os.Build
@@ -68,8 +69,7 @@ class AudioEffectsEngine @Inject constructor(
     @Volatile private var replayGainTags: ReplayGainTags? = null
 
     private var attachedSessionId = C.AUDIO_SESSION_ID_UNSET
-    private var toneEffect: ToneEffect? = null
-    private var lastAppliedCurve: FloatArray? = null
+    private val tone = PlatformToneEffect()
 
     init {
         jobs += applicationScope.launch(Dispatchers.Default) {
@@ -115,7 +115,7 @@ class AudioEffectsEngine @Inject constructor(
 
     /** Follows ExoPlayer whenever Android creates or replaces its audio session. */
     fun attach(audioSessionId: Int) {
-        requestedSessionId = audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET }
+        requestedSessionId = audioSessionId.takeIf { it > 0 }
             ?: C.AUDIO_SESSION_ID_UNSET
         requestApply()
     }
@@ -216,9 +216,9 @@ class AudioEffectsEngine @Inject constructor(
         val loudnessActive = loudnessMode != LoudnessMode.OFF && loudnessGainDb != 0f
         val needsTone = userEqEnabled || studioClarityEnabled || loudnessActive
         if (needsTone) {
-            applyToneEffect(buildCombinedCurve(userEqEnabled, preview?.second, loudnessActive, loudnessGainDb))
+            tone.apply(attachedSessionId, buildCombinedCurve(userEqEnabled, preview?.second, loudnessActive, loudnessGainDb))
         } else {
-            releaseToneInternal()
+            releaseAllInternal()
         }
     }
 
@@ -250,10 +250,23 @@ class AudioEffectsEngine @Inject constructor(
             }
         }
 
-    private fun applyToneEffect(gainsDb: FloatArray) {
+    private fun releaseAllInternal() = tone.close()
+
+    private companion object {
+        const val LOUDNESS_STAGE_MAX_GAIN_DB = 15f
+    }
+}
+
+/** One session per owner. Close before changing the session ID. */
+internal class PlatformToneEffect : Closeable {
+    private var toneEffect: ToneEffect? = null
+    private var lastAppliedCurve: FloatArray? = null
+
+    fun apply(attachedSessionId: Int, gainsDb: FloatArray, sharedOutput: Boolean = false): Boolean {
+        require(if (sharedOutput) attachedSessionId == 0 else attachedSessionId > 0)
         var effect = toneEffect
         val existingControl = effect != null && effect.hasControl()
-        if (existingControl && lastAppliedCurve?.contentEquals(gainsDb) == true) return
+        if (existingControl && lastAppliedCurve?.contentEquals(gainsDb) == true && effect?.isEnabled() == true) return true
         if (!existingControl) {
             releaseToneInternal()
             effect = createToneEffect(attachedSessionId)
@@ -261,7 +274,7 @@ class AudioEffectsEngine @Inject constructor(
         }
         if (effect?.apply(gainsDb) == true) {
             lastAppliedCurve = gainsDb.copyOf()
-            return
+            return true
         }
 
         if (effect is ModernDynamicsEffect) {
@@ -271,6 +284,7 @@ class AudioEffectsEngine @Inject constructor(
             toneEffect = legacy
             if (legacy?.apply(gainsDb) == true) {
                 lastAppliedCurve = gainsDb.copyOf()
+                return true
             } else {
                 Log.w(TAG, "Platform Equalizer is unavailable on this audio route")
                 releaseToneInternal()
@@ -279,6 +293,7 @@ class AudioEffectsEngine @Inject constructor(
             Log.w(TAG, "Platform Equalizer failed on this audio route")
             releaseToneInternal()
         }
+        return false
     }
 
     private fun createToneEffect(audioSessionId: Int): ToneEffect? {
@@ -288,7 +303,7 @@ class AudioEffectsEngine @Inject constructor(
         return LegacyEqualizerEffect.create(audioSessionId)
     }
 
-    private fun releaseAllInternal() {
+    override fun close() {
         releaseToneInternal()
     }
 
@@ -299,6 +314,7 @@ class AudioEffectsEngine @Inject constructor(
     }
     private interface ToneEffect {
         fun hasControl(): Boolean
+        fun isEnabled(): Boolean
         fun apply(gainsDb: FloatArray): Boolean
         fun release()
     }
@@ -307,7 +323,9 @@ class AudioEffectsEngine @Inject constructor(
     private class ModernDynamicsEffect private constructor(
         private val processor: DynamicsProcessing,
     ) : ToneEffect {
+        private var configured = false
         override fun hasControl(): Boolean = runCatching { processor.hasControl() }.getOrDefault(false)
+        override fun isEnabled(): Boolean = runCatching { processor.enabled }.getOrDefault(false)
 
         override fun apply(gainsDb: FloatArray): Boolean = runCatching {
             val headroomDb = calculateHeadroomDb(gainsDb)
@@ -320,31 +338,33 @@ class AudioEffectsEngine @Inject constructor(
                 )
             }
             processor.setPreEqAllChannelsTo(preEq)
-            processor.setLimiterAllChannelsTo(
-                DynamicsProcessing.Limiter(
-                    true,
-                    true,
-                    0,
-                    1.0f,
-                    120.0f,
-                    12.0f,
-                    -1.0f,
-                    0.0f,
-                ),
-            )
-            processor.enabled = true
+            if (!configured || !processor.enabled) {
+                processor.setLimiterAllChannelsTo(
+                    DynamicsProcessing.Limiter(
+                        true,
+                        true,
+                        0,
+                        1.0f,
+                        120.0f,
+                        12.0f,
+                        -1.0f,
+                        0.0f,
+                    ),
+                )
+                check(processor.setEnabled(true) == AudioEffect.SUCCESS)
+                configured = true
+            }
+            check(processor.hasControl() && processor.enabled)
         }.onFailure { Log.w(TAG, "DynamicsProcessing apply failed", it) }.isSuccess
 
         override fun release() {
-            runCatching {
-                processor.enabled = false
-                processor.release()
-            }
+            runCatching { if (processor.hasControl()) processor.setEnabled(false) }
+            runCatching { processor.release() }
         }
 
         companion object {
             fun create(audioSessionId: Int): ModernDynamicsEffect? {
-                for (channels in intArrayOf(12, 2)) {
+                for (channels in if (audioSessionId == 0) intArrayOf(2) else intArrayOf(12, 2)) {
                     val created = runCatching {
                         val config = DynamicsProcessing.Config.Builder(
                             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
@@ -370,6 +390,7 @@ class AudioEffectsEngine @Inject constructor(
         private val equalizer: Equalizer,
     ) : ToneEffect {
         override fun hasControl(): Boolean = runCatching { equalizer.hasControl() }.getOrDefault(false)
+        override fun isEnabled(): Boolean = runCatching { equalizer.enabled }.getOrDefault(false)
 
         override fun apply(gainsDb: FloatArray): Boolean = runCatching {
             val range = equalizer.bandLevelRange
@@ -382,14 +403,12 @@ class AudioEffectsEngine @Inject constructor(
                 val levelMb = (gainDb * MILLIBELS_PER_DB).roundToInt().coerceIn(minimumMb, maximumMb)
                 equalizer.setBandLevel(band.toShort(), levelMb.toShort())
             }
-            equalizer.enabled = true
+            check(equalizer.setEnabled(true) == AudioEffect.SUCCESS && equalizer.hasControl() && equalizer.enabled)
         }.onFailure { Log.w(TAG, "Legacy Equalizer apply failed", it) }.isSuccess
 
         override fun release() {
-            runCatching {
-                equalizer.enabled = false
-                equalizer.release()
-            }
+            runCatching { if (equalizer.hasControl()) equalizer.setEnabled(false) }
+            runCatching { equalizer.release() }
         }
 
         companion object {
@@ -404,16 +423,12 @@ class AudioEffectsEngine @Inject constructor(
         const val EFFECT_PRIORITY = 0
         const val MILLIHERTZ_PER_HZ = 1_000
         const val MILLIBELS_PER_DB = 100f
-        const val MAX_PRE_LIMITER_BOOST_DB = 1.0f
-        // Platform-safe per-band ceiling once the uniform loudness offset is
-        // added on top of the EQ curve.
-        const val LOUDNESS_STAGE_MAX_GAIN_DB = 15f
 
         val EQ_LOG_FREQS = FloatArray(EQ_BAND_FREQS_HZ.size) { ln(EQ_BAND_FREQS_HZ[it].toFloat()) }
 
         fun calculateHeadroomDb(gainsDb: FloatArray): Float {
             val maximumBoost = gainsDb.filter { it.isFinite() }.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-            return -(maximumBoost - MAX_PRE_LIMITER_BOOST_DB).coerceAtLeast(0f)
+            return -externalTrimDb(maximumBoost)
         }
 
         fun interpolateCurve(hz: Int, gainsDb: FloatArray): Float {

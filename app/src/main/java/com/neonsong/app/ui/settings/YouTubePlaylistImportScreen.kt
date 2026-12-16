@@ -1,5 +1,6 @@
 package com.neonsong.app.ui.settings
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -161,7 +162,9 @@ fun YouTubePlaylistImportScreen(
         }
     }
 
+    val listState = rememberLazyListState()
     SettingsGlassScaffold(
+        listState = listState,
         title = "Import Playlist",
         subtitle = "YouTube Music, Links & CSV Files",
         onBack = onBack,
@@ -247,6 +250,7 @@ fun YouTubePlaylistImportScreen(
                 }
 
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,

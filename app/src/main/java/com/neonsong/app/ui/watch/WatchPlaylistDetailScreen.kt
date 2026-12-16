@@ -1,5 +1,9 @@
 package com.neonsong.app.ui.watch
 
+import com.neonsong.app.ui.common.PlaylistHeroBar
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,14 +68,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.neonsong.app.data.watch.WatchUrlAndTimeUtils
 import com.neonsong.app.data.watch.WatchVideoItem
-import com.neonsong.app.ui.common.ExpressiveHeader
 import com.neonsong.app.ui.common.ExpressiveLoadingIndicator
 import com.neonsong.app.ui.common.ExpressiveInlineLoadingIndicator
 import com.neonsong.app.ui.common.NeonGlassSection
@@ -105,8 +107,9 @@ fun WatchPlaylistDetailScreen(
     val backdrop = rememberExpressiveHeaderBackdrop()
     val listState = rememberLazyListState()
     val density = LocalDensity.current
-    var headerHeightPx by remember { mutableIntStateOf(0) }
-    val headerHeight = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 68.dp
+    val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+    var coverHeight by remember(playlistId, density) { mutableIntStateOf(0) }
+    var titleHeight by remember(playlistId, density) { mutableIntStateOf(0) }
 
     LaunchedEffect(playlistId) {
         viewModel.loadPlaylist(playlistId)
@@ -245,6 +248,7 @@ fun WatchPlaylistDetailScreen(
                                         modifier = Modifier
                                             .fillMaxWidth(0.78f)
                                             .aspectRatio(16f / 9f)
+                                            .onSizeChanged { coverHeight = it.height }
                                             .clip(SquircleShape(18.dp))
                                             .background(fallbackHeroBrush),
                                         contentAlignment = Alignment.Center,
@@ -268,14 +272,7 @@ fun WatchPlaylistDetailScreen(
                                         }
                                     }
 
-                                    Text(
-                                        text = detail.title,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Spacer(Modifier.height(with(density) { titleHeight.toDp() }))
 
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -488,16 +485,17 @@ fun WatchPlaylistDetailScreen(
                 }
             }
 
-            ExpressiveHeader(
+            PlaylistHeroBar(
                 title = successState?.detail?.title?.takeIf(String::isNotBlank) ?: initialTitle.ifBlank { "Playlist" },
-                subtitle = successState?.detail?.author ?: "YouTube Playlist",
-                onBack = onBack,
+                loaded = successState != null,
+                list = listState,
+                barHeight = headerHeight,
+                // List inset, section padding and gap below the video thumbnail.
+                top = headerHeight + 12.dp + 18.dp + with(density) { coverHeight.toDp() } + 12.dp,
                 backdrop = backdrop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .zIndex(2f)
-                    .onSizeChanged { headerHeightPx = it.height },
+                onBack = onBack,
+                onHeight = { titleHeight = it },
+                video = true,
             )
         }
     }

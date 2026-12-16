@@ -2,6 +2,8 @@
 
 package com.neonsong.app.ui.settings
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import com.neonsong.app.ui.common.isSmallMobileScreen
 import com.neonsong.app.ui.common.ExpressiveMotion
@@ -210,6 +212,7 @@ fun DownloadsScreen(
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
     val tracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+    val pageEnter = ExpressiveMotion.rememberPageEnter()
     val headerBackdrop = rememberExpressiveHeaderBackdrop()
     val artists by viewModel.downloadedArtists.collectAsStateWithLifecycle()
     val albums by viewModel.downloadedAlbums.collectAsStateWithLifecycle()
@@ -300,8 +303,10 @@ fun DownloadsScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val headerMotion = rememberColumnHeader(currentSubView)
             Column(
                 modifier = Modifier
+                    .nestedScroll(headerMotion)
                     .adaptiveContentWidth(maxWidth = 860.dp)
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
@@ -333,6 +338,7 @@ fun DownloadsScreen(
             }
 
             ExpressiveHeader(
+                motion = headerMotion,
                 title = headerTitle,
                 subtitle = headerSubtitle,
                 onBack = headerBack,
@@ -547,7 +553,7 @@ fun DownloadsScreen(
                     val isForward = targetState !is DownloadSubView.Root && initialState is DownloadSubView.Root ||
                         (targetState is DownloadSubView.AlbumDetail && initialState is DownloadSubView.ArtistDetail)
                     if (isForward) {
-                        ExpressiveMotion.forwardEnter() togetherWith ExpressiveMotion.forwardExit()
+                        pageEnter togetherWith ExpressiveMotion.forwardExit()
                     } else {
                         ExpressiveMotion.backEnter() togetherWith ExpressiveMotion.backExit()
                     }

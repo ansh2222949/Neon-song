@@ -76,6 +76,12 @@ enum class SpatialTone(val id: String, val title: String, val bass: Float, val t
     }
 }
 
+/** External playback overrides leave the player's own switches untouched. */
+enum class ExternalEffect(val key: String) {
+    EQ("eq"), AUTO_EQ("auto_eq"), CLARITY("clarity"), VOICE("voice"),
+    TONE("tone"), SPATIAL("spatial"), LEVEL_GUARD("level_guard"),
+}
+
 enum class LyricsUiVersion(val id: String, val title: String, val subtitle: String) {
     MODERN("modern", "Liquid Glass", "Bright lettering with a soft karaoke sweep"),
     AURORA_PILL("aurora_pill", "Aurora Spotlight", "A softly tinted capsule follows the lead vocal"),
@@ -253,6 +259,10 @@ data class MiscSettings(
      *  the audio session so external equalizer apps / OEM Dolby can process
      *  playback. Bypass routes (USB exclusive, bit-perfect) suspend it. */
     val systemEffectsMode: Boolean = false,
+    /** Apply supported effects to sessions announced by other music apps. */
+    val otherAppEffectsEnabled: Boolean = false,
+    val sharedOutputFallback: Boolean = true,
+    val externalEffectOverrides: Map<ExternalEffect, Boolean> = emptyMap(),
     /** When true, shows floating button now playing instead of the bottom mini player card (Settings -> Experimental). */
     val buttonNowPlayingEnabled: Boolean = false,
     /** Lyrics UI layout version (Classic or Modern). */
@@ -498,6 +508,9 @@ class SettingsPreferences @Inject constructor(
         val DOWNLOAD_TREE_URI = stringPreferencesKey("lw_download_tree_uri")
         val DOWNLOAD_STRUCTURE = stringPreferencesKey("lw_download_structure")
         val SYSTEM_EFFECTS_MODE = booleanPreferencesKey("lw_system_effects_mode")
+        val OTHER_APP_EFFECTS = booleanPreferencesKey("other_app_effects")
+        val SHARED_OUTPUT_FALLBACK = booleanPreferencesKey("shared_output_fallback")
+        val EXTERNAL_OVERRIDES = stringSetPreferencesKey("external_effect_overrides")
         val BUTTON_NOW_PLAYING_ENABLED = booleanPreferencesKey("lw_button_now_playing_enabled")
         val MUSIC_VIDEO_ENABLED = booleanPreferencesKey("lw_music_video_enabled")
         val SHARE_LEGACY_PLAYBACK = booleanPreferencesKey("lw_share_legacy_playback")
@@ -560,6 +573,17 @@ class SettingsPreferences @Inject constructor(
                 downloadQuality = p.readSafely(Keys.DOWNLOAD_QUALITY)?.takeIf { it in DOWNLOAD_QUALITIES } ?: 27,
                 dolbyAtmosMode = normalizeDolbyAtmosMode(p.readSafely(Keys.DOLBY_ATMOS_MODE)),
                 systemEffectsMode = p.readSafely(Keys.SYSTEM_EFFECTS_MODE) ?: false,
+                otherAppEffectsEnabled = p.readSafely(Keys.OTHER_APP_EFFECTS) ?: false,
+                sharedOutputFallback = p.readSafely(Keys.SHARED_OUTPUT_FALLBACK) ?: true,
+                externalEffectOverrides = p.readSafely(Keys.EXTERNAL_OVERRIDES)?.let { stored ->
+                    ExternalEffect.entries.mapNotNull { effect ->
+                        when {
+                            effect.key in stored -> effect to true
+                            "-${effect.key}" in stored -> effect to false
+                            else -> null
+                        }
+                    }.toMap()
+                }.orEmpty(),
                 buttonNowPlayingEnabled = p.readSafely(Keys.BUTTON_NOW_PLAYING_ENABLED) ?: false,
                 musicVideoEnabled = p.readSafely(Keys.MUSIC_VIDEO_ENABLED) ?: false,
                 shareLegacyPlayback = p.readSafely(Keys.SHARE_LEGACY_PLAYBACK) ?: false,
@@ -766,6 +790,25 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setSystemEffectsMode(enabled: Boolean) {
         dataStore.edit { it[Keys.SYSTEM_EFFECTS_MODE] = enabled }
+    }
+
+    suspend fun setOtherAppEffects(enabled: Boolean) {
+        dataStore.edit { it[Keys.OTHER_APP_EFFECTS] = enabled }
+    }
+
+    suspend fun setSharedOutputFallback(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHARED_OUTPUT_FALLBACK] = enabled }
+    }
+
+    suspend fun setExternalEffect(effect: ExternalEffect, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val previous = prefs[Keys.EXTERNAL_OVERRIDES].orEmpty() - effect.key - "-${effect.key}"
+            prefs[Keys.EXTERNAL_OVERRIDES] = previous + if (enabled) effect.key else "-${effect.key}"
+        }
+    }
+
+    suspend fun resetExternalEffects() {
+        dataStore.edit { it.remove(Keys.EXTERNAL_OVERRIDES) }
     }
 
     suspend fun setStudioMasterClarity(enabled: Boolean) {

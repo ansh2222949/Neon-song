@@ -11,12 +11,15 @@ import com.neonsong.app.data.autoeq.AutoEqMeasurement
 import com.neonsong.app.data.autoeq.AutoEqState
 import com.neonsong.app.data.autoeq.AutoEqTarget
 import com.neonsong.app.data.autoeq.OutputDevice
+import com.neonsong.app.data.autoeq.FormFactor
 import com.neonsong.app.data.autoeq.PeqFilter
 import com.neonsong.app.data.autoeq.PeqFilterType
 import com.neonsong.app.data.autoeq.PeqMath
 import com.neonsong.app.data.autoeq.PeqSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -49,6 +52,8 @@ class AutoEqViewModel @Inject constructor(
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
+    private val _formFactor = MutableStateFlow<FormFactor?>(null)
+    val formFactor = _formFactor.asStateFlow()
     private val _results = MutableStateFlow<List<AutoEqEntry>>(emptyList())
     val results: StateFlow<List<AutoEqEntry>> = _results.asStateFlow()
     private val _indexState = MutableStateFlow(IndexState.IDLE)
@@ -78,7 +83,7 @@ class AutoEqViewModel @Inject constructor(
             try {
                 entries = catalog.entries(forceRefresh = force)
                 _indexState.value = IndexState.READY
-                runSearch(_query.value)
+                refreshResults()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -89,15 +94,25 @@ class AutoEqViewModel @Inject constructor(
 
     fun setQuery(text: String) {
         _query.value = text
-        searchJob?.cancel()
-        searchJob = viewModelScope.launch {
-            delay(150)
-            runSearch(text)
-        }
+        refreshResults(debounce = text.isNotBlank())
     }
 
-    private fun runSearch(text: String) {
-        _results.value = AutoEqIndexParser.search(entries, text)
+    fun setFormFactor(factor: FormFactor?) {
+        _formFactor.value = factor
+        refreshResults()
+    }
+
+    private fun refreshResults(debounce: Boolean = false) {
+        searchJob?.cancel()
+        val text = _query.value
+        val factor = _formFactor.value
+        val catalogEntries = entries
+        searchJob = viewModelScope.launch {
+            if (debounce) delay(150)
+            _results.value = withContext(Dispatchers.Default) {
+                AutoEqIndexParser.browse(catalogEntries, text, factor)
+            }
+        }
     }
 
     fun select(entry: AutoEqEntry, onDone: () -> Unit) {

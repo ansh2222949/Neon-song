@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Git Tag (e.g., v5.0.3)'
+        description: 'Git Tag (e.g., v5.0.7)'
         required: true
-        default: 'v5.0.3'
+        default: 'v5.0.7'
       release_name:
-        description: 'Release Title (e.g., Neon Song 5.0.3)'
+        description: 'Release Title (e.g., Neon Song 5.0.7)'
         required: true
-        default: 'Neon Song 5.0.3 Update'
+        default: 'Neon Song 5.0.7 Update'
       release_notes:
         description: 'Optional release notes. Leave blank to use version.json.'
         required: false

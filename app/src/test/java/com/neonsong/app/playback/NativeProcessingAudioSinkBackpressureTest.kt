@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -74,6 +75,49 @@ class NativeProcessingAudioSinkBackpressureTest {
             standbyAutoMixRole = true, // Standby Deck B
         )
         sink.setAutoMixEnabled(true)
+    }
+
+    @Test
+    fun switchingPitchDrainsFloatOutputAndKeepsNativeProcessor() {
+        sink.setAutoMixEnabled(false)
+        sink.configure(testStereoFormat, 0, null)
+        sink.play()
+        val input = ByteBuffer.allocateDirect(1024).order(ByteOrder.nativeOrder())
+        every { processor.getOutput() } answers { ByteBuffer.allocateDirect(1024).order(ByteOrder.nativeOrder()) }
+        every { enhancedDelegate.hasPendingData() } returns true
+        every { enhancedDelegate.isEnded() } returnsMany listOf(false, true)
+        every { fallbackDelegate.handleBuffer(any(), any(), any()) } answers {
+            val data = firstArg<ByteBuffer>()
+            data.position(data.limit())
+            true
+        }
+        val pitch = PlaybackParameters(1f, 0.85f)
+        sink.setPlaybackParameters(pitch)
+        assertThat(sink.getPlaybackParameters()).isEqualTo(pitch)
+        assertThat(sink.handleBuffer(input, 0L, 1)).isFalse()
+        assertThat(input.position()).isEqualTo(0)
+        assertThat(sink.handleBuffer(input, 0L, 1)).isTrue()
+        verify { fallbackDelegate.setPlaybackParameters(pitch) }
+        verify(exactly = 1) { fallbackDelegate.configure(any(), 0, null) }
+        verify(exactly = 1) { fallbackDelegate.handleBuffer(any(), any(), any()) }
+        sink.setPlaybackParameters(PlaybackParameters.DEFAULT)
+        input.clear()
+        assertThat(sink.handleBuffer(input, 50000L, 1)).isTrue()
+        verify(exactly = 1) { enhancedDelegate.handleBuffer(any(), any(), any()) }
+        verify(exactly = 1) { processor.configure(any()) }
+    }
+
+    @Test
+    fun restoredSlowPresetConfiguresSoftwareOutputFromTheFirstBuffer() {
+        val slow = PlaybackParameters(.85f, .85f)
+        sink.setPlaybackParameters(slow)
+        sink.configure(testStereoFormat, 0, null)
+        verify(exactly = 0) { enhancedDelegate.configure(any(), any(), any()) }
+        verify { fallbackDelegate.setPlaybackParameters(slow) }
+        verify { fallbackDelegate.configure(any(), 0, null) }
+        sink.setBitPerfectRequested(true)
+        sink.setPlaybackParameters(slow)
+        assertThat(sink.getPlaybackParameters()).isEqualTo(PlaybackParameters.DEFAULT)
     }
 
     @Test

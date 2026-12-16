@@ -1,7 +1,6 @@
 package com.neonsong.app.ui.common
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +52,6 @@ import kotlinx.coroutines.flow.map
  * so dialogs and bottom sheets complete their symmetric exit transition before unmount.
  */
 internal val LocalOverlayTargetVisible = compositionLocalOf<Boolean?> { null }
-private val OverlayAppleEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
  * Keeps [content] mounted long enough for its closing animation to finish when [visible]
@@ -148,8 +146,8 @@ fun NeonPopupCardDialog(
         enterExitProgress.animateTo(
             targetValue = if (effectiveVisible) 1f else 0f,
             animationSpec = tween(
-                durationMillis = if (effectiveVisible) 220 else 190,
-                easing = OverlayAppleEaseOut,
+                durationMillis = if (effectiveVisible) ExpressiveMotion.Emphasized else 190,
+                easing = ExpressiveMotion.AppleEaseOut,
             ),
         )
         if (selfDismissing) dismiss()
@@ -175,9 +173,7 @@ fun NeonPopupCardDialog(
                 .graphicsLayer {
                     val p = enterExitProgress.value.coerceIn(0f, 1f)
                     alpha = p
-                    val scale = 0.94f + (0.06f * p)
-                    scaleX = scale
-                    scaleY = scale
+                    translationY = ExpressiveMotion.ProfileTravel.toPx() * (1f - p)
                 }
                 .shadow(
                     elevation = if (fullDark) 0.dp else if (isDark) 20.dp else 14.dp,

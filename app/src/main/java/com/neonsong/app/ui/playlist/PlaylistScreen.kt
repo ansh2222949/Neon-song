@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.playlist
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,7 +29,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.Animatable
+import com.neonsong.app.ui.common.rememberProfileEntrance
 import com.neonsong.app.ui.common.profileReveal
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -196,29 +198,31 @@ fun PlaylistScreen(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val gridState = rememberLazyGridState()
-    val entrance = remember { Animatable(0f) }
-    LaunchedEffect(state.isLoading, state.playlists.isNotEmpty()) {
-        if (state.playlists.isNotEmpty() || !state.isLoading) {
-            entrance.animateTo(1f, tween(360, easing = ExpressiveMotion.AppleEaseOut))
-        }
-    }
+    val entrance = rememberProfileEntrance(ready = state.playlists.isNotEmpty() || !state.isLoading)
     val visiblePlaylists = remember(state.playlists, query) {
         val term = query.trim()
         if (term.isEmpty()) state.playlists else state.playlists.filter { it.title.contains(term, ignoreCase = true) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        val headerMotion = rememberColumnHeader()
         Column(
             Modifier
+                .nestedScroll(headerMotion)
                 .fillMaxSize()
                 .adaptiveContentWidth(maxWidth = 860.dp)
                 .align(Alignment.TopCenter),
         ) {
             var sortMenuExpanded by remember { mutableStateOf(false) }
             ExpressiveHeader(
+                motion = headerMotion,
                 title = if (selectedPlaylists.isNotEmpty()) "${selectedPlaylists.size} selected" else "Playlists",
                 backdrop = headerBackdrop,
-                subtitle = if (selectedPlaylists.isNotEmpty()) "Long press to select more" else "${state.playlists.size} saved collections",
+                subtitle = when {
+                    selectedPlaylists.isNotEmpty() -> "Long press to select more"
+                    state.playlists.size == 1 -> "1 saved collection"
+                    else -> "${state.playlists.size} saved collections"
+                },
                 actions = {
                     if (selectedPlaylists.isNotEmpty()) {
                         LiquidGlassIconButton(

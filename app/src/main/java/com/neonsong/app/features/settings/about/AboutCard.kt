@@ -36,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.neonsong.app.data.update.UpdateInfo
 import com.neonsong.app.ui.common.NeonAppLogo
+import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.rememberProfileEntrance
+import com.neonsong.app.ui.common.revealOnFirstVisible
 import com.neonsong.app.ui.theme.ExpressivePillShape
 import com.neonsong.app.ui.theme.GlassLinearProgressIndicator
 import com.neonsong.app.ui.theme.LocalIsDarkTheme
@@ -66,6 +69,7 @@ fun AboutCard(
     val cardShape = remember { SquircleShape(26.dp) }
     val updateShape = remember { SquircleShape(20.dp) }
     val notesShape = remember { SquircleShape(14.dp) }
+    val entrance = rememberProfileEntrance()
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -79,7 +83,7 @@ fun AboutCard(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().profileReveal(entrance).padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -113,7 +117,7 @@ fun AboutCard(
             }
         }
         Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().profileReveal(entrance, 0.18f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BuildDetail("Version", versionName, Modifier.weight(1f))
             BuildDetail(
                 if (BuildConfig.DEBUG) "Debug build" else "Build",
@@ -127,6 +131,7 @@ fun AboutCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .profileReveal(entrance, 0.32f)
                     .liquidGlassSurface(
                         shape = updateShape,
                         borderWidth = 1.05.dp,
@@ -253,7 +258,7 @@ fun AboutCard(
                 },
                 enabled = !updateInfo.isChecking,
                 shape = ExpressivePillShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                modifier = Modifier.fillMaxWidth().profileReveal(entrance, 0.32f).heightIn(min = 48.dp),
             ) {
                 if (updateInfo.isChecking) {
                     CircularProgressIndicator(
@@ -282,6 +287,7 @@ fun AboutCard(
 
         Spacer(Modifier.height(8.dp))
         TextButton(
+            modifier = Modifier.revealOnFirstVisible(0.44f),
             onClick = {
                 hapticManager.click()
                 onConfigureSource()

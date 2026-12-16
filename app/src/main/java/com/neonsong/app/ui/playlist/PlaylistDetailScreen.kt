@@ -1,4 +1,11 @@
 package com.neonsong.app.ui.playlist
+import com.neonsong.app.ui.common.MovingProfileTitle
+import com.neonsong.app.ui.common.heroScroll
+import com.neonsong.app.ui.common.profileHeaderProgress
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.LineBreak
+import com.neonsong.app.ui.theme.NeonSpacing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.neonsong.app.ui.theme.SquircleShape
 import com.neonsong.app.ui.theme.LiquidGlassPreset
@@ -9,6 +16,7 @@ import com.neonsong.app.ui.theme.isLiquidGlassBackdropSupported
 import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.common.profilePhotoFade
 import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.rememberProfileEntrance
 import androidx.compose.foundation.layout.asPaddingValues
 import com.neonsong.app.ui.common.NeonLivingCanvas
 import com.neonsong.app.ui.common.expressivePressScale
@@ -341,10 +349,7 @@ fun PlaylistDetailScreen(
             dragOffsetY = 0f
         }
     }
-    val entrance = remember(playlistId) { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(entrance) {
-        entrance.animateTo(1f, tween(320, easing = ExpressiveMotion.AppleEaseOut))
-    }
+    val entrance = rememberProfileEntrance(playlistId)
 
     val detailBackdrop = rememberLayerBackdrop()
     val isGlass = isLiquidGlassBackdropSupported()
@@ -371,11 +376,20 @@ fun PlaylistDetailScreen(
         val pageColor = MaterialTheme.colorScheme.background
         val titleTop = adaptiveCoverHeight * 0.77f
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val threshold = with(androidx.compose.ui.platform.LocalDensity.current) {
-            (titleTop - statusBar - 48.dp).roundToPx().coerceAtLeast(1)
+        val density = LocalDensity.current
+        val travel = with(density) { (titleTop - statusBar - 32.dp).toPx().coerceAtLeast(1f) }
+        fun headerFraction() = profileHeaderProgress(listState.heroScroll(travel), travel)
+        val showScrolledHeader by remember(listState, travel) {
+            derivedStateOf { headerFraction() > 0f }
         }
-        val showScrolledHeader by remember(listState, threshold) {
-            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset >= threshold }
+        val titleStyle = (if (playlist.title.length > 23) MaterialTheme.typography.headlineMedium
+            else MaterialTheme.typography.displaySmall).copy(
+            fontWeight = FontWeight.Black, letterSpacing = (-1.0).sp, textAlign = TextAlign.Start,
+            lineBreak = LineBreak.Heading,
+        )
+        val showToolbarCover = LocalConfiguration.current.screenWidthDp >= 360
+        var titleHeight by remember(playlist.title, density) {
+            mutableIntStateOf(with(density) { titleStyle.lineHeight.roundToPx() })
         }
 
         Box(
@@ -436,27 +450,7 @@ fun PlaylistDetailScreen(
                         .padding(horizontal = 4.dp)
                         .profileReveal(entrance, 0.12f),
                 ) {
-                    // Big Bold Playlist Title (overlaid in hero)
-                    Text(
-                        text = playlist.title,
-                        modifier = Modifier.graphicsLayer {
-                            val offset = listState.firstVisibleItemScrollOffset.toFloat()
-                            val t = (offset / threshold).coerceIn(0f, 1f)
-                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)
-                            scaleX = 1f - t * 0.12f
-                            scaleY = scaleX
-                            alpha = ((1.06f - t) / 0.16f).coerceIn(0f, 1f)
-                        },
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = (-1.0).sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(with(density) { titleHeight.toDp() } + 10.dp))
 
                     // Metadata line (tracks count & date)
                     Text(
@@ -976,21 +970,35 @@ fun PlaylistDetailScreen(
         }
     }
 
-    // 2. Floating Top Bar (outside liquidGlassSource so it refracts the scrolling list!)
+    MovingProfileTitle(
+        title = playlist.title,
+        style = titleStyle,
+        list = listState,
+        top = titleTop,
+        travel = travel,
+        inset = NeonSpacing.ScreenHorizontal + 4.dp,
+        toolbarStart = if (showToolbarCover) 110.dp else 68.dp,
+        toolbarEnd = if (playlist.tracks.isEmpty()) 116.dp else 158.dp,
+        entrance = { entrance.value },
+        onHeight = { titleHeight = it },
+    )
+
+    // Glass and controls are siblings of the scrolling source.
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .align(Alignment.TopCenter)
-            .then(
-                if (showScrolledHeader) {
-                    Modifier.liquidGlassChrome(
+        modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        if (showScrolledHeader) {
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { alpha = headerFraction() }
+                    .liquidGlassChrome(
                         shape = DetailHeaderShape,
                         preset = LiquidGlassPreset.Header,
                         backdrop = detailBackdrop,
-                    )
-                } else Modifier,
-            ),
-    ) {
+                    ),
+            )
+        }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1020,7 +1028,7 @@ fun PlaylistDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AnimatedVisibility(
-                        visible = showScrolledHeader,
+                        visible = showScrolledHeader && showToolbarCover,
                         enter = fadeIn(tween(180)) + scaleIn(
                             initialScale = 0.94f,
                             animationSpec = ExpressiveMotion.appleTactileSpring(),
@@ -1030,23 +1038,11 @@ fun PlaylistDetailScreen(
                             animationSpec = tween(140),
                         ),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(modifier = Modifier.size(32.dp)) {
-                                PlaylistCover(
-                                    playlist = playlist,
-                                    modifier = Modifier.fillMaxSize(),
-                                    cornerRadius = 8.dp,
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = playlist.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        PlaylistCover(
+                            playlist = playlist,
+                            modifier = Modifier.size(32.dp),
+                            cornerRadius = 8.dp,
+                        )
                     }
                 }
 

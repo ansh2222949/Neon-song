@@ -1156,7 +1156,7 @@ internal fun HomeShelfCard(
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
     onPlayTracksQueue: (List<YouTubeMusicTrack>, Int, String) -> Unit,
     onShuffleTracksQueue: (List<YouTubeMusicTrack>, String) -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
     onTrackLongClick: (TrackMiniTrayData) -> Unit,
     onPlayPlaylist: (YouTubePlaylistSummary) -> Unit,
@@ -1203,7 +1203,7 @@ internal fun HomeShelfCard(
             eyebrow = shelf.strapline,
             subtitle = shelf.subtitle,
             showMore = morePlaylistId != null,
-            onMoreClick = morePlaylistId?.let { { onOpenFeedPlaylist(it) } },
+            onMoreClick = morePlaylistId?.let { { onOpenFeedPlaylist(it, shelf.title) } },
             onPlayAll = if (tracksInShelf.isNotEmpty()) {
                 { onPlayTracksQueue(tracksInShelf, 0, shelf.title) }
             } else null,
@@ -1243,7 +1243,7 @@ internal fun NativeShelfItemCard(
     shelf: HomeShelf? = null,
     shelfTitle: String,
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
     onTrackLongClick: (TrackMiniTrayData) -> Unit,
 ) {
@@ -1305,13 +1305,13 @@ internal fun playlistInfoLine(p: YouTubePlaylistSummary): String =
 
 internal fun openPlaylistOrAlbum(
     playlist: YouTubePlaylistSummary,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
 ) {
     if (playlist.id.startsWith("MPRE")) {
         onOpenAlbum(playlist.title, playlist.author.orEmpty(), playlist.id)
     } else {
-        onOpenFeedPlaylist(playlist.id)
+        onOpenFeedPlaylist(playlist.id, playlist.title)
     }
 }
 
@@ -1320,7 +1320,7 @@ internal fun SquareItemCard(
     shelfItem: HomeShelfItem,
     shelfTitle: String,
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
     onTrackLongClick: (TrackMiniTrayData) -> Unit,
 ) {
@@ -1357,7 +1357,7 @@ internal fun WideItemCard(
     shelfItem: HomeShelfItem,
     shelfTitle: String,
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
     onTrackLongClick: (TrackMiniTrayData) -> Unit,
 ) {
@@ -1393,7 +1393,7 @@ internal fun FeaturedItemCard(
     shelfItem: HomeShelfItem,
     shelfTitle: String,
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
     onTrackLongClick: (TrackMiniTrayData) -> Unit,
 ) {
@@ -1430,7 +1430,7 @@ internal fun CommunityItemCard(
     item: HomeShelfItem.Playlist,
     shelfTitle: String,
     onPlayTrack: (YouTubeMusicTrack, String) -> Unit,
-    onOpenFeedPlaylist: (String) -> Unit,
+    onOpenFeedPlaylist: (playlistId: String, title: String) -> Unit,
     onOpenAlbum: (title: String, artist: String, browseId: String) -> Unit,
     onTrackLongClick: (TrackMiniTrayData) -> Unit,
 ) {

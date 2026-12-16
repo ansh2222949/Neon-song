@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.home
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -87,12 +89,15 @@ fun FriendsScreen(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val headerMotion = rememberColumnHeader()
         Column(
             Modifier
+                .nestedScroll(headerMotion)
                 .fillMaxSize()
                 .adaptiveContentWidth(maxWidth = 760.dp),
         ) {
                 ExpressiveHeader(
+                    motion = headerMotion,
                     title = "Friends",
                     subtitle = if (friends.isNotEmpty()) "Long-press a friend to pin them to the top" else null,
                     onBack = onBack,

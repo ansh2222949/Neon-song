@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Target audio playback and known music players without requiring QUERY_ALL_PACKAGES -->
@@ -221,6 +222,15 @@
             android:exported="false" />
 
 
+        <service
+            android:name=".playback.OtherAppEffectsService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled equalizer for other music apps. Listens for audio effect session broadcasts and holds AudioFX while music plays in the background." />
+        </service>
+
         <!-- Native background music player service -->
         <service
             android:name=".playback.MusicPlaybackService"
@@ -286,6 +296,42 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/aura_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.VinylWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_vinyl_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vinyl_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MidnightWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_midnight_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/midnight_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.PulseWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_pulse_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/pulse_widget_info" />
         </receiver>
 
         <!-- Receiver for cancel/reconnect actions on background-download notifications -->

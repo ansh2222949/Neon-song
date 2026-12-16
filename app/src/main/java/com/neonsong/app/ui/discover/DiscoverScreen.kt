@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.discover
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -145,13 +147,16 @@ fun DiscoverScreen(onBack: () -> Unit = {}, viewModel: DiscoverViewModel = hiltV
         isPlaying = playbackState.isPlaying,
         isScrolling = false,
     ) {
+        val headerMotion = rememberColumnHeader()
         Column(
             Modifier
+                .nestedScroll(headerMotion)
                 .fillMaxSize()
                 .adaptiveContentWidth(maxWidth = 860.dp)
                 .align(Alignment.TopCenter),
         ) {
             ExpressiveHeader(
+            motion = headerMotion,
             title = "Discover",
             subtitle = if (state.isYtConnected) {
                 "YouTube Music picks shaped around your taste"

@@ -44,6 +44,9 @@ class NativeProcessingAudioSink(
     private val standbyAutoMixRole: Boolean = false,
 ) : AudioSink {
     private var activeDelegate: DefaultAudioSink = fallbackDelegate
+    private var requestedPlayback = PlaybackParameters.DEFAULT
+    private val needsTimeStretch: Boolean
+        get() = !bitPerfectRequested && requestedPlayback != PlaybackParameters.DEFAULT
     // Read on the main thread for the signal-path verdict, written on the
     // renderer thread — volatile so bypass/stale reads never go stale.
     @Volatile private var processingActive = false
@@ -354,7 +357,7 @@ class NativeProcessingAudioSink(
             return false
         }
 
-        val allowFloatAudioTrack = !floatOutputDisabled
+        val allowFloatAudioTrack = !floatOutputDisabled && !needsTimeStretch
         if (allowFloatAudioTrack &&
             enhancedDelegate.getFormatSupport(floatFormat) != AudioSink.SINK_FORMAT_UNSUPPORTED
         ) {
@@ -385,6 +388,7 @@ class NativeProcessingAudioSink(
             // Float output is deliberately fed into a float-disabled sink.
             // Media3's ToInt16PcmAudioProcessor performs the final conversion,
             // while all native DSP remains 32-bit floating point.
+            fallbackDelegate.setPlaybackParameters(requestedPlayback)
             fallbackDelegate.configure(floatFormat, 0, outputChannels)
             if (activeDelegate !== fallbackDelegate) safeFlush(enhancedDelegate)
             activeDelegate = fallbackDelegate
@@ -483,7 +487,13 @@ class NativeProcessingAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int,
     ): Boolean {
-        maybeAdoptExclusiveUsb()
+        if (needsTimeStretch && usbExclusive && pendingUsbFloat == null) {
+            leaveExclusiveUsb(configureAndroid = true)
+        }
+        if (pendingOutput == null) {
+            maybeAdoptExclusiveUsb()
+            if (!selectPlaybackOutput()) return false
+        }
         if (pendingOutput == null && !bitPerfectRequested) {
             mixWaveform?.capture(buffer, configuredFormat?.pcmEncoding ?: C.ENCODING_INVALID)
         }
@@ -876,12 +886,49 @@ class NativeProcessingAudioSink(
         }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
-        enhancedDelegate.setPlaybackParameters(playbackParameters)
-        fallbackDelegate.setPlaybackParameters(playbackParameters)
+        requestedPlayback = if (bitPerfectRequested) PlaybackParameters.DEFAULT else playbackParameters
+        fallbackDelegate.setPlaybackParameters(requestedPlayback)
     }
 
-    override fun getPlaybackParameters(): PlaybackParameters =
-        activeDelegate.getPlaybackParameters()
+    override fun getPlaybackParameters(): PlaybackParameters = requestedPlayback
+
+    // Media3 disables Sonic on its float output. Change only the output sink at
+    // a PCM buffer boundary. The native processor, trim and SRC keep their state.
+    private fun selectPlaybackOutput(): Boolean {
+        if (!processingActive || usbExclusive || bitPerfectRequested) return true
+        val format = processedFormat ?: return true
+        val wantFloat = !needsTimeStretch && !floatOutputDisabled
+        if (wantFloat == (activeDelegate === enhancedDelegate)) return true
+        if (wantFloat && enhancedDelegate.getFormatSupport(format) == AudioSink.SINK_FORMAT_UNSUPPORTED) {
+            floatOutputDisabled = true
+            return true
+        }
+        // Finish queued audio before changing clocks. Never consume the next
+        // input buffer until the previous track has drained.
+        if (playing && activeDelegate.hasPendingData()) {
+            activeDelegate.playToEndOfStream()
+            if (!activeDelegate.isEnded()) return false
+        }
+        safeFlush(activeDelegate)
+        if (wantFloat) {
+            try {
+                enhancedDelegate.configure(format, 0, configuredOutputChannels)
+                activeDelegate = enhancedDelegate
+            } catch (failure: Exception) {
+                disableFloatOutput("Unable to restore Float32 after time stretch", failure)
+            }
+        }
+        if (!wantFloat || floatOutputDisabled) {
+            fallbackDelegate.setPlaybackParameters(requestedPlayback)
+            fallbackDelegate.configure(format, 0, configuredOutputChannels)
+            activeDelegate = fallbackDelegate
+        }
+        val floatOutput = activeDelegate === enhancedDelegate
+        configureUsbOutput(format, if (floatOutput) C.ENCODING_PCM_FLOAT else C.ENCODING_PCM_16BIT, configuredOutputChannels)
+        syncDelegateVolume()
+        if (playing) activeDelegate.play()
+        return true
+    }
 
     override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) {
         // Silence-skipping deletes samples — invisible to the signal-path
@@ -1010,7 +1057,7 @@ class NativeProcessingAudioSink(
         !usbExclusive && hasConfigured && (bitPerfectRequested != bitPerfectAtConfigure)
 
     private fun tryConfigureExclusiveUsb(format: Format): Boolean {
-        if (!exclusiveWanted || exclusiveStartFailed) return false
+        if (!exclusiveWanted || exclusiveStartFailed || needsTimeStretch) return false
         val session = exclusiveUsb ?: return false
         if (format.sampleMimeType != MimeTypes.AUDIO_RAW ||
             format.sampleRate <= 0 ||

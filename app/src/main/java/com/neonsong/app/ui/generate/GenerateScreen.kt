@@ -1,5 +1,7 @@
 package com.neonsong.app.ui.generate
 
+import com.neonsong.app.ui.common.rememberColumnHeader
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -137,13 +139,16 @@ fun GenerateScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val headerMotion = rememberColumnHeader()
             Column(
                 modifier = Modifier
+                    .nestedScroll(headerMotion)
                     .fillMaxSize()
                     .adaptiveContentWidth(maxWidth = 760.dp)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             ) {
         ExpressiveHeader(
+            motion = headerMotion,
             title = "Mix Studio",
             subtitle = "Start with a song, artist or mood",
             onBack = onBack,

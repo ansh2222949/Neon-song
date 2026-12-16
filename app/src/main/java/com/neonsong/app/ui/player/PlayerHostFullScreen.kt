@@ -21,7 +21,6 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -34,8 +33,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -210,6 +207,10 @@ import com.neonsong.app.ui.common.ArtworkViewModel
 import com.neonsong.app.ui.common.ExpressiveMotion
 import com.neonsong.app.ui.common.PredictiveBackScreen
 import com.neonsong.app.ui.common.adaptiveContentWidth
+import com.neonsong.app.ui.common.profileArtworkScale
+import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.profileRevealFraction
+import com.neonsong.app.ui.common.rememberProfileEntrance
 import com.neonsong.app.ui.common.rememberMusicKineticMotion
 import com.neonsong.app.ui.theme.AnimatedIconButton
 import com.neonsong.app.ui.theme.bounceClick
@@ -432,6 +433,13 @@ internal fun PlayerHostExpandedSheetLayer(
             }
 }
 
+// Follow the finger through a partial open or cancellation, with no second animation clock.
+private fun Modifier.playerControlsReveal(sheetProgress: () -> Float) = graphicsLayer {
+    val fraction = ExpressiveMotion.AppleEaseOut.transform(profileRevealFraction(sheetProgress(), 0.24f))
+    alpha = fraction
+    translationY = ExpressiveMotion.PlayerTravel.toPx() * (1f - fraction)
+}
+
 @Composable
 private fun ExpandedPlayer(
     viewModel: PlayerViewModel,
@@ -621,6 +629,7 @@ private fun FullPlayer(
     onArtworkBoundsChanged: (bounds: Rect, video: Boolean) -> Unit = { _, _ -> },
 ) {
     val track = state.current ?: return
+    val trackEntrance = rememberProfileEntrance(track.title, track.artist)
     val hapticManager = LocalHapticManager.current
     val effectiveVideoId = activeVideoId?.takeIf { it.isNotBlank() }
     val hasVideo = !effectiveVideoId.isNullOrBlank()
@@ -934,12 +943,12 @@ private fun FullPlayer(
     ) {
         val topBarAlphaState = animateFloatAsState(
             targetValue = if (topBarVisible || currentTab != FullPlayerTab.NOW_PLAYING) 1f else 0f,
-            animationSpec = tween(if (topBarVisible) 220 else 320, easing = FastOutSlowInEasing),
+            animationSpec = tween(ExpressiveMotion.Standard, easing = ExpressiveMotion.AppleEaseOut),
             label = "playerTopBarVisibilityAlpha",
         )
         val controlsAlphaState = animateFloatAsState(
             targetValue = if (playerControlsVisible || currentTab != FullPlayerTab.NOW_PLAYING) 1f else 0f,
-            animationSpec = tween(if (playerControlsVisible) 220 else 340, easing = FastOutSlowInEasing),
+            animationSpec = tween(ExpressiveMotion.Standard, easing = ExpressiveMotion.AppleEaseOut),
             label = "playerControlsVisibilityAlpha",
         )
         val isDockActuallyVisible = (bottomDockVisible && playerControlsVisible) || currentTab != FullPlayerTab.NOW_PLAYING
@@ -1025,6 +1034,15 @@ private fun FullPlayer(
                 Box(
                     Modifier.matchParentSize().liquidGlassSource(dockBackdrop),
                 ) {
+                    // Keep the last canvas frame and its scrim until the tab fade is complete.
+                    val heroAlphaState = animateFloatAsState(
+                        targetValue = if (currentTab == FullPlayerTab.NOW_PLAYING) 1f else 0f,
+                        animationSpec = tween(ExpressiveMotion.Standard, easing = ExpressiveMotion.AppleEaseOut),
+                        label = "playerArtworkAlpha",
+                    )
+                    val showHero by remember {
+                        androidx.compose.runtime.derivedStateOf { heroAlphaState.value > 0.001f }
+                    }
                     when (playerFaceStyle) {
                         PlayerFaceStyle.CARD_ONLY -> {
                             // Studio Clean: Pure solid dark minimal surface with ZERO background art or blur
@@ -1041,19 +1059,13 @@ private fun FullPlayer(
                                     .fillMaxSize()
                                     .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                             )
-                            val heroAlphaState = animateFloatAsState(
-                                targetValue = if (currentTab == FullPlayerTab.NOW_PLAYING) 1f else 0f,
-                                animationSpec = tween(280, easing = FastOutSlowInEasing),
-                                label = "fullscreenHeroAlpha",
-                            )
-                            val showFullscreenHero by remember {
-                                androidx.compose.runtime.derivedStateOf { heroAlphaState.value > 0.001f }
-                            }
-                            if (showFullscreenHero && !isLandscape && !isVideoMode) {
+                            if (showHero && !isLandscape && !isVideoMode) {
                                 val artUrl = paletteUrl ?: track.artworkUrl
                                 if (artUrl.isNullOrBlank() && activeCanvas == null) {
                                     com.neonsong.app.features.player.components.PlayerArtwork(
-                                        track = track, modifier = Modifier.fillMaxSize(), corner = 0.dp,
+                                        track = track,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = heroAlphaState.value },
+                                        corner = 0.dp,
                                     )
                                 } else if (!artUrl.isNullOrBlank()) {
                                     val fullscreenArtModel = remember(artUrl, context) {
@@ -1071,11 +1083,13 @@ private fun FullPlayer(
                                             .fillMaxSize()
                                             .graphicsLayer {
                                                 val canvasCoverFade = if (showFullBleedCanvas && canvasRendered) 0f else 1f
+                                                scaleX = profileArtworkScale(trackEntrance.value, zoom = 0.025f)
+                                                scaleY = scaleX
                                                 alpha = canvasCoverFade * heroAlphaState.value * ((sheetProgress() - 0.80f) / 0.20f).coerceIn(0f, 1f)
                                             },
                                     )
                                 }
-                                if (!showSpotifyFullscreenCanvas && activeCanvas != null && currentTab == FullPlayerTab.NOW_PLAYING) {
+                                if (!showSpotifyFullscreenCanvas && activeCanvas != null) {
                                     CanvasArtworkPlayer(
                                         canvas = activeCanvas,
                                         isPlaying = state.isPlaying,
@@ -1095,6 +1109,7 @@ private fun FullPlayer(
                                         Modifier
                                             .fillMaxSize()
                                             .graphicsLayer {
+                                                alpha = heroAlphaState.value
                                                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
                                                 scaleY = 1f + musicBeatState.value * 0.16f
                                             }
@@ -1244,14 +1259,6 @@ private fun FullPlayer(
                                         placeable.place(0, 0)
                                     }
                                 }
-                                val heroAlphaState = animateFloatAsState(
-                                    targetValue = if (currentTab == FullPlayerTab.NOW_PLAYING) 1f else 0f,
-                                    animationSpec = tween(280, easing = FastOutSlowInEasing),
-                                    label = "heroAlpha",
-                                )
-                                val showHero by remember {
-                                    androidx.compose.runtime.derivedStateOf { heroAlphaState.value > 0.001f }
-                                }
                                 val backdropAlphaFactor = if (playerFaceStyle == PlayerFaceStyle.DEFAULT) 0.54f else 1f
                                 if (showHero && showBackgroundCoverHero) {
                                     StaticArtworkHero(
@@ -1266,11 +1273,13 @@ private fun FullPlayer(
                                             .fillMaxWidth()
                                             .then(heroHeightModifier)
                                             .graphicsLayer {
+                                                scaleX = profileArtworkScale(trackEntrance.value, zoom = 0.025f)
+                                                scaleY = scaleX
                                                 alpha = backdropAlphaFactor * heroAlphaState.value * ((sheetProgress() - 0.80f) / 0.20f).coerceIn(0f, 1f)
                                             },
                                     )
                                 }
-                                if (showAppleFullBleedCanvas && activeCanvas != null && currentTab == FullPlayerTab.NOW_PLAYING) {
+                                if (showHero && showAppleFullBleedCanvas && activeCanvas != null) {
                                     CanvasArtworkPlayer(
                                         canvas = activeCanvas,
                                         isPlaying = state.isPlaying,
@@ -1290,12 +1299,7 @@ private fun FullPlayer(
                             }
                         }
                     }
-                    if (showSpotifyFullscreenCanvas && activeCanvas != null && currentTab == FullPlayerTab.NOW_PLAYING) {
-                        val spotifyCanvasAlphaState = animateFloatAsState(
-                            targetValue = if (currentTab == FullPlayerTab.NOW_PLAYING) 1f else 0f,
-                            animationSpec = tween(280, easing = FastOutSlowInEasing),
-                            label = "spotifyCanvasAlpha",
-                        )
+                    if (showHero && showSpotifyFullscreenCanvas && activeCanvas != null) {
                         Box(Modifier.fillMaxSize()) {
                             CanvasArtworkPlayer(
                                 canvas = activeCanvas,
@@ -1304,7 +1308,7 @@ private fun FullPlayer(
                                 alignPortraitTop = false,
                                 bottomFade = 0f,
                                 presentationAlpha = {
-                                    spotifyCanvasAlphaState.value *
+                                    heroAlphaState.value *
                                         ((sheetProgress() - 0.72f) / 0.28f).coerceIn(0f, 1f)
                                 },
                                 onAspectRatioChanged = { canvasAspect = it },
@@ -1316,6 +1320,7 @@ private fun FullPlayer(
                             Box(
                                 Modifier
                                     .fillMaxSize()
+                                    .graphicsLayer { alpha = heroAlphaState.value }
                                     .background(
                                         Brush.verticalGradient(
                                             0.00f to Color.Black.copy(alpha = 0.52f),
@@ -1331,7 +1336,7 @@ private fun FullPlayer(
                     }
                     val lyricsVeilState = animateFloatAsState(
                         targetValue = if (currentTab == FullPlayerTab.LYRICS) 1f else 0f,
-                        animationSpec = tween(260),
+                        animationSpec = tween(ExpressiveMotion.Standard, easing = ExpressiveMotion.AppleEaseOut),
                         label = "lyricsVeil",
                     )
                     val showLyricsVeil by remember { androidx.compose.runtime.derivedStateOf { lyricsVeilState.value > 0.01f } }
@@ -1382,7 +1387,7 @@ private fun FullPlayer(
                                         .fillMaxWidth()
                                         .graphicsLayer {
                                             alpha = topBarAlphaState.value
-                                            translationY = (1f - topBarAlphaState.value) * -12.dp.toPx()
+                                            translationY = (1f - topBarAlphaState.value) * ExpressiveMotion.PlayerTravel.toPx()
                                         },
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
@@ -1529,7 +1534,7 @@ private fun FullPlayer(
 
                         if (!lyricsFullscreen && currentTab != FullPlayerTab.LYRICS) Spacer(Modifier.height(6.dp))
 
-                        val tabFadeEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+                        val tabTravelPx = with(LocalDensity.current) { ExpressiveMotion.PlayerTravel.roundToPx() }
                         AnimatedContent(
                             targetState = currentTab,
                             modifier = Modifier
@@ -1542,26 +1547,9 @@ private fun FullPlayer(
                                     },
                                 ),
                             transitionSpec = {
-                                if (targetState == FullPlayerTab.LYRICS || initialState == FullPlayerTab.LYRICS) {
-                                    val direction = if (targetState == FullPlayerTab.LYRICS) 1 else -1
-                                    (fadeIn(tween(210, easing = tabFadeEasing)) +
-                                        slideInVertically(tween(210, easing = tabFadeEasing)) { direction * it / 36 }) togetherWith
-                                        (fadeOut(tween(140)) +
-                                            slideOutVertically(tween(160, easing = tabFadeEasing)) { -direction * it / 48 })
-                                } else {
-                                    val dur = 260
-                                    if (targetState != FullPlayerTab.NOW_PLAYING) {
-                                        (slideInVertically(tween(dur, easing = FastOutSlowInEasing)) { it / 12 } +
-                                            fadeIn(tween(dur))) togetherWith
-                                            (slideOutVertically(tween(dur, easing = FastOutSlowInEasing)) { -it / 12 } +
-                                                fadeOut(tween(dur)))
-                                    } else {
-                                        (slideInVertically(tween(dur, easing = FastOutSlowInEasing)) { -it / 12 } +
-                                            fadeIn(tween(dur))) togetherWith
-                                            (slideOutVertically(tween(dur, easing = FastOutSlowInEasing)) { it / 12 } +
-                                                fadeOut(tween(dur)))
-                                    }
-                                }
+                                val offset = if (targetState == FullPlayerTab.NOW_PLAYING) -tabTravelPx else tabTravelPx
+                                ExpressiveMotion.revealEnter(offset, ExpressiveMotion.Standard) togetherWith
+                                    ExpressiveMotion.revealExit(-offset / 2)
                             },
                             label = "playerTabContent",
                         ) { tab ->
@@ -2300,7 +2288,10 @@ private fun FullPlayer(
                                                     ) {
                                                         PlayerArtwork(
                                                             track = track,
-                                                            modifier = Modifier.fillMaxSize(),
+                                                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                                                scaleX = profileArtworkScale(trackEntrance.value, zoom = 0.025f)
+                                                                scaleY = scaleX
+                                                            },
                                                             corner = morphCorner,
                                                             canvas = if (showSleeveCanvas) activeCanvas else null,
                                                             isPlaying = state.isPlaying,
@@ -2418,7 +2409,7 @@ private fun FullPlayer(
                                                     .fillMaxWidth()
                                                     .graphicsLayer {
                                                         alpha = controlsAlphaState.value
-                                                        translationY = (1f - controlsAlphaState.value) * 14.dp.toPx()
+                                                        translationY = (1f - controlsAlphaState.value) * ExpressiveMotion.PlayerTravel.toPx()
                                                     },
                                             ) {
                                                 Column(
@@ -2481,6 +2472,7 @@ private fun FullPlayer(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier
                                                             .fillMaxWidth()
+                                                            .profileReveal(trackEntrance, travel = ExpressiveMotion.PlayerTravel)
                                                             .basicMarquee(
                                                                 iterations = Int.MAX_VALUE,
                                                                 velocity = 35.dp,
@@ -2492,6 +2484,7 @@ private fun FullPlayer(
                                                         com.neonsong.app.util.ArtistHelper.splitArtists(track.artist)
                                                     }
                                                     FlowRow(
+                                                        modifier = Modifier.profileReveal(trackEntrance, 0.18f, ExpressiveMotion.PlayerTravel),
                                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                                     ) {
@@ -2720,11 +2713,7 @@ private fun FullPlayer(
                                                 controlsContent(
                                                     Modifier
                                                         .fillMaxWidth()
-                                                        .graphicsLayer {
-                                                            val p = sheetProgress()
-                                                            alpha = ((p - 0.24f) / 0.42f).coerceIn(0f, 1f)
-                                                            translationY = (1f - p) * 28.dp.toPx()
-                                                        },
+                                                        .playerControlsReveal(sheetProgress),
                                                 )
                                             }
                                         }
@@ -2799,11 +2788,7 @@ private fun FullPlayer(
                                                 Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 20.dp)
-                                                    .graphicsLayer {
-                                                        val p = sheetProgress()
-                                                        alpha = ((p - 0.24f) / 0.42f).coerceIn(0f, 1f)
-                                                        translationY = (1f - p) * 28.dp.toPx()
-                                                    },
+                                                    .playerControlsReveal(sheetProgress),
                                             )
                                         }
                                     }

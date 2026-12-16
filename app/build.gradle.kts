@@ -19,10 +19,6 @@ android {
     ndkVersion = "28.2.13676358"
 
     val localProps = Properties().apply {
-        val localPropsFile = rootProject.file("local.properties")
-        if (localPropsFile.exists()) {
-            localPropsFile.inputStream().use { load(it) }
-        }
         val envFile = rootProject.file(".env")
         if (envFile.exists()) {
             envFile.readLines().forEach { line ->
@@ -33,30 +29,17 @@ android {
                 }
             }
         }
+        val localPropsFile = rootProject.file("local.properties")
+        if (localPropsFile.isFile) localPropsFile.inputStream().use { load(it) }
     }
 
     fun resolveSecret(vararg keys: String): String {
-        for (key in keys) {
-            val fromEnv = System.getenv(key)
-            if (!fromEnv.isNullOrBlank()) return fromEnv.trim().replace("\r", "").replace("\n", "").replace("\"", "").replace("\\", "")
-            val fromGradle = project.findProperty(key) as? String
-            if (!fromGradle.isNullOrBlank()) return fromGradle.trim().replace("\r", "").replace("\n", "").replace("\"", "").replace("\\", "")
-            val fromLocal = localProps.getProperty(key)
-            if (!fromLocal.isNullOrBlank()) return fromLocal.trim().replace("\r", "").replace("\n", "").replace("\"", "").replace("\\", "")
-            val dotEnv = rootProject.file(".env")
-            if (dotEnv.isFile) {
-                dotEnv.useLines { lines ->
-                    for (line in lines) {
-                        val trimmed = line.trim()
-                        if (trimmed.startsWith("$key=")) {
-                            val v = trimmed.substringAfter("=").trim().replace("\"", "").replace("\\", "")
-                            if (v.isNotBlank()) return v
-                        }
-                    }
-                }
-            }
+        // Keep Windows path separators and embedded password characters intact.
+        fun read(source: (String) -> String?) = keys.firstNotNullOfOrNull { key ->
+            source(key)?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
         }
-        return ""
+        return read { System.getenv(it) } ?: read { project.findProperty(it) as? String }
+            ?: read { localProps.getProperty(it) } ?: ""
     }
 
     defaultConfig {
@@ -64,8 +47,8 @@ android {
         applicationId = "com.neonsong.app"
         minSdk = (project.findProperty("minSdk") as? String)?.toIntOrNull() ?: 29
         targetSdk = 35
-        versionCode = 29
-        versionName = "5.0.3"
+        versionCode = 33
+        versionName = "5.0.7"
 
         val castReceiverId = resolveSecret("NEONSONG_CAST_RECEIVER_ID")
         require(castReceiverId.isEmpty() || castReceiverId.matches(Regex("[0-9a-fA-F]{8}"))) {
@@ -90,8 +73,8 @@ android {
 
     signingConfigs {
         create("release_config") {
-            val base64Key = resolveSecret("SIGNING_KEY")
-            val storeFilePath = resolveSecret("RELEASE_STORE_FILE")
+            val base64Key = resolveSecret("SIGNING_KEY").filterNot { it.isWhitespace() }
+            val storeFilePath = resolveSecret("RELEASE_STORE_FILE").ifBlank { "release.keystore" }
             val storePasswordProp = resolveSecret("RELEASE_STORE_PASSWORD", "KEY_STORE_PASSWORD")
             val keyAliasProp = resolveSecret("RELEASE_KEY_ALIAS", "ALIAS").ifBlank { "release_key" }
             val keyPasswordProp = resolveSecret("RELEASE_KEY_PASSWORD", "KEY_PASSWORD").ifBlank { storePasswordProp }
@@ -136,10 +119,11 @@ android {
         doLast {
             val file = requireNotNull(keyFile) { "Configure the Neon Song release keystore before packaging a release." }
             val store = KeyStore.getInstance(file, requireNotNull(keyStorePassword).toCharArray())
+            check(store.isKeyEntry(keyAliasName)) { "The release alias must contain a signing key." }
             val cert = requireNotNull(store.getCertificate(keyAliasName)) { "Missing release certificate" }
             val fingerprint = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
                 .joinToString("") { "%02x".format(it) }
-            check(fingerprint == "78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65") {
+            check(fingerprint == "66fd545e602187c733267b38094fced644d8fbb3a5d88e908e6c402255bc32a0") {
                 "Unexpected release signing certificate. Check the configured keystore."
             }
         }

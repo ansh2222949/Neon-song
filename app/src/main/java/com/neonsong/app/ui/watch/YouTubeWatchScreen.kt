@@ -1,7 +1,12 @@
 package com.neonsong.app.ui.watch
 
+import com.neonsong.app.ui.common.ScrollHeaderRow
+import com.neonsong.app.ui.common.scrollHeader
+import com.neonsong.app.ui.common.rememberOverlayHeader
+import com.neonsong.app.ui.common.scrollHeaderBody
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.content.Intent
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.heightIn
@@ -11,11 +16,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import com.neonsong.app.R
 import com.neonsong.app.ui.common.ExpressiveMotion
+import com.neonsong.app.ui.common.profileReveal
+import com.neonsong.app.ui.common.rememberProfileEntrance
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -171,6 +177,10 @@ fun YouTubeWatchScreen(
 
     val watchBackdrop = rememberLayerBackdrop { drawContent() }
     val isGlass = isLiquidGlassBackdropSupported()
+    val feedList = androidx.compose.runtime.key(state.homeMode, state.selectedCategory, state.homeContentFilter) {
+        rememberLazyListState()
+    }
+    val headerMotion = rememberOverlayHeader(feedList)
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     val headerTopPadding = remember(headerHeightPx, density) {
         if (headerHeightPx > 0f) with(density) { headerHeightPx.toDp() } else 148.dp
@@ -215,14 +225,10 @@ fun YouTubeWatchScreen(
 
     // Move just the current content. Keep the header, scroll state and video callbacks in place.
     val showingPlaceholder = state.isFeedLoading && state.feedItems.isEmpty() && !state.isSearchMode
-    val entrance = remember { Animatable(1f) }
-    LaunchedEffect(state.isSearchMode, state.homeMode, state.selectedCategory, state.homeContentFilter,
-        state.searchFilter, showingPlaceholder) {
-        if (!showingPlaceholder) {
-            entrance.snapTo(0f)
-            entrance.animateTo(1f, tween(210, easing = ExpressiveMotion.AppleEaseOut))
-        }
-    }
+    val entrance = rememberProfileEntrance(
+        state.isSearchMode, state.homeMode, state.selectedCategory, state.homeContentFilter,
+        state.searchFilter, ready = !showingPlaceholder,
+    )
 
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(
@@ -237,11 +243,8 @@ fun YouTubeWatchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(if (isGlass) watchBackdrop else null)
-                .graphicsLayer {
-                    val remaining = 1f - entrance.value
-                    translationY = remaining * 8.dp.toPx()
-                    alpha = 1f - remaining * 0.22f
-                },
+                .then(if (state.isSearchMode) Modifier else Modifier.scrollHeaderBody(headerMotion))
+                .then(if (showingPlaceholder) Modifier else Modifier.profileReveal(entrance)),
         ) {
             if (state.isSearchMode) {
                 WatchSearchContent(
@@ -268,6 +271,7 @@ fun YouTubeWatchScreen(
                 )
             } else {
                 WatchHubFeedContent(
+                    listState = feedList,
                     state = state,
                     topPadding = headerTopPadding + 10.dp,
                     bottomPadding = bottomPadding,
@@ -301,6 +305,7 @@ fun YouTubeWatchScreen(
                 .align(Alignment.TopCenter)
                 .zIndex(2f)
                 .liquidHeaderEntrance()
+                .then(if (state.isSearchMode) Modifier else Modifier.scrollHeader(headerMotion))
                 .onSizeChanged { headerHeightPx = it.height.toFloat() }
                 .then(
                     if (isGlass) {
@@ -429,79 +434,65 @@ fun YouTubeWatchScreen(
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (onBack != null) {
-                            LiquidGlassIconButton(
-                                onClick = onBack,
-                                modifier = Modifier.size(48.dp),
-                                contentDescription = "Back",
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
+                    ScrollHeaderRow(
+                        motion = headerMotion,
+                        title = stringResource(R.string.nav_watch),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        leading = {
+                            if (onBack != null) {
+                                LiquidGlassIconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.size(48.dp),
+                                    contentDescription = "Back",
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
+                                }
+                            } else {
+                                com.neonsong.app.ui.common.NeonAppLogo(size = 36.dp)
                             }
-                            Spacer(Modifier.width(10.dp))
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
+                        },
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f, fill = false),
+                            onClick = {
+                                if (state.isAccountConnected) {
+                                    viewModel.selectHomeMode(WatchHomeMode.LIBRARY)
+                                } else {
+                                    onOpenYouTubeLogin()
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(
+                                    start = if (!state.accountAvatarUrl.isNullOrBlank()) 4.dp else 9.dp,
+                                    end = 9.dp,
+                                    top = 3.dp,
+                                    bottom = 3.dp,
+                                ),
                             ) {
+                                if (state.isAccountConnected && !state.accountAvatarUrl.isNullOrBlank()) {
+                                    ChannelAvatarThumb(
+                                        url = state.accountAvatarUrl,
+                                        name = state.accountName.ifBlank { "Account" },
+                                        size = 18.dp,
+                                    )
+                                }
                                 Text(
-                                    text = stringResource(R.string.nav_watch),
-                                    style = MaterialTheme.typography.headlineLarge,
+                                    text = if (state.isAccountConnected) state.accountName.ifBlank { "Account" } else "Sign in",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Surface(
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    onClick = {
-                                        if (state.isAccountConnected) {
-                                            viewModel.selectHomeMode(WatchHomeMode.LIBRARY)
-                                        } else {
-                                            onOpenYouTubeLogin()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        modifier = Modifier.padding(
-                                            start = if (!state.accountAvatarUrl.isNullOrBlank()) 4.dp else 9.dp,
-                                            end = 9.dp,
-                                            top = 3.dp,
-                                            bottom = 3.dp,
-                                        ),
-                                    ) {
-                                        if (state.isAccountConnected && !state.accountAvatarUrl.isNullOrBlank()) {
-                                            ChannelAvatarThumb(
-                                                url = state.accountAvatarUrl,
-                                                name = state.accountName.ifBlank { "Account" },
-                                                size = 18.dp,
-                                            )
-                                        }
-                                        Text(
-                                            text = if (state.isAccountConnected) state.accountName.ifBlank { "Account" } else "Sign in",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
                             }
                         }
-
+                        Spacer(Modifier.width(8.dp))
                         LiquidGlassIconButton(
                             onClick = { viewModel.setSearchMode(true) },
                             modifier = Modifier.size(48.dp),
@@ -580,6 +571,7 @@ internal fun WatchCategoryTab(label: String, selected: Boolean, onSelect: () -> 
 
 @Composable
 private fun WatchHubFeedContent(
+    listState: LazyListState,
     state: YouTubeWatchUiState,
     topPadding: Dp,
     bottomPadding: Dp,
@@ -611,6 +603,7 @@ private fun WatchHubFeedContent(
 
     if (state.homeMode == WatchHomeMode.LIBRARY) {
         WatchLibraryTabContent(
+            listState = listState,
             state = state,
             topPadding = topPadding,
             bottomPadding = bottomPadding,
@@ -658,6 +651,7 @@ private fun WatchHubFeedContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .adaptiveContentWidth(maxWidth = 920.dp)
@@ -886,6 +880,7 @@ private fun WatchHubFeedContent(
 
 @Composable
 private fun WatchLibraryTabContent(
+    listState: LazyListState,
     state: YouTubeWatchUiState,
     topPadding: Dp,
     bottomPadding: Dp,
@@ -900,6 +895,7 @@ private fun WatchLibraryTabContent(
 ) {
     val lib = state.libraryData
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .adaptiveContentWidth(maxWidth = 920.dp)

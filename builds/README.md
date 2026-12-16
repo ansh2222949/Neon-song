@@ -4,9 +4,11 @@ The [5.0.3 update](https://github.com/ansh2222949/Neon-song/releases/tag/v5.0.3)
 
 Follow the [toolchain setup](../README.md#build-from-source) first. Gradle builds native media libraries from pinned Rust dependencies. Run `cargo fetch --locked --manifest-path media/neonsong-media/Cargo.toml` before the first build and after a lockfile change.
 
+Starting with 5.0.4 (code `30`), local and GitHub builds use a new signing key for `com.neonsong.app`. The previous key was lost. Android requires a fresh install when moving from the 5.0.3 certificate. Export a backup in **Settings → Data & Storage → Backup**, copy it and any downloads to a safe location, and verify both the backup and the new APK before uninstalling. Restore the backup after installation and sign in again. The backup contains portable settings and playlists. Keep separate copies of music files.
+
 ## Check a download
 
-In the directory containing the APK, compare the result of `sha256sum NeonSong.apk` or `Get-FileHash .\NeonSong.apk -Algorithm SHA256` with the release’s `SHA256SUMS.txt`. The file hash changes with each build. The release signing certificate stays the same.
+In the directory containing the APK, compare the result of `sha256sum NeonSong.apk` or `Get-FileHash .\NeonSong.apk -Algorithm SHA256` with the release’s `SHA256SUMS.txt`. The file hash changes with each build. Use the signer fingerprint for the matching version.
 
 Use Android SDK Build Tools to check the signing certificate.
 
@@ -14,11 +16,13 @@ Use Android SDK Build Tools to check the signing certificate.
 apksigner verify --print-certs NeonSong.apk
 ```
 
-Expected signer SHA-256
+Expected signer SHA-256 from 5.0.4 onward
 
 ```text
-78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65
+66fd545e602187c733267b38094fced644d8fbb3a5d88e908e6c402255bc32a0
 ```
+
+The previous 5.0.3 APK uses `78deb8ecb9caf81d3b5a6af69f8af7d9f1c9ed1292a2ba9c9820c470c74b9c65`. Keep the new keystore backed up separately from its password. GitHub Actions can use a saved secret but cannot return the keystore for recovery.
 
 ## Local debug APK
 

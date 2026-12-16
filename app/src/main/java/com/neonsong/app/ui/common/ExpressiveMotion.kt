@@ -10,9 +10,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -22,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 
 /** Shared, restrained Material 3 Expressive motion language for the app. */
 object ExpressiveMotion {
@@ -115,29 +116,30 @@ object ExpressiveMotion {
 
     val AppleEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
-    // Pre-allocated symmetric directional route transitions so push and pop settle cleanly without snapping off.
-    private val CachedForwardEnter: EnterTransition =
-        fadeIn(tween(durationMillis = 250, easing = AppleEaseOut)) +
-            slideInHorizontally(tween(durationMillis = 260, easing = AppleEaseOut)) { (it * 0.06f).toInt() } +
-            scaleIn(tween(durationMillis = 260, easing = AppleEaseOut), initialScale = 0.985f)
+    val ProfileTravel = 14.dp
+    val PlayerTravel = 8.dp
+    val ProfileTween = tween<Float>(Emphasized, easing = AppleEaseOut)
 
-    private val CachedForwardExit: ExitTransition =
-        fadeOut(tween(durationMillis = 230, easing = AppleEaseOut)) +
-            slideOutHorizontally(tween(durationMillis = 240, easing = AppleEaseOut)) { -(it * 0.05f).toInt() }
+    fun revealEnter(travelPx: Int, duration: Int = Emphasized): EnterTransition =
+        fadeIn(tween(duration, easing = AppleEaseOut)) +
+            slideInVertically(tween(duration, easing = AppleEaseOut)) { travelPx }
 
-    private val CachedBackEnter: EnterTransition =
-        fadeIn(tween(durationMillis = 240, easing = AppleEaseOut)) +
-            slideInHorizontally(tween(durationMillis = 260, easing = AppleEaseOut)) { -(it * 0.05f).toInt() } +
-            scaleIn(tween(durationMillis = 260, easing = AppleEaseOut), initialScale = 0.985f)
+    fun revealExit(travelPx: Int): ExitTransition =
+        fadeOut(tween(Quick, easing = AppleEaseOut)) +
+            slideOutVertically(tween(Standard, easing = AppleEaseOut)) { travelPx }
 
-    private val CachedBackExit: ExitTransition =
-        fadeOut(tween(durationMillis = 230, easing = AppleEaseOut)) +
-            slideOutHorizontally(tween(durationMillis = 240, easing = AppleEaseOut)) { (it * 0.06f).toInt() }
+    @Composable
+    fun rememberPageEnter(): EnterTransition {
+        val distance = with(LocalDensity.current) { ProfileTravel.roundToPx() }
+        return remember(distance) { revealEnter(distance) }
+    }
 
-    fun forwardEnter(): EnterTransition = CachedForwardEnter
-    fun forwardExit(): ExitTransition = CachedForwardExit
-    fun backEnter(): EnterTransition = CachedBackEnter
-    fun backExit(): ExitTransition = CachedBackExit
+    // Keep the underlying page still while the foreground lifts in or fades away.
+    private val PageFadeOut = fadeOut(tween(220, easing = AppleEaseOut))
+    private val PageFadeIn = fadeIn(tween(Standard, easing = AppleEaseOut))
+    fun forwardExit(): ExitTransition = PageFadeOut
+    fun backEnter(): EnterTransition = PageFadeIn
+    fun backExit(): ExitTransition = PageFadeOut
 }
 
 /**

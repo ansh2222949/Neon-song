@@ -48,7 +48,9 @@ def main():
             "## Choose your download\n\n"
             "- Android 10 and newer — `NeonSong.apk`\n"
             f"- Android 7 to 9 — `NeonSong-{tag}-android7.apk`\n\n"
-            "Install over your existing signed release to keep your library. "
+            "Moving from 5.0.3 or an earlier signing key requires a fresh install. "
+            "Export your settings and playlists, copy music files to a safe location and "
+            "verify the backup before uninstalling. Restore after installation. "
             "The SHA-256 checksums for both APKs are in `SHA256SUMS.txt`.\n",
             encoding="utf-8",
         )

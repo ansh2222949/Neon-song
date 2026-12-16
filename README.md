@@ -14,6 +14,44 @@
 
 </div>
 
+## Live sound in 5.0.7
+
+Open **Settings → Audio → Output & Equalizer**, enable **Effects for other apps** and tap **Live sound**. Each switch controls external playback independently. **Reset to player settings** clears those overrides. Voice focus is off by default and gently lifts the vocal range on both channels. Level guard is on by default and softens boosts above 1.5 dB while preserving cuts.
+
+**Sound health** shows the connected route, selected EQ curve, peak boost, automatic trim and the Android system output rate. The graph shows requested band gains after level protection. The phone may approximate the curve on older equalizers. An active status confirms the effect connection. Neon cannot measure another app’s playback loudness, clipping or track bitrate from that connection.
+
+Android spatial audio and **Neon spatial** have separate status indicators. Shared output supports EQ and tonal adjustments. Neon spatial requires a compatible app session. Check Dolby Atmos or 360 Reality Audio in the source player for the current track.
+
+Neon keeps the connection through track gaps shorter than 850 ms. It releases the effect after a sustained pause and bypasses it during calls. Live curve edits use short ramps, and opening Neon preserves a healthy external connection.
+
+## Automatic EQ recovery and playback speed in 5.0.6
+
+Under **Settings → Audio → Output & Equalizer**, turn on **Effects for other apps**. Neon checks the audio route while music plays and reconnects when an effect loses control. The notification shows whether an app session or shared EQ is connected.
+
+**Shared output fallback** tries the Android output mix when a player such as Amazon Music does not connect. It is enabled by default with external effects. It can also change sounds mixed with the music. Neon releases it when media stops or Neon playback starts. Disable this option for session-only processing. Some devices and direct output routes reject shared EQ.
+
+The external EQ combines your saved bands, an approximation of the AutoEQ headphone curve and supported tone settings. Spatial processing requires a compatible effect on the individual session. Amazon Music controls its own Dolby or 360 playback, bitrate, speed and pitch.
+
+In Neon Song, open **Studio → Playback** and choose **Slowed** or use **Free** to adjust pitch independently. Turn off Bit-Perfect first. Time stretching keeps native processing in Float32, then uses Media3's software processor with PCM16 output. Reset speed and pitch to restore the normal output route.
+
+## Sound and widgets in 5.0.5
+
+Spatial Immersion uses mirrored reflections to keep centered vocals steady as you change rooms. This works on decoded audio, including stereo Opus and 320 kbps MP3. Dolby and 360 Reality Audio playback depend on the decoder and output route. The effect works with PCM channels and does not decode object metadata.
+
+Open **AutoEQ** to browse in-ear or over-ear profiles. Drag across the graph to see the EQ gain at a frequency. The preamp level appears separately.
+
+Long-press an empty area of the home screen, open **Widgets → Neon Song**, then choose **Vinyl**, **Midnight** or **Pulse**. Pulse uses a decorative waveform as the playback progress bar. Existing widgets stay in place when you update from 5.0.4.
+
+<img src="docs/screenshots/player_widgets.png" width="580" alt="Vinyl with a peach record player, Pulse with a mint progress bar and Midnight with a large cover" />
+
+## Effects for other apps in 5.0.4
+
+**Upgrading from 5.0.3 requires a fresh install.** The signing key has changed. Export your playlists and settings in **Settings → Data & Storage → Backup** and copy your music files somewhere safe before uninstalling. Verify the new APK with the [signing guide](builds/README.md), install it, then use **Restore** and sign in again.
+
+In **Settings → Audio → Output & Equalizer**, turn on **Effects for other apps**. Start or reopen a compatible music player, then check the status under the switch. Changes to saved EQ and AutoEQ curves, Studio Master Clarity and Spatial Immersion follow connected sessions. Turn processing off from the notification or the same switch.
+
+Version 5.0.4 requires players to share an Android audio effect session. The phone supplies the available EQ bands and spatial processing. No audio recording is required. The separate **System Audio Effects** switch lets other equalizers process Neon Song.
+
 ## Neon Song 5.0.3 Update
 
 Open **Home → profile photo → Open Mix Studio → My Mix** and choose how much new music you want. Pick a track count and tap **Create mix** to save the playlist.
