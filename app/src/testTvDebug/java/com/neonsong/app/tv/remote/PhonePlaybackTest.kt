@@ -13,6 +13,8 @@ import com.neonsong.app.data.tvlink.PhoneSong
 import com.neonsong.app.data.tvlink.TvCommand
 import com.neonsong.app.data.tvlink.changeQueue
 import com.neonsong.app.data.tvlink.sendSong
+import com.neonsong.app.data.tvlink.pauseTransferredSong
+import com.neonsong.app.data.tvlink.transferableSong
 import com.neonsong.app.playback.MusicPlayerState
 import com.neonsong.app.playback.PlayableTrack
 import io.mockk.every
@@ -20,6 +22,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import org.junit.Test
@@ -44,6 +47,32 @@ class PhonePlaybackTest {
         api.sendSong(transfer, false)
         api.sendSong(transfer, true)
         assertThat(routes).containsExactly("handoff", "enqueue").inOrder()
+    }
+
+    @Test
+    fun returningToPhoneRejectsPrivateMediaAndAChangedTvSelection() = runTest {
+        val model = QueueSnapshot()
+        var now = MusicPlayerState(current = song, currentIndex = 0, positionMs = 4567L,
+            queue = listOf(song, song.copy(title = "Next", videoId = "B2345678901")), shuffleEnabled = true)
+        val api = DesktopSession { route, body, query, _ ->
+            if (route == "state") Json.encodeToString(model.read(now, query, .4, false, false))
+            else {
+                val command = Json.decodeFromString<TvCommand>(requireNotNull(body))
+                assertThat(command.action).isEqualTo("pauseTransferred")
+                model.checkTransfer(command, now)
+                ""
+            }
+        }
+        val snapshot = api.player(null)
+        assertThat(snapshot.tvShuffle).isTrue()
+        assertThat(snapshot.transferableSong()?.positionMs).isEqualTo(4567L)
+        assertThat(snapshot.copy(tvVideoId = "file:///private").transferableSong()).isNull()
+        api.pauseTransferredSong(snapshot)
+        now = now.copy(current = now.queue[1], currentIndex = 1)
+        val error = runCatching { api.pauseTransferredSong(snapshot) }.exceptionOrNull()
+        assertThat((error as DesktopStatus).code).isEqualTo(409)
+        now = now.copy(current = song.copy(playbackUrl = "content://private"))
+        assertThat(api.player(snapshot).transferableSong()).isNull()
     }
 
     @Test
