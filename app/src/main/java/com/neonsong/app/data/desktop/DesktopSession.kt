@@ -32,6 +32,9 @@ internal data class RemotePlayer(
     val isBuffering: Boolean,
     val librarySyncEnabled: Boolean = false,
     val fixedVolume: Boolean = false,
+    val tvVideoId: String? = null,
+    val tvShuffle: Boolean? = null,
+    val tvRepeat: Int? = null,
 ) {
     init {
         require(session.isDesktopId() && queueVersion >= 0 && currentIndex >= -1)

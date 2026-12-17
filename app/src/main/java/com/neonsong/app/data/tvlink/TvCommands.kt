@@ -41,6 +41,23 @@ internal class TvCommand(
     val id: String? = null,
 )
 
+internal fun RemotePlayer.transferableSong(): PhoneSong? {
+    val track = current ?: return null
+    val id = tvVideoId ?: return null
+    if (currentIndex !in queue.orEmpty().indices) return null
+    return runCatching { PhoneSong(track.title, track.artist, id, positionMs) }.getOrNull()
+}
+
+internal suspend fun DesktopSession.tvCommand(command: TvCommand) {
+    exchange("command", Json.encodeToString(command), emptyMap(), 4096)
+}
+
+internal suspend fun DesktopSession.pauseTransferredSong(player: RemotePlayer) {
+    val song = requireNotNull(player.transferableSong())
+    tvCommand(TvCommand("pauseTransferred", index = player.currentIndex, session = player.session,
+        queueVersion = player.queueVersion, id = song.videoId))
+}
+
 internal suspend fun DesktopSession.changeQueue(state: RemotePlayer, index: Int, to: Int?) {
     val tracks = requireNotNull(state.queue)
     require(index in tracks.indices && (to == null || to in tracks.indices))

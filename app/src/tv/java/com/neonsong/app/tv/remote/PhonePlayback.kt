@@ -66,6 +66,16 @@ internal class PhonePlayback @Inject constructor(
                                 require(target in 0..player.state.value.durationMs)
                                 player.seekTo(target)
                             }
+                            "shuffle" -> queue.toggleShuffle()
+                            "repeat" -> queue.cycleRepeatMode()
+                            "pauseTransferred" -> {
+                                queueState.checkTransfer(command, player.state.value)
+                                player.pause()
+                            }
+                            "playResult" -> {
+                                val result = requireNotNull(results[command.id])
+                                handoff(requireNotNull(PhoneSong.from(result, 0)))
+                            }
                             "add" -> queue.addToQueue(requireNotNull(results[command.id]))
                             else -> queueState.edit(command, queue)
                         }
@@ -133,7 +143,16 @@ internal class QueueSnapshot {
         fun row(song: PlayableTrack) = RemoteTrack(song.title.take(1024), song.artist.take(1024))
         return RemotePlayer(session, version, now.currentIndex, now.current?.let(::row),
             if (changed) tracks.map(::row) else null, now.positionMs.coerceAtLeast(0), now.durationMs.coerceAtLeast(0),
-            volume, now.isPlaying, now.isBuffering, sync, fixed)
+            volume, now.isPlaying, now.isBuffering, sync, fixed,
+            tvVideoId = PhoneSong.from(now.current, 0)?.videoId,
+            tvShuffle = now.shuffleEnabled, tvRepeat = now.repeatMode)
+    }
+
+    fun checkTransfer(command: TvCommand, now: MusicPlayerState) {
+        if (command.session != session || command.queueVersion != version || tracks != now.queue ||
+            command.index != now.currentIndex || now.currentIndex !in tracks.indices ||
+            command.id == null || PhoneSong.from(now.current, 0)?.videoId != command.id
+        ) throw DesktopStatus(409)
     }
 
     fun edit(command: TvCommand, queue: QueueController) {
