@@ -60,8 +60,10 @@ internal class ComputerList(
     val active get() = devices.firstOrNull { it.address.certificate == selected }
 }
 
-internal class PairedComputers @Inject constructor(private val preferences: DataStore<Preferences>) {
-    private val key = stringPreferencesKey("desktop_devices_v1")
+internal class PairedComputers private constructor(private val preferences: DataStore<Preferences>, field: String) {
+    @Inject constructor(preferences: DataStore<Preferences>) : this(preferences, "desktop_devices_v1")
+    fun televisions() = PairedComputers(preferences, "tv_devices_v1")
+    private val key = stringPreferencesKey(field)
 
     private fun decode(data: Preferences): ComputerList =
         data.readSafely(key)?.let { Json.decodeFromString<ComputerList>(it) } ?: ComputerList()

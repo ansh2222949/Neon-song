@@ -24,7 +24,7 @@ internal class CredentialCipher(private val key: () -> SecretKey = { deviceKey }
         "lw_apikey", "lw_apisecret", "lw_sessionkey", "lw_addon_url",
         "lw_addon_signing_key", "lw_neon_gateway_custom_url",
         "private_tidal", "private_mxm", "private_lyrics_url", "private_lyrics_token",
-        "desktop_devices_v1",
+        "desktop_devices_v1", "tv_devices_v1", "tv_phone_grant_v1",
     ).associate { stringPreferencesKey(it) to stringPreferencesKey("protected_v1_$it") }
 
     override suspend fun shouldMigrate(currentData: Preferences) = fields.keys.any { it in currentData }

@@ -36,6 +36,20 @@ internal class DesktopLibrary @Inject constructor(
 
     suspend fun recent() = journal.history(25)
 
+    // Also used by the TV receiving a phone library. Both sides use the same
+    // identity rules, edit lock, transaction and public mirror notifications.
+    suspend fun receive(page: LibraryPage): LibraryPage = withContext(Dispatchers.IO) {
+        sync.withLock {
+            playlists.awaitPlaylistRestore()
+            playlists.applyDesktopChanges {
+                db.withTransaction {
+                    mergeRows(saved.getAll(), page)
+                    export(saved.getAll())
+                }
+            }
+        }
+    }
+
     suspend fun exchange(session: DesktopSession): SyncResult = withContext(Dispatchers.IO) {
         sync.withLock {
             playlists.awaitPlaylistRestore()

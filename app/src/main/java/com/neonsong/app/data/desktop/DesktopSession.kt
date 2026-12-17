@@ -31,6 +31,7 @@ internal data class RemotePlayer(
     val isPlaying: Boolean,
     val isBuffering: Boolean,
     val librarySyncEnabled: Boolean = false,
+    val fixedVolume: Boolean = false,
 ) {
     init {
         require(session.isDesktopId() && queueVersion >= 0 && currentIndex >= -1)
