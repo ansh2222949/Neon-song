@@ -262,7 +262,6 @@ internal fun FloatingMorphArtworkOverlay(
     isVideoMode: Boolean = false,
     activeVideoId: String? = null,
     musicPlayer: MusicPlayer? = null,
-    videoViewModel: SyncedVideoViewModel,
     videoFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
     onEnterPipMode: () -> Unit = {},
@@ -313,7 +312,8 @@ internal fun FloatingMorphArtworkOverlay(
     var pinchZoom by remember(trackIdentity, videoFullscreen) { mutableFloatStateOf(1f) }
     var panOffset by remember(trackIdentity, videoFullscreen) { mutableStateOf(Offset.Zero) }
     var isControlsLocked by remember(trackIdentity, videoFullscreen) { mutableStateOf(false) }
-    var manualSyncOffsetMs by rememberSaveable(trackIdentity) { mutableLongStateOf(0L) }
+    val video = LocalMusicVideo.current
+    var manualSyncOffsetMs by (video?.offset ?: rememberSaveable(trackIdentity) { mutableLongStateOf(0L) })
 
     LaunchedEffect(videoScalingMode) {
         pinchZoom = 1f
@@ -553,7 +553,10 @@ internal fun FloatingMorphArtworkOverlay(
                             Modifier.pointerInput(hasActiveVideo) {
                                 detectPlayerChromeTaps(
                                     onSingleTap = {
-                                        if (!latestVideoHudVisible) {
+                                        if (video != null && screenHeightPx > screenWidthPx) {
+                                            video.setCanvas(true)
+                                            latestOnShowVideoHud()
+                                        } else if (!latestVideoHudVisible) {
                                             latestOnShowVideoHud()
                                         } else {
                                             latestOnToggleVideoHud()
@@ -569,14 +572,8 @@ internal fun FloatingMorphArtworkOverlay(
                     ),
             ) {
                 if (hasActiveVideo) {
-                    SyncedVideoSurface(
-                    track = track,
-                    musicPlayer = musicPlayer!!,
-                    videoId = activeVideoId!!,
-                    videoScalingMode = videoScalingMode,
-                    manualSyncOffsetMs = manualSyncOffsetMs,
-                    viewModel = videoViewModel,
-                    modifier = Modifier
+                    requireNotNull(video).surface(
+                        Modifier
                         .fillMaxSize()
                         .clip(activeSurfaceShape)
                         .graphicsLayer {
@@ -587,7 +584,8 @@ internal fun FloatingMorphArtworkOverlay(
                                 translationY = panOffset.y
                             }
                         },
-                )
+                        videoScalingMode,
+                    )
 
                 // 1. Normal Video Card HUD (auto-hides in 3s and returns on tap; hidden in Fullscreen & PiP)
                 if (dockedHudInteractive && !isInPipMode && fullscreenProgress < 0.85f && (videoHudVisible || dockedHudAlpha > 0.02f)) {

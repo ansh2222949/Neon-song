@@ -1368,6 +1368,8 @@ fun PlayerHost(
         "${state.current?.videoId}_${state.current?.title}_${state.current?.artist}"
     }
     var isVideoMode by rememberSaveable { mutableStateOf(false) }
+    var preferVideoCanvas by rememberSaveable { mutableStateOf(true) }
+    val videoOffset = rememberSaveable(trackIdentity) { androidx.compose.runtime.mutableLongStateOf(0L) }
     var isVideoFullscreen by rememberSaveable(trackIdentity) { mutableStateOf(false) }
     var showVideoQualityDialog by rememberSaveable(trackIdentity) { mutableStateOf(false) }
     var videoScalingMode by rememberSaveable(trackIdentity) { mutableStateOf(VideoScalingMode.FIT) }
@@ -1639,7 +1641,34 @@ fun PlayerHost(
         label = "hostBottomChromePadding"
     )
 
+    val videoTrack = state.current
+    val videoPresentation = if (hasActiveVideo && videoTrack != null && activeVideoId != null) {
+        val surface = remember(trackIdentity, activeVideoId, viewModel, syncedVideoViewModel) {
+            androidx.compose.runtime.movableContentOf<Modifier, VideoScalingMode> { modifier, scaling ->
+                SyncedVideoSurface(
+                    track = videoTrack,
+                    musicPlayer = viewModel.player,
+                    modifier = modifier,
+                    videoId = activeVideoId,
+                    videoScalingMode = scaling,
+                    manualSyncOffsetMs = videoOffset.longValue,
+                    viewModel = syncedVideoViewModel,
+                )
+            }
+        }
+        MusicVideoPresentation(
+            canvas = preferVideoCanvas && isSheetActive && !isVideoFullscreen && !isInPipMode &&
+                !isWatchPlayerActive && currentTab == FullPlayerTab.NOW_PLAYING &&
+                hostConfiguration.orientation == Configuration.ORIENTATION_PORTRAIT,
+            surface = surface,
+            offset = videoOffset,
+            setCanvas = { preferVideoCanvas = it },
+            pip = enterPipMode,
+        )
+    } else null
+
     CompositionLocalProvider(
+        LocalMusicVideo provides videoPresentation,
         LocalMusicPlayer provides viewModel.player,
         LocalAddToPlaylist provides requestAddToPlaylist,
         LocalMiniPlayerScrollClearance provides if (isAnyMiniPlayerVisible) 88.dp else 0.dp,
@@ -1766,7 +1795,10 @@ fun PlayerHost(
                 videoScalingMode = videoScalingMode,
                 onVideoScalingModeChange = { videoScalingMode = it },
                 onOpenVideoQuality = { showVideoQualityDialog = true },
-                onToggleVideoMode = { isVideoMode = !isVideoMode },
+                onToggleVideoMode = {
+                    preferVideoCanvas = true
+                    isVideoMode = !isVideoMode
+                },
                 onSetVideoMode = { isVideoMode = it },
                 onCloseVideoMode = {
                     isVideoFullscreen = false
@@ -1821,7 +1853,9 @@ fun PlayerHost(
             )
 
             // 4. Floating Morph Card (Audio Artwork + Video Surface + Fullscreen HUD + PiP)
-            if (currentTab == FullPlayerTab.NOW_PLAYING || isVideoFullscreen || isInPipMode) {
+            if (videoPresentation?.canvas != true &&
+                (currentTab == FullPlayerTab.NOW_PLAYING || isVideoFullscreen || isInPipMode)
+            ) {
                 state.current?.let { currentTrack ->
                     FloatingMorphArtworkOverlay(
                         track = currentTrack,
@@ -1834,7 +1868,6 @@ fun PlayerHost(
                         isVideoMode = isVideoMode,
                         activeVideoId = activeVideoId,
                         musicPlayer = viewModel.player,
-                        videoViewModel = syncedVideoViewModel,
                         videoFullscreen = isVideoFullscreen,
                         isInPipMode = isInPipMode,
                         onEnterPipMode = enterPipMode,

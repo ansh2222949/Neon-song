@@ -705,6 +705,7 @@ private fun FullPlayer(
     val playerFaceStyle = preferredFaceStyle
     val fullDark = com.neonsong.app.ui.theme.LocalFullDarkAmoled.current
     val isCompactStyle = playerFaceStyle == PlayerFaceStyle.COMPACT
+    val videoCanvas = LocalMusicVideo.current?.takeIf { it.canvas && isVideoMode }
     val isCanvasActive = canvasEnabled && canvas != null && !isVideoMode
     // CARD_ONLY & COMPACT always keep the sleek framed Card visible (never overridden by fullscreen Canvas),
     // while DEFAULT / BACKGROUND_ONLY / FULLSCREEN_HERO adapt smoothly across portrait & landscape.
@@ -1299,24 +1300,28 @@ private fun FullPlayer(
                             }
                         }
                     }
-                    if (showHero && showSpotifyFullscreenCanvas && activeCanvas != null) {
+                    if (videoCanvas != null || (showHero && showSpotifyFullscreenCanvas && activeCanvas != null)) {
                         Box(Modifier.fillMaxSize()) {
-                            CanvasArtworkPlayer(
-                                canvas = activeCanvas,
-                                isPlaying = state.isPlaying,
-                                contentMode = CanvasContentMode.CROP,
-                                alignPortraitTop = false,
-                                bottomFade = 0f,
-                                presentationAlpha = {
-                                    heroAlphaState.value *
-                                        ((sheetProgress() - 0.72f) / 0.28f).coerceIn(0f, 1f)
-                                },
-                                onAspectRatioChanged = { canvasAspect = it },
-                                onRenderedChanged = { canvasRendered = it },
-                                pausedForTransition = isVideoMode || isDismissDragging || currentTab != FullPlayerTab.NOW_PLAYING || !isSheetSettled,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            // Spotify Canvas readability gradient scrims (keeps top icons & bottom controls legible)
+                            if (videoCanvas != null) {
+                                videoCanvas.surface(Modifier.fillMaxSize(), VideoScalingMode.ZOOM)
+                            } else if (activeCanvas != null) {
+                                CanvasArtworkPlayer(
+                                    canvas = activeCanvas,
+                                    isPlaying = state.isPlaying,
+                                    contentMode = CanvasContentMode.CROP,
+                                    alignPortraitTop = false,
+                                    bottomFade = 0f,
+                                    presentationAlpha = {
+                                        heroAlphaState.value *
+                                            ((sheetProgress() - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                                    },
+                                    onAspectRatioChanged = { canvasAspect = it },
+                                    onRenderedChanged = { canvasRendered = it },
+                                    pausedForTransition = isVideoMode || isDismissDragging || currentTab != FullPlayerTab.NOW_PLAYING || !isSheetSettled,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            // Same contrast for moving artwork and full-length music videos.
                             Box(
                                 Modifier
                                     .fillMaxSize()
@@ -1772,7 +1777,7 @@ private fun FullPlayer(
                             FullPlayerTab.NOW_PLAYING -> {
                                 val isCardHidden = (!isLandscapeScreen && (playerFaceStyle == PlayerFaceStyle.BACKGROUND_ONLY ||
                                     playerFaceStyle == PlayerFaceStyle.FULLSCREEN_HERO)) ||
-                                    showSpotifyFullscreenCanvas
+                                    showSpotifyFullscreenCanvas || videoCanvas != null
                                 val rawSpatialTilt by rememberSpatialTilt(
                                     enabled = currentTab == FullPlayerTab.NOW_PLAYING &&
                                         !isCardHidden &&
@@ -1920,7 +1925,16 @@ private fun FullPlayer(
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (isVideoMode && hasVideo) {
+                                        if (videoCanvas != null) {
+                                            if (topBarVisible) {
+                                                CanvasVideoActions(
+                                                    video = videoCanvas,
+                                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                                                    quality = onOpenVideoQuality,
+                                                    fullscreen = { onVideoFullscreenChange(true) },
+                                                )
+                                            }
+                                        } else if (isVideoMode && hasVideo) {
                                             val videoWidth = if (isLandscape) {
                                                 minOf(maxWidth, ((maxHeight - 12.dp) * 16f / 9f)).coerceAtLeast(240.dp)
                                             } else {
@@ -2430,7 +2444,7 @@ private fun FullPlayer(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 AnimatedVisibility(
-                                                    visible = showSpotifyFullscreenCanvas,
+                                                    visible = showSpotifyFullscreenCanvas || videoCanvas != null,
                                                     enter = fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.85f),
                                                     exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f),
                                                 ) {
