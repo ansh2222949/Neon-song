@@ -86,6 +86,7 @@ class PhoneServerTest {
             withTimeout(30000) {
                 val failure = runCatching { denied.pair { error("not armed") } }.exceptionOrNull()
                 denied.close()
+                assertThat(failure).isInstanceOf(DesktopStatus::class.java)
                 assertThat((failure as DesktopStatus).code).isEqualTo(403)
                 assertThat(prompts.get()).isEqualTo(0)
                 permission.open = true
@@ -118,6 +119,7 @@ class PhoneServerTest {
                 resumed.transport(play)
                 permission.saved = null
                 val revoked = runCatching { resumed.transport(play) }.exceptionOrNull()
+                assertThat(revoked).isInstanceOf(DesktopStatus::class.java)
                 assertThat((revoked as DesktopStatus).code).isEqualTo(401)
                 assertThat(calls.get()).isEqualTo(2)
             }

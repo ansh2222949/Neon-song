@@ -80,11 +80,15 @@ internal class PhoneServer(
                         it.startHandshake()
                         val wire = TvWire(it)
                         when (wire.read()) {
-                            TV_PAIR -> pair(wire)
+                            TV_PAIR -> {
+                                pair(wire)
+                                peer.finishReply()
+                            }
                             TV_SESSION -> {
                                 val hash = digest(wire.secret().toByteArray())
                                 if (!access.authorized(hash)) {
                                     wire.send("401")
+                                    peer.finishReply()
                                     return@use
                                 }
                                 wire.send("200")
@@ -94,6 +98,7 @@ internal class PhoneServer(
                                     val header = wire.read(4096)
                                     if (!access.authorized(hash)) {
                                         wire.send("401")
+                                        peer.finishReply()
                                         break
                                     }
                                     it.soTimeout = 12_000
@@ -125,6 +130,13 @@ internal class PhoneServer(
                 }
             }
         }
+    }
+
+    // Let the client consume a terminal TLS record before closing. A reset with
+    // a command still in flight can otherwise hide the authorization response.
+    private fun SSLSocket.finishReply() {
+        soTimeout = 1500
+        inputStream.read(ByteArray(4096))
     }
 
     private suspend fun pair(wire: TvWire) {
