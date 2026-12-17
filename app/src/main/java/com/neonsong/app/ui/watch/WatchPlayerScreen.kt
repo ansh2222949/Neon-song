@@ -7,7 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.util.Rational
@@ -52,7 +52,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -121,6 +121,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -205,7 +206,11 @@ fun WatchPlayerScreen(
         view.context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val wide = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val phone = configuration.smallestScreenWidthDp < 600
+    var isFullscreen by rememberSaveable { mutableStateOf(false) }
+    var exitedFullscreen by rememberSaveable { mutableStateOf(false) }
     var isZoomFill by remember { mutableStateOf(false) }
     var isInPipMode by remember {
         mutableStateOf(activity?.isInPictureInPictureMode == true)
@@ -218,6 +223,7 @@ fun WatchPlayerScreen(
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
     val exoPlayer = remember(viewModel) { viewModel.getOrCreatePlayer() }
+    var videoRatio by remember(exoPlayer) { mutableFloatStateOf(exoPlayer.videoSize.displayRatio()) }
     val isPlaying = uiState.isPlaying
     val isBuffering = uiState.isBuffering
     val hasEnded = uiState.isEnded
@@ -310,6 +316,10 @@ fun WatchPlayerScreen(
     // foreground service (screen-off + Mini-Player audio), and Auto-Play Next transitions.
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                videoRatio = videoSize.displayRatio()
+            }
+
             override fun onRenderedFirstFrame() {
                 isRendered = true
             }
@@ -320,24 +330,38 @@ fun WatchPlayerScreen(
         }
     }
 
-    // Fullscreen system bars + sensor landscape handling
-    DisposableEffect(view, isFullscreen, isInPipMode) {
+    // Capture the host policy once. A return to inline playback must also work
+    // while a phone is held sideways and Android auto-rotate is enabled.
+    val originalOrientation = remember(activity) { activity?.requestedOrientation }
+    val windowed = isInPipMode || activity?.isInMultiWindowMode == true
+    DisposableEffect(activity, view) {
         val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
-        val shouldHideBars = isFullscreen && !isInPipMode
-        if (shouldHideBars) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val behavior = controller?.systemBarsBehavior
+        onDispose {
+            if (originalOrientation != null) activity?.requestedOrientation = originalOrientation
+            if (behavior != null) controller.systemBarsBehavior = behavior
             controller?.show(WindowInsetsCompat.Type.systemBars())
         }
-        onDispose {
-            if (isFullscreen) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                controller?.show(WindowInsetsCompat.Type.systemBars())
-            }
+    }
+    LaunchedEffect(activity, isFullscreen, exitedFullscreen, phone, windowed) {
+        if (activity == null || originalOrientation == null) return@LaunchedEffect
+        val orientation = watchOrientation(originalOrientation, isFullscreen, exitedFullscreen && phone, windowed)
+        if (orientation != activity.requestedOrientation) activity.requestedOrientation = orientation
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        if (isFullscreen && !windowed) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
+    }
+
+    fun leaveFullscreen() {
+        isFullscreen = false
+        exitedFullscreen = true
+        isZoomFill = false
+        controlsVisible = true
+        isUserScrubbing = false
     }
 
     BackHandler {
@@ -348,7 +372,7 @@ fun WatchPlayerScreen(
             }
             showCommentsDialog -> showCommentsDialog = false
             showQueueDialog -> showQueueDialog = false
-            isFullscreen -> isFullscreen = false
+            isFullscreen -> leaveFullscreen()
             viewModel.stepBackInHistory() -> Unit
             else -> onBack()
         }
@@ -443,13 +467,13 @@ fun WatchPlayerScreen(
                         .windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                         )
-                        .aspectRatio(16f / 9f),
+                        .then(if (wide) Modifier.fillMaxHeight(.57f) else Modifier.aspectRatio(16f / 9f)),
                 )
                 .background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = if (isZoomFill) Modifier.fillMaxSize() else Modifier.aspectRatio(videoRatio),
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
                         layoutParams = FrameLayout.LayoutParams(
@@ -841,7 +865,8 @@ fun WatchPlayerScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(scrim)
-                            .then(if (isFullscreen) Modifier.statusBarsPadding().padding(horizontal = 12.dp) else Modifier),
+                            .then(if (isFullscreen) Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                                .padding(horizontal = 12.dp) else Modifier),
                     ) {
                         // Top Row
                         Row(
@@ -853,10 +878,10 @@ fun WatchPlayerScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    if (isFullscreen) isFullscreen = false
+                                    if (isFullscreen) leaveFullscreen()
                                     else if (!viewModel.stepBackInHistory()) onBack()
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(if (isFullscreen) 48.dp else 36.dp),
                             ) {
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.KeyboardArrowDown,
@@ -941,29 +966,29 @@ fun WatchPlayerScreen(
                                     controlsVisible = false
                                     showUnlockHint = true
                                 },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(if (isFullscreen) 48.dp else 34.dp),
                             ) {
-                                Icon(Icons.Filled.Lock, contentDescription = "Lock screen", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Lock, contentDescription = "Lock screen", tint = Color.White, modifier = Modifier.size(if (isFullscreen) 24.dp else 19.dp))
                             }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                IconButton(onClick = enterPip, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(19.dp))
+                                IconButton(onClick = enterPip, modifier = Modifier.size(if (isFullscreen) 48.dp else 34.dp)) {
+                                    Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(if (isFullscreen) 24.dp else 19.dp))
                                 }
                             }
-                            IconButton(onClick = { isZoomFill = !isZoomFill }, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = { isZoomFill = !isZoomFill }, modifier = Modifier.size(if (isFullscreen) 48.dp else 34.dp)) {
                                 Icon(
                                     if (isZoomFill) Icons.Filled.ZoomOut else Icons.Filled.ZoomIn,
-                                    contentDescription = "Zoom",
+                                    contentDescription = if (isZoomFill) "Fit video" else "Zoom to fill",
                                     tint = Color.White,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(if (isFullscreen) 24.dp else 19.dp),
                                 )
                             }
-                            IconButton(onClick = { showCastSheet = true }, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = { showCastSheet = true }, modifier = Modifier.size(if (isFullscreen) 48.dp else 34.dp)) {
                                 Icon(
                                     if (castSummary.isAnyCastActive) Icons.Filled.CastConnected else Icons.Filled.Cast,
                                     contentDescription = "Cast & TV Display",
                                     tint = if (castSummary.isAnyCastActive) Color(0xFF7DD3FC) else Color.White,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(if (isFullscreen) 24.dp else 19.dp),
                                 )
                             }
                             Surface(
@@ -983,60 +1008,49 @@ fun WatchPlayerScreen(
 
                         // Center Play / Seek / Prev / Next Row
                         Row(
-                            modifier = Modifier.align(Alignment.Center).widthIn(max = 340.dp).fillMaxWidth(0.94f),
+                            modifier = Modifier.align(Alignment.Center).widthIn(max = if (isFullscreen) 432.dp else 340.dp).fillMaxWidth(0.94f),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val sideSize = if (isFullscreen) 56.dp else 48.dp
                             if (queueState.hasPrevious) {
-                                IconButton(
-                                    onClick = { viewModel.playPreviousInQueue() },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous video", tint = Color.White, modifier = Modifier.size(28.dp))
+                                WatchTransportButton(Icons.Filled.SkipPrevious, "Previous video", isFullscreen) {
+                                    viewModel.playPreviousInQueue()
                                 }
-                            } else Spacer(Modifier.size(48.dp))
-                            IconButton(
-                                onClick = { viewModel.seekBy(-10_000L) },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                            } else Spacer(Modifier.size(sideSize))
+                            WatchTransportButton(Icons.Filled.Replay10, "Rewind 10s", isFullscreen) {
+                                viewModel.seekBy(-10_000L)
                             }
                             if (showBuffering) {
-                                Spacer(Modifier.size(56.dp))
+                                Spacer(Modifier.size(if (isFullscreen) 72.dp else 56.dp))
                             } else {
                                 Surface(
                                     onClick = { viewModel.togglePlayPause() },
                                     shape = CircleShape,
-                                    color = Color.Black.copy(alpha = 0.56f),
+                                    color = Color.White.copy(alpha = .96f),
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
-                                    modifier = Modifier.size(56.dp),
+                                    modifier = Modifier.size(if (isFullscreen) 72.dp else 56.dp),
                                 ) {
                                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                         Crossfade(isPlaying, animationSpec = tween(130), label = "Play or pause") { playing ->
                                             Icon(
                                                 if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                                 contentDescription = if (playing) "Pause" else "Play",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(34.dp),
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(if (isFullscreen) 42.dp else 34.dp),
                                             )
                                         }
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = { viewModel.seekBy(10_000L) },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(Icons.Filled.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                            WatchTransportButton(Icons.Filled.Forward10, "Forward 10s", isFullscreen) {
+                                viewModel.seekBy(10_000L)
                             }
                             if (queueState.hasNext) {
-                                IconButton(
-                                    onClick = { viewModel.playNextInQueue() },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(Icons.Filled.SkipNext, contentDescription = "Next video", tint = Color.White, modifier = Modifier.size(28.dp))
+                                WatchTransportButton(Icons.Filled.SkipNext, "Next video", isFullscreen) {
+                                    viewModel.playNextInQueue()
                                 }
-                            } else Spacer(Modifier.size(48.dp))
+                            } else Spacer(Modifier.size(sideSize))
                         }
 
                         // Bottom Timeline & Fullscreen Row
@@ -1167,7 +1181,10 @@ fun WatchPlayerScreen(
                                     }
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                IconButton(onClick = { isFullscreen = !isFullscreen }, modifier = Modifier.size(34.dp)) {
+                                IconButton(
+                                    onClick = { if (isFullscreen) leaveFullscreen() else isFullscreen = true },
+                                    modifier = Modifier.size(if (isFullscreen) 48.dp else 36.dp),
+                                ) {
                                     Icon(
                                         if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                                         contentDescription = if (isFullscreen) "Exit Fullscreen" else "Fullscreen",
@@ -1176,6 +1193,14 @@ fun WatchPlayerScreen(
                                 }
                             }
                         }
+                    }
+                }
+                if (isFullscreen && (loadState is WatchPlayerLoadState.Error || playerErrorMessage != null)) {
+                    IconButton(
+                        onClick = { leaveFullscreen() },
+                        modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Exit fullscreen", tint = Color.White)
                     }
                 }
             }
