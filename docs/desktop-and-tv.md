@@ -21,7 +21,18 @@ The Native and Neon GPL-3.0 license files match. Retain LICENSE and NOTICE.md. D
 4. Add isolated TV debug and release variants with their own application IDs and landscape Leanback launcher. Share Neon theme, playback, queue, search, audio preferences and library. Preserve mobile tasks, launcher, native packages, services and signing checks.
 5. Verify populated v13 upgrade, idempotence, invalid payload rejection, authenticated protocol and lifecycle, mobile regression tests, TV navigation and both APKs. Inspect merged manifests and native contents. Distinguish simulated peers and devices from live interoperability and physical TV coverage.
 
-## Pair and sync
+## Pair a phone with Neon Song TV
+
+1. Keep Neon Song open on the TV. Connect the devices to the same home network, or connect the TV to your phone's hotspot. On the TV select **Pair phone → Start pairing**. The pairing window lasts two minutes.
+2. On your phone open **Profile → Profile & settings → Services & modules → TV remote**. You can also open **Cast & TV Display → Neon Song TV remote** from the player menu.
+3. Select the discovered TV or type the IPv4 address shown on the TV and choose **Pair TV**. Verify the six digits on both screens. Select **Allow** with the TV remote only if they match. Reject unexpected requests. Android debugging is only needed for developer installation.
+4. **Play on TV** replaces the TV queue, seeks to the phone's position and pauses the same song on the phone after the TV reports playback. **Queue +** appends the song. Both require a YouTube video ID. Audio is resolved independently on the TV. Local files and authenticated streaming links stay on the phone. Use the physical volume buttons if the TV exposes fixed audio output.
+5. For library sharing, enable **Library sync** in **Pair phone** on the TV and choose **Sync both ways** on the phone. The sharing toggle resets when the TV app stops. Both devices use the playlist and listen merge rules below. An additive sync can bring back removed entries.
+6. **Disconnect** on the phone stops polling. **Forget** removes the local credential. **Disconnect and forget phone** on the TV revokes access. Pairing another phone replaces the current grant. Opening the saved remote retries while visible. If the address changes, pair again using the new address.
+
+The direct link is separate from Google Cast and LastWave Desktop. Its TLS listener uses TCP port 48536 on a private Wi-Fi or Ethernet address while the TV app is visible and either pairing or paired. DNS-SD under `_neonsong-tv._tcp.` is optional. The listener uses an Android Keystore EC key. The initial comparison binds a fresh phone commitment and a TV challenge to the certificate. Only the approval flow is available before authentication. The phone pins the certificate and stores a protected random grant. The TV keeps its hash and checks access on each request. A new connection has its own queue version and library cursors.
+
+## Pair and sync with a desktop
 
 1. Connect to the same private network. In LastWave Desktop enable **Allow LAN remote control**, choose **Show pairing QR code**, then expand **Enter the code manually**. Protect the entire code like a password.
 2. In Neon Song go to **Settings → Services & modules → Desktop sync**. On TV select **Desktop sync** from the side rail. Enter the code, verify the address and press **Authorize**. A successful new pairing replaces Desktop's previous phone. The Android client accepts the manual LW1 code. It has no camera permission or QR reader.
@@ -58,6 +69,12 @@ The working tree included the owner's in-progress changes. Both debug APKs built
 - **Device checks** used separate debug packages on an Android 17 phone. Verified guest navigation and the desktop screen. Landscape D-pad input reached Search, Library, Sound & color and Desktop sync. Inspected screenshots and corrected the rail fit and misplaced empty states. This check preceded the final TV download addition. Removed the temporary apps after testing.
 - **Regression coverage** included USB signal routing, external audio effects, Discord, Liquid Glass, motion and player selection. An existing randomized player selection test failed once and passed on rerun. An early Windows TLS test failed when the test server closed a socket too soon. The fixture now waits for the peer to finish.
 - **Remaining checks** include live LastWave Desktop pairing and exchange, physical TV navigation, actual media playback, file transfers, catalog responses, provider sign-ins, hardware DAC output and signed release packages. No production database was accessed. Both APKs contain the existing native audio, SoXR and USB libraries for all four ABIs. The Rust media library is present on ARM32, ARM64 and x86-64 only.
+
+### Phone remote follow-up
+
+The mobile suite passed 928 tests. The expanded TV suite passed nine tests in three consecutive runs. It includes a loopback TLS server exercising rejected requests, comparison, approval, a wrong certificate, a wrong credential, reconnect and revocation. Two independent Room databases with overlapping local IDs exchanged playlists, likes and listens twice. The second sync added no duplicates. Tests also cover outdated queue edits, paged uploads and handoff metadata.
+
+Installed both debug builds on an Android 17 Samsung and an Android 14 Google TV. Verified the installed APK hashes against the local builds. TV D-pad navigation reached **Pair phone**. The phone found the TV on its own hotspot. The first physical handshake exposed a Keystore digest restriction, corrected by allowing the [pre-hashed signatures required by Android TLS](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setDigests(java.lang.String...)). Both screens then showed matching six-digit comparisons. The unapproved request expired without granting access. Library sharing stayed off. The two-database test ran with synthetic data.
 
 ## Changed files
 
@@ -112,6 +129,23 @@ The working tree included the owner's in-progress changes. Both debug APKs built
 - [SoundOptions.kt](../app/src/tv/java/com/neonsong/app/tv/SoundOptions.kt) (new)
 - [RemoteKeysTest.kt](../app/src/testTvDebug/java/com/neonsong/app/tv/RemoteKeysTest.kt) (new)
 - [TelevisionDownloadsTest.kt](../app/src/testTvDebug/java/com/neonsong/app/tv/TelevisionDownloadsTest.kt) (new)
+
+### Direct phone and TV connection
+
+- [NearbyTelevisions.kt](../app/src/main/java/com/neonsong/app/data/tvlink/NearbyTelevisions.kt)
+- [TvCommands.kt](../app/src/main/java/com/neonsong/app/data/tvlink/TvCommands.kt)
+- [TvConnection.kt](../app/src/main/java/com/neonsong/app/data/tvlink/TvConnection.kt)
+- [TvWire.kt](../app/src/main/java/com/neonsong/app/data/tvlink/TvWire.kt)
+- [PairPhonePanel.kt](../app/src/tv/java/com/neonsong/app/tv/remote/PairPhonePanel.kt)
+- [PhoneLibrary.kt](../app/src/tv/java/com/neonsong/app/tv/remote/PhoneLibrary.kt)
+- [PhonePairing.kt](../app/src/tv/java/com/neonsong/app/tv/remote/PhonePairing.kt)
+- [PhonePlayback.kt](../app/src/tv/java/com/neonsong/app/tv/remote/PhonePlayback.kt)
+- [PhoneServer.kt](../app/src/tv/java/com/neonsong/app/tv/remote/PhoneServer.kt)
+- [TelevisionIdentity.kt](../app/src/tv/java/com/neonsong/app/tv/remote/TelevisionIdentity.kt)
+- [PlayerCastSheet.kt](../app/src/main/java/com/neonsong/app/ui/player/PlayerCastSheet.kt)
+- [PhoneServerTest.kt](../app/src/testTvDebug/java/com/neonsong/app/tv/remote/PhoneServerTest.kt)
+- [PhonePlaybackTest.kt](../app/src/testTvDebug/java/com/neonsong/app/tv/remote/PhonePlaybackTest.kt)
+- [PhoneLibraryRoundTripTest.kt](../app/src/testTvDebug/java/com/neonsong/app/tv/remote/PhoneLibraryRoundTripTest.kt)
 
 ### Documentation
 
