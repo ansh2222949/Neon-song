@@ -32,6 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neonsong.app.data.desktop.isLanAddress
+import com.neonsong.app.data.tvlink.PhoneSong
+import com.neonsong.app.data.tvlink.changeQueue
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
 import com.neonsong.app.data.desktop.LinkState
 import com.neonsong.app.data.desktop.PairingOffer
@@ -46,10 +52,10 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun DesktopRemoteScreen(onBack: () -> Unit, model: DesktopRemoteViewModel = hiltViewModel()) {
+internal fun DesktopRemoteScreen(onBack: () -> Unit, model: DesktopRemoteViewModel = hiltViewModel(), tv: Boolean = false) {
     val scroll = rememberLazyListState()
-    SettingsGlassScaffold(title = "Desktop sync", onBack = onBack, listState = scroll) { padding, _ ->
-        DesktopRemoteContent(padding, scroll, model)
+    SettingsGlassScaffold(title = if (tv) "TV remote" else "Desktop sync", onBack = onBack, listState = scroll) { padding, _ ->
+        DesktopRemoteContent(padding, scroll, model, tv)
     }
 }
 
@@ -58,30 +64,43 @@ internal fun DesktopRemoteContent(
     padding: PaddingValues,
     scroll: LazyListState = rememberLazyListState(),
     model: DesktopRemoteViewModel = hiltViewModel(),
+    tv: Boolean = false,
 ) {
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, model) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.whileVisible() }
+    val target = if (tv) "TV" else "Desktop"
+    LaunchedEffect(owner, model, tv) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.whileVisible(tv) }
     }
     val snapshot = model.player
+    LaunchedEffect(model.digits, model.notice) {
+        if (model.digits != null || model.notice.isNotBlank()) scroll.animateScrollToItem(0)
+    }
     LazyColumn(
         Modifier.fillMaxSize().imePadding(), state = scroll, contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item("status") {
             if (model.notice.isNotBlank()) Text(model.notice, color = MaterialTheme.colorScheme.primary)
-            if (model.busy) Text("Working…")
+            if (model.busy && model.digits == null) Text("Working…")
+            model.digits?.let {
+                LiquidGlassCard(Modifier.fillMaxWidth()) {
+                    Text("Check both screens", style = MaterialTheme.typography.titleLarge)
+                    Text(it, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Only select Allow on your TV if these six digits match.")
+                    GlassTonalActionButton(model::cancelPairing) { Text("Cancel") }
+                }
+            }
         }
         itemsIndexed(model.devices) { index, name ->
             val active = model.selected == index
             LiquidGlassCard(Modifier.fillMaxWidth()) {
-                Text(name, style = MaterialTheme.typography.titleMedium)
+                Text(if (tv) "Neon Song TV · ${name.substringBefore(':')}" else name, style = MaterialTheme.typography.titleMedium)
                 if (active) Text(when (model.status) {
                     LinkState.Connecting -> "Connecting…"
                     LinkState.Online -> "Connected"
-                    LinkState.Retrying -> "Waiting for Desktop on the local network…"
+                    LinkState.Retrying -> "Waiting for $target on the local network…"
                     LinkState.Revoked -> "Pairing revoked"
-                    LinkState.Untrusted -> "Certificate changed. Verify the desktop and pair again."
+                    LinkState.Untrusted -> "Certificate changed. Verify $target and pair again."
                     LinkState.Invalid -> "Incompatible response"
                     LinkState.Offline -> "Disconnected"
                 })
@@ -95,20 +114,21 @@ internal fun DesktopRemoteContent(
         }
         if (snapshot != null) {
             item("player") { RemoteControls(snapshot, model) }
+            if (tv) item("send") { SendToTelevision(model) }
             item("library") {
                 LiquidGlassCard(Modifier.fillMaxWidth()) {
                     Text("Merge library", style = MaterialTheme.typography.titleMedium)
                     Text("Share playlists, likes and listening history both ways. Removed songs can return when merged.")
                     if (snapshot.librarySyncEnabled) {
                         GlassActionButton(model::sync, Modifier.remoteFocus(), enabled = !model.busy) { Text("Sync both ways") }
-                    } else Text("Enable library sync on Desktop first.")
+                    } else Text(if (tv) "Turn on library sync in Pair phone on the TV." else "Enable library sync on Desktop first.")
                 }
             }
             item("search") {
                 var query by remember { mutableStateOf("") }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(query, { if (it.toByteArray().size <= 320) query = it },
-                        Modifier.weight(1f), label = { Text("Search Desktop") }, singleLine = true)
+                        Modifier.weight(1f), label = { Text("Search $target") }, singleLine = true)
                     GlassActionButton({ model.search(query) }, Modifier.remoteFocus(), enabled = !model.busy && query.isNotBlank()) {
                         Text("Search")
                     }
@@ -121,7 +141,7 @@ internal fun DesktopRemoteContent(
                     Text(hit.artist, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            item("queue") { Text("Desktop queue", style = MaterialTheme.typography.titleLarge) }
+            item("queue") { Text("$target queue", style = MaterialTheme.typography.titleLarge) }
             itemsIndexed(snapshot.queue.orEmpty()) { index, track ->
                 LiquidGlassCard(Modifier.fillMaxWidth().remoteFocus(), enabled = !model.busy, onClick = {
                     model.remote { select(snapshot, index) }
@@ -129,15 +149,60 @@ internal fun DesktopRemoteContent(
                     Text("${index + 1}   ${track.title}", maxLines = 1,
                         color = if (index == snapshot.currentIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                     Text(track.artist, style = MaterialTheme.typography.bodySmall)
+                    if (tv) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        fun change(to: Int?) = model.remote { changeQueue(snapshot, index, to) }
+                        if (index > 0) GlassTonalActionButton({ change(index - 1) }) { Text("Up") }
+                        if (index < snapshot.queue.orEmpty().lastIndex) GlassTonalActionButton({ change(index + 1) }) { Text("Down") }
+                        GlassTonalActionButton({ change(null) }) { Text("Remove") }
+                    }
                 }
             }
         }
-        item("pair") { PairComputer(model) }
+        if (!tv) item("pair") { PairComputer(model) }
+        else if (model.digits == null) item("tv") { PairTelevision(model) }
         if (model.recent.isNotEmpty()) {
             item("history") { Text("Recent listens", style = MaterialTheme.typography.titleLarge) }
             items(model.recent, key = { it.eventKey }) {
                 Text("${it.title} · ${it.artist}\n${DateFormat.getDateTimeInstance().format(Date(it.playedAtMillis))}",
                     style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairTelevision(model: DesktopRemoteViewModel) {
+    var ip by remember { mutableStateOf("") }
+    LiquidGlassCard(Modifier.fillMaxWidth()) {
+        Text("Connect to Neon Song TV", style = MaterialTheme.typography.titleLarge)
+        Text("On your TV, open Pair phone and select Start pairing. Use the same Wi-Fi or your phone’s hotspot.")
+        model.nearby.forEach { address ->
+            GlassActionButton({ model.pairTv(address) }, enabled = !model.busy) { Text("Pair TV · $address") }
+        }
+        GlassTonalActionButton(model::discover, enabled = !model.scanning && !model.busy) {
+            Text(if (model.scanning) "Looking for TVs…" else "Find nearby TVs")
+        }
+        OutlinedTextField(ip, { ip = it.filter { c -> c in '0'..'9' || c == '.' }.take(15) },
+            Modifier.fillMaxWidth(), label = { Text("TV IP address") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        GlassActionButton({ model.pairTv(ip) }, enabled = !model.busy && isLanAddress(ip)) { Text("Pair TV") }
+    }
+}
+
+@Composable
+private fun SendToTelevision(model: DesktopRemoteViewModel) {
+    val song by remember(model) { model.phoneState.map { it.current }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(model.phoneState.value.current)
+    LiquidGlassCard(Modifier.fillMaxWidth()) {
+        Text("From this phone", style = MaterialTheme.typography.titleMedium)
+        if (PhoneSong.from(song, 0) == null) {
+            Text("Play a YouTube song on this phone to send it to your TV.")
+        } else {
+            Text(song?.title.orEmpty(), maxLines = 1)
+            Text("Play on TV replaces the TV queue and pauses this phone once playback starts.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassActionButton({ model.sendToTv(false) }, enabled = !model.busy) { Text("Play on TV") }
+                GlassTonalActionButton({ model.sendToTv(true) }, enabled = !model.busy) { Text("Queue +") }
             }
         }
     }
@@ -201,6 +266,10 @@ private fun RemoteControls(player: RemotePlayer, model: DesktopRemoteViewModel) 
                     Text(if (action == Transport.Previous) "Prev" else action.name)
                 }
             }
+        }
+        if (player.fixedVolume) {
+            Text("Use the TV remote to adjust volume.")
+            return@LiquidGlassCard
         }
         Text("Volume ${((volume ?: player.volume.toFloat()) * 100).toInt()}%")
         Slider(volume ?: player.volume.toFloat(), { volume = it }, Modifier.remoteFocus(), enabled = !model.busy,

@@ -20,6 +20,11 @@ import com.neonsong.app.data.desktop.RemotePlayer
 import com.neonsong.app.data.desktop.RemoteTrack
 import com.neonsong.app.data.desktop.monitorDesktop
 import com.neonsong.app.data.local.db.ListenEvent
+import com.neonsong.app.core.contracts.PlaybackController
+import com.neonsong.app.data.tvlink.NearbyTelevisions
+import com.neonsong.app.data.tvlink.PhoneSong
+import com.neonsong.app.data.tvlink.TvConnection
+import com.neonsong.app.data.tvlink.sendSong
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -34,11 +39,19 @@ import javax.net.ssl.SSLException
 
 @HiltViewModel
 internal class DesktopRemoteViewModel @Inject constructor(
-    private val computers: PairedComputers,
+    private val desktops: PairedComputers,
     private val network: LocalNetwork,
     private val discovery: NearbyDesktops,
     private val library: DesktopLibrary,
+    private val televisions: NearbyTelevisions,
+    private val playback: PlaybackController,
 ) : ViewModel() {
+    private var television = false
+    private val computers get() = if (television) desktops.televisions() else desktops
+    private val target get() = if (television) "TV" else "Desktop"
+    val phoneState get() = playback.state
+    var digits by mutableStateOf<String?>(null)
+        private set
     private var list = ComputerList()
     private var monitor: Job? = null
     private var request: Job? = null
@@ -67,11 +80,13 @@ internal class DesktopRemoteViewModel @Inject constructor(
     var recent by mutableStateOf<List<ListenEvent>>(emptyList())
         private set
 
-    suspend fun whileVisible() {
+    suspend fun whileVisible(tv: Boolean) {
+        television = tv
         visible = true
         try {
             try {
                 display(computers.load())
+                if (tv && selected < 0) discover()
                 recent = library.recent()
             } catch (e: CancellationException) {
                 throw e
@@ -92,12 +107,14 @@ internal class DesktopRemoteViewModel @Inject constructor(
             scanning = true
             nearby = emptyList()
             try {
-                withTimeoutOrNull(15_000) { discovery.names().collect { nearby = it } }
-                if (nearby.isEmpty()) notice = "No announcements found. Paste the code shown on Desktop to pair."
+                val source = if (television) televisions.addresses() else discovery.names()
+                withTimeoutOrNull(15_000) { source.collect { nearby = it } }
+                if (nearby.isEmpty()) notice = if (television) "Enter the address shown on your TV."
+                    else "No announcements found. Paste the code shown on Desktop to pair."
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                notice = "Discovery unavailable. Use a pairing code."
+                notice = if (television) "Enter the address shown on your TV." else "Discovery unavailable. Use a pairing code."
             } finally {
                 scanning = false
             }
@@ -127,13 +144,16 @@ internal class DesktopRemoteViewModel @Inject constructor(
         status = LinkState.Connecting
         monitor = viewModelScope.launch {
             var connection: DesktopConnection? = null
+            var tvConnection: TvConnection? = null
             monitorDesktop(
                 open = {
-                    val opened = network.connect(peer.address)
-                    connection = opened
-                    opened.session(peer)
+                    if (television) {
+                        TvConnection(peer.address.ip).also { tvConnection = it }.session(peer)
+                    } else {
+                        network.connect(peer.address).also { connection = it }.session(peer)
+                    }
                 },
-                release = { connection?.close() },
+                release = { connection?.close(); tvConnection?.close() },
             ) { state, snapshot, active ->
                 status = state
                 session = active
@@ -141,18 +161,49 @@ internal class DesktopRemoteViewModel @Inject constructor(
                 player = snapshot
                 if (state == LinkState.Revoked) {
                     request?.cancel()
-                    notice = "Desktop revoked access. Forget this device or pair again."
+                    notice = "$target revoked access. Forget this device or pair again."
                 }
             }
         }
     }
 
     fun pair(offer: PairingOffer) = runRequest {
+        check(!television)
         val peer = withContext(Dispatchers.IO) {
             val connection = network.connect(offer.address)
             try { connection.authorize(offer) } finally { connection.close() }
         }
         display(computers.remember(peer))
+    }
+
+    fun pairTv(ip: String) = runRequest {
+        check(television)
+        scan?.cancel()
+        val connection = TvConnection(ip)
+        try {
+            val peer = connection.pair { digits = it }
+            display(computers.remember(peer))
+        } finally {
+            digits = null
+            connection.close()
+        }
+    }
+
+    fun cancelPairing() { request?.cancel() }
+
+    fun sendToTv(queueOnly: Boolean) = remote {
+        check(television)
+        val local = playback.state.value
+        val song = PhoneSong.from(local.current, local.positionMs)
+        if (song == null) {
+            notice = "Choose a streaming song with a YouTube ID first."
+            return@remote
+        }
+        sendSong(song, queueOnly)
+        if (!queueOnly && local.isPlaying && playback.state.value.current?.stableId == local.current?.stableId) {
+            playback.pause()
+        }
+        notice = if (queueOnly) "Added to the TV queue." else "Playing on TV."
     }
 
     fun choose(index: Int) {
@@ -198,15 +249,17 @@ internal class DesktopRemoteViewModel @Inject constructor(
             } catch (error: Exception) {
                 notice = when (error) {
                     is LocalLibraryChanged -> "Your library changed. Sync again to include those edits."
-                    is SSLException -> "Could not verify this desktop. Check the pairing code."
+                    is SSLException -> "Could not verify $target. Check the address and pair again."
                     is DesktopStatus -> when (error.code) {
-                        401 -> "Authorization expired. Request a new pairing code."
-                        403 -> "Check local network access and library sharing on Desktop."
-                        409 -> "The desktop state changed. Refresh your selection and try again."
-                        else -> "Desktop declined the request."
+                        401 -> "Authorization expired. Pair again."
+                        403 -> if (television) "Pairing closed or access denied. Check Pair phone on TV."
+                            else "Check local network access and library sharing on Desktop."
+                        409 -> "The queue changed. Refresh your selection and try again."
+                        422 -> "Unable to play this song on the TV. Playback stayed on your phone."
+                        else -> "$target declined the request."
                     }
                     is IllegalArgumentException -> "Invalid or oversized data. Check the selection and try again."
-                    else -> "Request failed. Check Wi-Fi and Desktop, then try again."
+                    else -> "Request failed. Check Wi-Fi and $target, then try again."
                 }
             }
         }

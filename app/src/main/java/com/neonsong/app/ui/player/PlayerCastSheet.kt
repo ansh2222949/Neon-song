@@ -127,6 +127,18 @@ fun CastControlSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     com.neonsong.app.ui.common.BindSmoothModalBottomSheet(sheetState)
     var routeButton by remember { mutableStateOf<MediaRouteButton?>(null) }
+    var phoneRemote by remember { mutableStateOf(false) }
+    if (phoneRemote) {
+        ModalBottomSheet(onDismissRequest = { phoneRemote = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            com.neonsong.app.ui.desktop.DesktopRemoteContent(
+                padding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                model = hiltViewModel(key = "neon-tv-remote"),
+                tv = true,
+            )
+        }
+        return
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -343,6 +355,10 @@ fun CastControlSheet(
                     )
                 }
             }
+
+            com.neonsong.app.ui.theme.GlassTonalActionButton(
+                { phoneRemote = true }, Modifier.fillMaxWidth(),
+            ) { Text("Neon Song TV remote") }
 
             // Target 1: Google Chromecast / Google TV
             Row(

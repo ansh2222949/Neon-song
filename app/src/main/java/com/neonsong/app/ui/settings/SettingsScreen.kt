@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
@@ -235,6 +236,7 @@ fun SettingsScreen(
     onOpenDownloads: () -> Unit = {},
     onOpenModules: () -> Unit = {},
     onOpenDesktop: () -> Unit = {},
+    onOpenTelevision: () -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onOpenHomeSections: () -> Unit = {},
     onOpenExcludedSongs: () -> Unit = {},
     onOpenYouTubeImport: () -> Unit = {},
@@ -607,7 +609,8 @@ fun SettingsScreen(
                                                         focusManager.clearFocus()
                                                         viewModel.clearSearch()
                                                         isSearchBarVisible = false
-                                                        if (entry.id == "services.desktop") onOpenDesktop() else {
+                                                        if (entry.id == "services.tv") onOpenTelevision()
+                                                        else if (entry.id == "services.desktop") onOpenDesktop() else {
                                                             activeTab = entry.parentTab
                                                             highlightedSettingId = entry.id
                                                         }
@@ -728,8 +731,18 @@ fun SettingsScreen(
                                                             item(key = "root_library_services_section", contentType = "settings_group") {
                                                                 val (ytConnected, ytAccountName) = ytAccountSummary
                                                                 SettingsGlassSection(title = "Services & modules", edgeToEdge = true) {
-                                                                    SettingsGroup(rowCount = 6) { index, position ->
+                                                                    SettingsGroup(rowCount = 7) { index, position ->
                                                                         when (index) {
+                                                                            6 -> SettingsActionCard(
+                                                                                icon = Icons.Filled.Tv,
+                                                                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                                                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                                title = "TV remote",
+                                                                                subtitle = "Send music to Neon Song TV and control the queue",
+                                                                                onClick = onOpenTelevision,
+                                                                                position = position,
+                                                                                isHighlighted = highlightedSettingId == "services.tv",
+                                                                            )
                                                                             5 -> SettingsActionCard(
                                                                                 icon = Icons.Filled.CloudSync,
                                                                                 iconContainer = MaterialTheme.colorScheme.primaryContainer,

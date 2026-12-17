@@ -438,6 +438,7 @@ fun NeonSongNavHost(
                     onOpenDownloads = { navController.navigate(Screen.Downloads.route) },
                     onOpenModules = { navController.navigate(Screen.ProviderModules.route) },
                     onOpenDesktop = { navController.navigate(Screen.DesktopRemote.route) },
+                    onOpenTelevision = { navController.navigate(Screen.TvRemote.route) },
                     onOpenHomeSections = { navController.navigate(Screen.HomeSections.route) },
                     onOpenExcludedSongs = { navController.navigate(Screen.ExcludedSongs.route) },
                     onOpenYouTubeImport = { navController.navigate(Screen.YouTubeImport.route) },
@@ -477,6 +478,12 @@ fun NeonSongNavHost(
                         }
                     },
                 )
+            }
+        }
+
+        composable(Screen.TvRemote.route) {
+            PredictiveBackScreen(onBack = { navController.popBackStack() }) {
+                com.neonsong.app.ui.desktop.DesktopRemoteScreen(onBack = { navController.popBackStack() }, tv = true)
             }
         }
 

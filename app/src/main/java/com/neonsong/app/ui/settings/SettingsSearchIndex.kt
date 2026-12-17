@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Dashboard
@@ -1244,6 +1245,20 @@ object SettingsSearchIndex {
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.LIBRARY,
                     section = "Imports & Addons",
+                    type = EntryType.ACTION,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "services.tv",
+                    title = "TV remote",
+                    subtitle = "Send music to Neon Song TV and control the queue",
+                    keywords = listOf("television", "cast", "remote", "phone", "pair", "queue", "sync", "hotspot"),
+                    icon = Icons.Filled.Tv,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.LIBRARY,
+                    section = "Services & modules",
                     type = EntryType.ACTION,
                 )
             )
