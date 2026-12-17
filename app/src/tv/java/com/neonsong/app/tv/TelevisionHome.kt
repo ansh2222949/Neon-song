@@ -6,11 +6,6 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,15 +13,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,15 +36,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,20 +50,11 @@ import com.neonsong.app.tv.remote.PhonePairing
 import com.neonsong.app.tv.remote.PairPhonePanel
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.playback.toPlayableTrack
-import com.neonsong.app.ui.common.LiquidGlassCard
-import com.neonsong.app.ui.common.ExpressiveMotion
-import com.neonsong.app.ui.common.NeonAppLogo
 import com.neonsong.app.ui.common.NeonBrand
 import com.neonsong.app.ui.common.NeonLivingCanvas
 import com.neonsong.app.ui.desktop.DesktopRemoteContent
-import com.neonsong.app.ui.theme.LocalNeonCorners
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-
-private enum class Destination(val label: String) {
-    Home("Home"), Search("Search"), Library("Library"), Player("Now playing"),
-    Queue("Queue"), Lyrics("Lyrics"), Sound("Sound & color"), Desktop("Desktop sync"), Phone("Pair phone")
-}
 
 @Composable
 internal fun TelevisionHome(model: TelevisionLibrary, phone: PhonePairing = hiltViewModel()) {
@@ -99,37 +79,23 @@ internal fun TelevisionHome(model: TelevisionLibrary, phone: PhonePairing = hilt
     }
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         NeonLivingCanvas(currentTrack = track, subtleMotion = true) {
-            Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                Column(Modifier.width(174.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NeonAppLogo(size = 38.dp)
-                        Text(NeonBrand.AppName, style = MaterialTheme.typography.titleMedium)
-                    }
-                    Column(Modifier.onFocusChanged { inRail = it.hasFocus }.focusGroup()
-                        .verticalScroll(rememberScrollState()).padding(vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Destination.entries.forEach { tab ->
-                            RemoteButton(tab.label, Modifier.fillMaxWidth().then(
-                                if (tab == page) Modifier.focusRequester(rail) else Modifier
-                            ), selected = tab == page, compact = true) {
-                                playlist = null
-                                page = tab
-                            }
-                        }
-                    }
+            Row(Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                TvRail(page, rail, { inRail = it }) {
+                    playlist = null
+                    page = it
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(page.label, style = MaterialTheme.typography.headlineMedium)
-                    key(page) {
+                key(page) {
+                    Column(Modifier.weight(1f).tvEntrance(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TvHeading(page)
                         when (page) {
                             Destination.Home, Destination.Search, Destination.Library -> BrowseMusic(
                                 model, page, playlist, { playlist = it }, { page = it; playlist = null },
                             )
                             Destination.Queue -> QueueEditor(model)
-                            Destination.Player -> ListeningPanel(model)
+                            Destination.Player -> ListeningPanel(model) { page = it }
                             Destination.Sound -> SoundOptions(model)
-                            Destination.Lyrics -> LyricsPanel(model, track)
+                            Destination.Lyrics -> LyricsPanel(model, track) { page = it }
                             Destination.Desktop -> DesktopRemoteContent(PaddingValues(10.dp))
                             Destination.Phone -> PairPhonePanel(phone)
                         }
@@ -137,43 +103,6 @@ internal fun TelevisionHome(model: TelevisionLibrary, phone: PhonePairing = hilt
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun RemoteButton(
-    label: String,
-    modifier: Modifier = Modifier,
-    selected: Boolean = false,
-    detail: String? = null,
-    compact: Boolean = false,
-    click: () -> Unit,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val zoom by animateFloatAsState(if (focused) 1.035f else 1f, ExpressiveMotion.appleTactileSpring(), label = "TV focus")
-    val colors = MaterialTheme.colorScheme
-    val shape = LocalNeonCorners.current.trackRow
-    val background = when {
-        focused -> colors.primary
-        selected -> colors.primaryContainer
-        else -> colors.surfaceVariant.copy(alpha = .52f)
-    }
-    val foreground = when {
-        focused -> colors.onPrimary
-        selected -> colors.onPrimaryContainer
-        else -> colors.onSurface
-    }
-    Column(
-        modifier.graphicsLayer { scaleX = zoom; scaleY = zoom }
-            .clip(shape).background(background)
-            .border(2.dp, if (focused) colors.onSurface else Color.Transparent, shape)
-            .onFocusChanged { focused = it.isFocused }.clickable(onClick = click)
-            .padding(horizontal = 14.dp, vertical = if (compact) 5.dp else 10.dp),
-    ) {
-        Text(label, color = foreground, style = MaterialTheme.typography.titleSmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!detail.isNullOrBlank()) Text(detail, color = foreground, style = MaterialTheme.typography.bodySmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -200,7 +129,7 @@ private fun BrowseMusic(
                     if (libraryTracks.isEmpty()) item { Text("No tracks in this playlist.") }
                 } else {
                     items(lists, key = { it.id }) { list ->
-                        RemoteButton(list.title, Modifier.fillMaxWidth(), detail = "${list.tracks.size} tracks") {
+                        RemoteButton(list.title, Modifier.fillMaxWidth(), detail = "${list.tracks.size} tracks", icon = Destination.Library.icon) {
                             openList(list.id)
                         }
                     }
@@ -210,24 +139,8 @@ private fun BrowseMusic(
                 }
                 Destination.Home -> {
                     val quickPlay = lists.filter { it.tracks.isNotEmpty() }.take(3)
-                    if (quickPlay.isEmpty() && model.home.isEmpty()) {
-                        item {
-                            LiquidGlassCard(Modifier.fillMaxWidth()) {
-                                Row(verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                                    NeonAppLogo(size = 92.dp, shape = LocalNeonCorners.current.card)
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("Music on your TV", style = MaterialTheme.typography.headlineSmall)
-                                        Text("Find a song or bring over your desktop playlists.")
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            RemoteButton("Find music", selected = true) { navigate(Destination.Search) }
-                                            RemoteButton("Desktop sync") { navigate(Destination.Desktop) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    item("spotlight") { MusicSpotlight(model, navigate) }
+                    item("shortcuts") { QuickAccess(navigate) }
                     if (quickPlay.isNotEmpty()) {
                         item { Text("Quick play", style = MaterialTheme.typography.titleMedium) }
                         items(quickPlay) { list ->
@@ -239,7 +152,7 @@ private fun BrowseMusic(
                     }
                     item {
                         if (model.loading && model.browsingHome) Text("Loading music…")
-                        else RemoteButton("Refresh picks") { model.browse() }
+                        else RemoteButton("Refresh picks", icon = Icons.Rounded.Refresh) { model.browse() }
                     }
                     tracks(model, model.home, openPlayer)
                 }
@@ -261,7 +174,7 @@ private fun LazyListScope.tracks(
 ) {
     itemsIndexed(tracks) { index, song ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RemoteButton(song.title, Modifier.weight(1f), detail = song.artist) {
+            RemoteButton(song.title, Modifier.weight(1f), detail = song.artist, artwork = song) {
                 model.queue.playQueue(tracks, index, NeonBrand.AppName)
                 openPlayer()
             }
@@ -294,8 +207,8 @@ private fun SearchBar(model: TelevisionLibrary) {
         OutlinedTextField(model.query, { model.query = it.take(200) }, Modifier.weight(1f), singleLine = true,
             label = { Text("Song or artist") }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submit() }))
-        RemoteButton("Find") { submit() }
-        RemoteButton("Voice") {
+        RemoteButton("Find", icon = Icons.Rounded.Search) { submit() }
+        RemoteButton("Voice", icon = Icons.Rounded.Mic) {
             noSpeech = runCatching {
                 speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
