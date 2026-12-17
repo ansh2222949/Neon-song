@@ -128,7 +128,7 @@ android {
             }
         }
     }
-    tasks.matching { it.name == "preReleaseBuild" || it.name == "preRawReleaseBuild" }.configureEach {
+    tasks.matching { it.name in setOf("preReleaseBuild", "preRawReleaseBuild", "preTvReleaseBuild") }.configureEach {
         dependsOn(verifyReleaseSigner)
     }
 
@@ -147,6 +147,26 @@ android {
             isDebuggable = true
             applicationIdSuffix = ".debug"
             signingConfig = signingConfigs.getByName("debug")
+        }
+        create("tvDebug") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".tv.debug"
+            matchingFallbacks += "debug"
+        }
+        create("tvRelease") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".tv"
+            matchingFallbacks += "release"
+        }
+    }
+
+    sourceSets {
+        for (variant in listOf("tvDebug", "tvRelease")) {
+            getByName(variant) {
+                manifest.srcFile("src/tv/AndroidManifest.xml")
+                java.srcDir("src/tv/java")
+                res.srcDir("src/tv/res")
+            }
         }
     }
 
@@ -187,6 +207,10 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("tvDebug")) { variant ->
+    variant.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
 }
 
 dependencies {

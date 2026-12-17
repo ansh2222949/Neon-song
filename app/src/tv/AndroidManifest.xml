@@ -1,0 +1,31 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-feature android:name="android.software.leanback" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.screen.landscape" android:required="true" />
+    <application android:banner="@drawable/television_banner">
+        <activity android:name=".MainActivity" tools:node="remove" />
+        <activity-alias android:name=".launcher.Classic" tools:node="remove" />
+        <activity-alias android:name=".launcher.Beru" tools:node="remove" />
+        <activity-alias android:name=".launcher.Aurora" tools:node="remove" />
+        <activity-alias android:name=".launcher.Sunset" tools:node="remove" />
+        <activity
+            android:name=".tv.LivingRoomActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.NeonSong"
+            android:banner="@drawable/television_banner">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- The shared playback service uses explicit phone activity intents. -->
+        <activity-alias android:name=".MainActivity" android:exported="false"
+            android:targetActivity=".tv.LivingRoomActivity" />
+        <activity-alias android:name=".NotificationEntry" android:exported="false"
+            android:targetActivity=".tv.LivingRoomActivity" tools:replace="android:targetActivity" />
+    </application>
+</manifest>

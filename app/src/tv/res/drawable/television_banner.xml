@@ -1,0 +1,12 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <size android:width="160dp" android:height="90dp" />
+            <gradient android:angle="315" android:startColor="#411E61" android:endColor="#07151E" />
+        </shape>
+    </item>
+    <item android:gravity="center_horizontal|top" android:top="7dp"
+        android:width="48dp" android:height="48dp" android:drawable="@drawable/ic_launcher_logo" />
+    <item android:gravity="center_horizontal|bottom" android:bottom="16dp"
+        android:width="122dp" android:height="14dp" android:drawable="@drawable/television_wordmark" />
+</layer-list>

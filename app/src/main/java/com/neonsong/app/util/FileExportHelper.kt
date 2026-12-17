@@ -32,9 +32,11 @@ class FileExportHelper @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     companion object {
-        private const val PUBLIC_EXPORT_SUBDIR = "Neon Song"
-        private const val PUBLIC_BACKUP_SUBDIR = "Neon Song/Backups"
-        private const val PUBLIC_PLAYLIST_SUBDIR = "Neon Song/Playlists"
+        // TV and phone can share a device. Never restore or publish over the other library's mirror.
+        private val PUBLIC_EXPORT_SUBDIR =
+            if (com.neonsong.app.BuildConfig.BUILD_TYPE.startsWith("tv")) "Neon Song TV" else "Neon Song"
+        private val PUBLIC_BACKUP_SUBDIR = "$PUBLIC_EXPORT_SUBDIR/Backups"
+        private val PUBLIC_PLAYLIST_SUBDIR = "$PUBLIC_EXPORT_SUBDIR/Playlists"
         private const val PLAYLIST_MIRROR_FILENAME = "neonsong-playlists.json"
         private const val PLAYLIST_RECOVERY_FILENAME = "neonsong-playlists-recovery.json"
         private const val MIRROR_PREFS = "playlist_file_mirror"
