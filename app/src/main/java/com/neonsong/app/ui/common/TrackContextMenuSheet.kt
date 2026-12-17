@@ -47,6 +47,9 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.QueuePlayNext
+import androidx.compose.material.icons.filled.Tv
+import com.neonsong.app.ui.desktop.LocalTvRemote
+import com.neonsong.app.data.tvlink.PhoneSong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material.icons.filled.Shuffle
@@ -499,6 +502,7 @@ fun TrackContextMenuSheet(
                     onDismiss()
                 }
 
+                val television = LocalTvRemote.current
                 val playable = playableTrack ?: PlayableTrack(title = target.name, artist = target.artist)
                 QuickActionsRow(
                     onPlay = {
@@ -596,6 +600,20 @@ fun TrackContextMenuSheet(
                                     )
                                     onDismiss()
                                 }
+                            }
+                        }
+                    }
+                    if (television?.player != null && !television.busy && PhoneSong.from(playable, 0) != null) {
+                        add { pos ->
+                            MenuActionRow(Icons.Filled.Tv, "Play on TV", position = pos) {
+                                television.sendToTv(false, playable)
+                                onDismiss()
+                            }
+                        }
+                        add { pos ->
+                            MenuActionRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to TV queue", position = pos) {
+                                television.sendToTv(true, playable)
+                                onDismiss()
                             }
                         }
                     }

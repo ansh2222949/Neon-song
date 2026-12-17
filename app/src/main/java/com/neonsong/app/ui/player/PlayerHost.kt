@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
@@ -59,6 +60,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import com.neonsong.app.ui.theme.SquircleShape
@@ -1633,7 +1635,11 @@ fun PlayerHost(
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dockHeight = if (hasBottomNavigation) 68.dp else 0.dp
-    val miniPlayerHeight = if (isAnyMiniPlayerVisible) 72.dp else 0.dp
+    val television = com.neonsong.app.ui.desktop.rememberTvRemote()
+    val showTvBar = television.status == com.neonsong.app.data.desktop.LinkState.Online &&
+        !isImeOpen && !isInPipMode && !isWatchPlayerActive && !isWatchShortsActive && !isWatchMiniPlayerVisible
+    val tvHeight = if (showTvBar) 66.dp else 0.dp
+    val miniPlayerHeight = (if (isAnyMiniPlayerVisible) 72.dp else 0.dp) + tvHeight
     val targetBottomPadding = navBarBottom + dockHeight + miniPlayerHeight + 24.dp
     val animatedHostBottomPadding by animateDpAsState(
         targetValue = targetBottomPadding,
@@ -1669,9 +1675,10 @@ fun PlayerHost(
 
     CompositionLocalProvider(
         LocalMusicVideo provides videoPresentation,
+        com.neonsong.app.ui.desktop.LocalTvRemote provides television,
         LocalMusicPlayer provides viewModel.player,
         LocalAddToPlaylist provides requestAddToPlaylist,
-        LocalMiniPlayerScrollClearance provides if (isAnyMiniPlayerVisible) 88.dp else 0.dp,
+        LocalMiniPlayerScrollClearance provides ((if (isAnyMiniPlayerVisible) 88.dp else 0.dp) + tvHeight),
         LocalBottomNavSlot provides bottomNavSlot,
         com.neonsong.app.ui.theme.LocalBottomChromePadding provides animatedHostBottomPadding,
     ) {
@@ -1740,6 +1747,15 @@ fun PlayerHost(
                     sheetController.expandTo(true, faceStyle = activeFaceStyle)
                 },
             )
+
+            if (showTvBar && !isSheetActive) {
+                val clearance = if (isMiniPlayerVisible) 78.dp else 0.dp
+                com.neonsong.app.ui.desktop.TvPlaybackBar(
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = animatedMiniBottomPadding + navBarBottom + clearance),
+                )
+            }
 
             PlayerHostFloatingMiniOverlays(
                 viewModel = viewModel,

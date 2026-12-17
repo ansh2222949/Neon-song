@@ -10,6 +10,7 @@ internal enum class LinkState { Connecting, Online, Retrying, Revoked, Untrusted
 internal suspend fun monitorDesktop(
     open: () -> DesktopSession,
     release: () -> Unit,
+    waitForChange: suspend (Long) -> Unit = { delay(it) },
     publish: (LinkState, RemotePlayer?, DesktopSession?) -> Unit,
 ) {
     var waitMs = 1_000L
@@ -21,7 +22,7 @@ internal suspend fun monitorDesktop(
                 player = session.player(player)
                 waitMs = 1_000L
                 publish(LinkState.Online, player, session)
-                delay(if (player.isPlaying || player.isBuffering) 1000 else 2000)
+                waitForChange(if (player.isPlaying || player.isBuffering) 1000 else 2000)
             }
         } catch (cancel: CancellationException) {
             throw cancel

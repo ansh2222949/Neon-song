@@ -25,6 +25,13 @@ import com.neonsong.app.data.tvlink.NearbyTelevisions
 import com.neonsong.app.data.tvlink.PhoneSong
 import com.neonsong.app.data.tvlink.TvConnection
 import com.neonsong.app.data.tvlink.sendSong
+import com.neonsong.app.data.tvlink.pauseTransferredSong
+import com.neonsong.app.data.tvlink.transferableSong
+import com.neonsong.app.data.tvlink.tvCommand
+import com.neonsong.app.data.tvlink.TvCommand
+import com.neonsong.app.playback.PlayableTrack
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -58,6 +65,7 @@ internal class DesktopRemoteViewModel @Inject constructor(
     private var scan: Job? = null
     private var session: DesktopSession? = null
     private var visible = false
+    private val refresh = Channel<Unit>(Channel.CONFLATED)
 
     var devices by mutableStateOf<List<String>>(emptyList())
         private set
@@ -80,14 +88,37 @@ internal class DesktopRemoteViewModel @Inject constructor(
     var recent by mutableStateOf<List<ListenEvent>>(emptyList())
         private set
 
-    suspend fun whileVisible(tv: Boolean) {
+    // The phone player owns one authenticated connection. Discovery and the
+    // authorization prompt only live while an explicit device picker is open.
+    suspend fun whilePickerOpen() {
+        try {
+            if (selected < 0) discover()
+            try {
+                recent = library.recent()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notice = "Could not load listening history."
+            }
+            awaitCancellation()
+        } finally {
+            scan?.cancel()
+            if (pairing) cancelPairing()
+        }
+    }
+
+    private var pairing = false
+
+    suspend fun whileVisible(tv: Boolean, host: Boolean = false) {
         television = tv
         visible = true
         try {
             try {
                 display(computers.load())
-                if (tv && selected < 0) discover()
-                recent = library.recent()
+                if (!host) {
+                    if (tv && selected < 0) discover()
+                    recent = library.recent()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -154,6 +185,7 @@ internal class DesktopRemoteViewModel @Inject constructor(
                     }
                 },
                 release = { connection?.close(); tvConnection?.close() },
+                waitForChange = { timeout -> withTimeoutOrNull(timeout) { refresh.receive() } },
             ) { state, snapshot, active ->
                 status = state
                 session = active
@@ -179,11 +211,13 @@ internal class DesktopRemoteViewModel @Inject constructor(
     fun pairTv(ip: String) = runRequest {
         check(television)
         scan?.cancel()
+        pairing = true
         val connection = TvConnection(ip)
         try {
             val peer = connection.pair { digits = it }
             display(computers.remember(peer))
         } finally {
+            pairing = false
             digits = null
             connection.close()
         }
@@ -191,10 +225,11 @@ internal class DesktopRemoteViewModel @Inject constructor(
 
     fun cancelPairing() { request?.cancel() }
 
-    fun sendToTv(queueOnly: Boolean) = remote {
+    fun sendToTv(queueOnly: Boolean, selectedSong: PlayableTrack? = null) = remote {
         check(television)
         val local = playback.state.value
-        val song = PhoneSong.from(local.current, local.positionMs)
+        val song = if (selectedSong != null) PhoneSong.from(selectedSong, 0)
+            else PhoneSong.from(local.current, local.positionMs)
         if (song == null) {
             notice = "Choose a streaming song with a YouTube ID first."
             return@remote
@@ -204,6 +239,43 @@ internal class DesktopRemoteViewModel @Inject constructor(
             playback.pause()
         }
         notice = if (queueOnly) "Added to the TV queue." else "Playing on TV."
+    }
+
+    fun playResult(hit: RemoteTrack) = remote {
+        check(television && hit in hits)
+        val local = playback.state.value
+        tvCommand(TvCommand("playResult", id = requireNotNull(hit.id)))
+        if (local.isPlaying && playback.state.value.current?.stableId == local.current?.stableId) playback.pause()
+        notice = "Playing on TV."
+    }
+
+    fun playHere(snapshot: RemotePlayer) = remote {
+        check(television)
+        val song = requireNotNull(snapshot.transferableSong())
+        playback.playTrack(song.playable(), "Neon Song TV")
+        val ready = withTimeoutOrNull(24_000) {
+            playback.state.first { state ->
+                state.current?.videoId == song.videoId && (state.error != null || state.isPlaying && !state.isBuffering)
+            }
+        }
+        if (ready == null || ready.error != null || playback.state.value.current?.videoId != song.videoId) {
+            notice = "This phone could not start the song. TV playback was left alone."
+            return@remote
+        }
+        try {
+            val latest = this.player(snapshot)
+            val current = latest.transferableSong()
+            if (current?.videoId != song.videoId || latest.session != snapshot.session ||
+                latest.currentIndex != snapshot.currentIndex || latest.queueVersion != snapshot.queueVersion
+            ) throw DesktopStatus(409)
+            if (playback.state.value.current?.videoId != song.videoId) return@remote
+            playback.seekTo(current.positionMs.coerceAtMost(ready.durationMs.takeIf { it > 0 } ?: current.positionMs))
+            pauseTransferredSong(latest)
+            notice = "Playing on this phone."
+        } catch (error: Exception) {
+            if (playback.state.value.current?.videoId == song.videoId) playback.pause()
+            throw error
+        }
     }
 
     fun choose(index: Int) {
@@ -221,7 +293,10 @@ internal class DesktopRemoteViewModel @Inject constructor(
     fun remote(action: suspend DesktopSession.() -> Unit) {
         if (busy) return
         val current = session ?: return
-        runRequest { current.action() }
+        runRequest {
+            current.action()
+            if (television) refresh.trySend(Unit)
+        }
     }
 
     fun search(query: String) = remote {

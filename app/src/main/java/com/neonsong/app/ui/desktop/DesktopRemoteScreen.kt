@@ -55,7 +55,7 @@ import java.util.Date
 internal fun DesktopRemoteScreen(onBack: () -> Unit, model: DesktopRemoteViewModel = hiltViewModel(), tv: Boolean = false) {
     val scroll = rememberLazyListState()
     SettingsGlassScaffold(title = if (tv) "TV remote" else "Desktop sync", onBack = onBack, listState = scroll) { padding, _ ->
-        DesktopRemoteContent(padding, scroll, model, tv)
+        DesktopRemoteContent(padding, scroll, if (tv) LocalTvRemote.current ?: model else model, tv)
     }
 }
 
@@ -68,8 +68,11 @@ internal fun DesktopRemoteContent(
 ) {
     val owner = LocalLifecycleOwner.current
     val target = if (tv) "TV" else "Desktop"
-    LaunchedEffect(owner, model, tv) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.whileVisible(tv) }
+    val hosted = tv && LocalTvRemote.current === model
+    LaunchedEffect(owner, model, tv, hosted) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (hosted) model.whilePickerOpen() else model.whileVisible(tv)
+        }
     }
     val snapshot = model.player
     LaunchedEffect(model.digits, model.notice) {
@@ -90,6 +93,10 @@ internal fun DesktopRemoteContent(
                     GlassTonalActionButton(model::cancelPairing) { Text("Cancel") }
                 }
             }
+        }
+        if (tv && snapshot != null) {
+            item("tv-player") { TvPlaybackControls(snapshot, model) }
+            item("send") { SendToTelevision(model) }
         }
         itemsIndexed(model.devices) { index, name ->
             val active = model.selected == index
@@ -113,8 +120,7 @@ internal fun DesktopRemoteContent(
             }
         }
         if (snapshot != null) {
-            item("player") { RemoteControls(snapshot, model) }
-            if (tv) item("send") { SendToTelevision(model) }
+            if (!tv) item("player") { RemoteControls(snapshot, model) }
             item("library") {
                 LiquidGlassCard(Modifier.fillMaxWidth()) {
                     Text("Merge library", style = MaterialTheme.typography.titleMedium)
@@ -139,6 +145,9 @@ internal fun DesktopRemoteContent(
                     onClick = { model.remote { enqueue(hit) } }) {
                     Text("+  ${hit.title}", maxLines = 1)
                     Text(hit.artist, style = MaterialTheme.typography.bodySmall)
+                    if (tv && snapshot.tvShuffle != null) {
+                        GlassActionButton({ model.playResult(hit) }, enabled = !model.busy) { Text("Play on TV") }
+                    }
                 }
             }
             item("queue") { Text("$target queue", style = MaterialTheme.typography.titleLarge) }
@@ -280,4 +289,4 @@ private fun RemoteControls(player: RemotePlayer, model: DesktopRemoteViewModel) 
     }
 }
 
-private fun clock(ms: Long) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
+internal fun clock(ms: Long) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"

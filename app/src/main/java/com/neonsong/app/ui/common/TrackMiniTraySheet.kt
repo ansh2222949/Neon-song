@@ -37,6 +37,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.QueuePlayNext
+import androidx.compose.material.icons.filled.Tv
+import com.neonsong.app.ui.desktop.LocalTvRemote
+import com.neonsong.app.data.tvlink.PhoneSong
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -196,6 +199,7 @@ fun TrackMiniTraySheet(
             }
             val isDownloading = activeDownloads[downloadKey]?.let { !it.isFinished } == true
 
+            val television = LocalTvRemote.current
             val rows = buildList<@Composable (GroupPosition) -> Unit> {
                 // 1. Play
                 add { pos -> MiniTrayRow(Icons.Filled.PlayArrow, "Play", position = pos, onClick = ::play) }
@@ -211,6 +215,20 @@ fun TrackMiniTraySheet(
                     MiniTrayRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue", position = pos) {
                         musicPlayer.addToQueue(playable)
                         onDismiss()
+                    }
+                }
+                if (television?.player != null && !television.busy && PhoneSong.from(playable, 0) != null) {
+                    add { pos ->
+                        MiniTrayRow(Icons.Filled.Tv, "Play on TV", position = pos) {
+                            television.sendToTv(false, playable)
+                            onDismiss()
+                        }
+                    }
+                    add { pos ->
+                        MiniTrayRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to TV queue", position = pos) {
+                            television.sendToTv(true, playable)
+                            onDismiss()
+                        }
                     }
                 }
                 // 4. Download (status-aware label, same tiers as the full sheet)
