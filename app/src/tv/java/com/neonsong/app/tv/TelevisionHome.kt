@@ -53,6 +53,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.neonsong.app.tv.remote.PhonePairing
+import com.neonsong.app.tv.remote.PairPhonePanel
 import com.neonsong.app.playback.PlayableTrack
 import com.neonsong.app.playback.toPlayableTrack
 import com.neonsong.app.ui.common.LiquidGlassCard
@@ -67,11 +73,15 @@ import kotlinx.coroutines.flow.map
 
 private enum class Destination(val label: String) {
     Home("Home"), Search("Search"), Library("Library"), Player("Now playing"),
-    Queue("Queue"), Lyrics("Lyrics"), Sound("Sound & color"), Desktop("Desktop sync")
+    Queue("Queue"), Lyrics("Lyrics"), Sound("Sound & color"), Desktop("Desktop sync"), Phone("Pair phone")
 }
 
 @Composable
-internal fun TelevisionHome(model: TelevisionLibrary) {
+internal fun TelevisionHome(model: TelevisionLibrary, phone: PhonePairing = hiltViewModel()) {
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, phone) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { phone.whileVisible() }
+    }
     var page by rememberSaveable { mutableStateOf(Destination.Home) }
     var playlist by rememberSaveable { mutableStateOf<Long?>(null) }
     val state = model.playback.state
@@ -121,6 +131,7 @@ internal fun TelevisionHome(model: TelevisionLibrary) {
                             Destination.Sound -> SoundOptions(model)
                             Destination.Lyrics -> LyricsPanel(model, track)
                             Destination.Desktop -> DesktopRemoteContent(PaddingValues(10.dp))
+                            Destination.Phone -> PairPhonePanel(phone)
                         }
                     }
                 }
