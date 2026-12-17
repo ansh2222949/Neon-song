@@ -6,6 +6,7 @@ import com.neonsong.app.data.music.SyncedVideoStreamBundle
 import com.neonsong.app.data.music.YouTubeMusicTrack
 import com.neonsong.app.data.music.YouTubeStreamExtractor
 import com.neonsong.app.data.music.YouTubeVideoStream
+import com.neonsong.app.ui.player.asWatchVideo
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -100,8 +101,24 @@ class SyncedVideoRepositoryTest {
     }
 
     @Test
+    fun watchCacheUsesTheSelectedVideoOnlyAndPreservesItsHeaders() {
+        val stream = sampleBundle("video").defaultStream.copy(
+            codec = "avc1", fps = 60, requestHeaders = mapOf("Origin" to "https://www.youtube.com"),
+        )
+        val selection = stream.asWatchVideo()
+        val video = requireNotNull(selection.videoStream)
+        assertThat(selection.audioStream).isNull()
+        assertThat(video.isVideoOnly).isTrue()
+        assertThat(video.url).isEqualTo(stream.url)
+        assertThat(video.codecLabel).isEqualTo("H.264")
+        assertThat(video.fps).isEqualTo(60)
+        assertThat(video.height).isEqualTo(720)
+        assertThat(video.requestHeaders).isEqualTo(stream.requestHeaders)
+    }
+
+    @Test
     fun trackRequestKeyDistinguishesUpdatedVideoIds() {
-        val viewModel = com.neonsong.app.ui.player.SyncedVideoViewModel(repository)
+        val viewModel = com.neonsong.app.ui.player.SyncedVideoViewModel(repository, mockk())
         val initialKey = viewModel.trackRequestKey("Blue Moon", "9Lana", null)
         val resolvedKey = viewModel.trackRequestKey("Blue Moon", "9Lana", "iGRxE549f7I")
 

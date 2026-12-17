@@ -141,6 +141,12 @@ import com.neonsong.app.ui.theme.liquidGlassChrome
 import com.neonsong.app.ui.theme.liquidGlassSurface
 import androidx.compose.ui.graphics.RectangleShape
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.neonsong.app.data.watch.WatchStreamCache
+import com.neonsong.app.data.watch.WatchPlaybackSelection
+import com.neonsong.app.data.watch.WatchVideoStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -173,10 +179,31 @@ sealed interface SyncedVideoUiState {
     data class Error(val message: String, val requestKey: String = "") : SyncedVideoUiState
 }
 
+internal fun YouTubeVideoStream.asWatchVideo(): WatchPlaybackSelection = WatchPlaybackSelection(
+    videoStream = WatchVideoStream(
+        url = url, width = width, height = height, fps = fps ?: 30, bitrate = bitrate ?: 0,
+        mimeType = mimeType, codecs = codec, isVideoOnly = !hasAudio, requestHeaders = requestHeaders,
+    ),
+    audioStream = null,
+)
+
 @HiltViewModel
 class SyncedVideoViewModel @Inject constructor(
     private val videoRepository: SyncedVideoRepository,
+    private val watchCache: dagger.Lazy<WatchStreamCache>,
 ) : ViewModel() {
+    // Use the identical Watch cache identity for the same rendition. Never
+    // give the cache a captured fallback URL or start a second audio stream.
+    internal suspend fun cachedSource(stream: YouTubeVideoStream) = withContext(Dispatchers.IO) {
+        try {
+            watchCache.get().buildMediaSource(stream.asWatchVideo(), stream.videoId)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private val _uiState = MutableStateFlow<SyncedVideoUiState>(SyncedVideoUiState.Loading)
     val uiState: StateFlow<SyncedVideoUiState> = _uiState.asStateFlow()
 

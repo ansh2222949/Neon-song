@@ -309,15 +309,20 @@ fun SyncedVideoSurface(
         activeRequestHeaders.clear()
         activeStream?.requestHeaders?.let { activeRequestHeaders.putAll(it) }
 
+        // Cache on the normal path. A retry bypasses cached bytes and uses
+        // the original data source, including its dynamic request headers.
+        val cached = if (activeStream != null && !hasRetriedOnError) viewModel.cachedSource(activeStream) else null
         val startupLead = if (shouldPlayVideo) (180L * audioSpeed).toLong() else 0L
         val rawStartMs = (musicPlayer.currentPositionMs().coerceAtLeast(0L) + startupLead + estimatedIntroOffsetMs)
         val streamDurMs = activeStream?.durationMs?.takeIf { it > 1_000L }
         val startPosMs = if (streamDurMs != null) rawStartMs.coerceAtMost(streamDurMs - 250L).coerceAtLeast(0L) else rawStartMs
-        val itemBuilder = MediaItem.Builder().setUri(url)
-        if (!activeMimeType.isNullOrBlank()) {
-            itemBuilder.setMimeType(activeMimeType)
+        if (cached != null) {
+            videoPlayer.setMediaSource(cached, startPosMs)
+        } else {
+            val itemBuilder = MediaItem.Builder().setUri(url)
+            if (!activeMimeType.isNullOrBlank()) itemBuilder.setMimeType(activeMimeType)
+            videoPlayer.setMediaItem(itemBuilder.build(), startPosMs)
         }
-        videoPlayer.setMediaItem(itemBuilder.build(), startPosMs)
         videoPlayer.prepare()
         videoPlayer.playWhenReady = shouldPlayVideo
     }
