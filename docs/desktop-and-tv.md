@@ -24,11 +24,15 @@ The Native and Neon GPL-3.0 license files match. Retain LICENSE and NOTICE.md. D
 ## Pair a phone with Neon Song TV
 
 1. Keep Neon Song open on the TV. Connect the devices to the same home network, or connect the TV to your phone's hotspot. On the TV select **Pair phone → Start pairing**. The pairing window lasts two minutes.
-2. On your phone open **Profile → Profile & settings → Services & modules → TV remote**. You can also open **Cast & TV Display → Neon Song TV remote** from the player menu.
+2. On your phone open **Profile → Profile & settings → Services & modules → TV remote**. You can also open **Cast & TV Display → Connect to Neon Song TV** from the player menu.
 3. Select the discovered TV or type the IPv4 address shown on the TV and choose **Pair TV**. Verify the six digits on both screens. Select **Allow** with the TV remote only if they match. Reject unexpected requests. Android debugging is only needed for developer installation.
 4. **Play on TV** replaces the TV queue, seeks to the phone's position and pauses the same song on the phone after the TV reports playback. **Queue +** appends the song. Both require a YouTube video ID. Audio is resolved independently on the TV. Local files and authenticated streaming links stay on the phone. Use the physical volume buttons if the TV exposes fixed audio output.
 5. For library sharing, enable **Library sync** in **Pair phone** on the TV and choose **Sync both ways** on the phone. The sharing toggle resets when the TV app stops. Both devices use the playlist and listen merge rules below. An additive sync can bring back removed entries.
-6. **Disconnect** on the phone stops polling. **Forget** removes the local credential. **Disconnect and forget phone** on the TV revokes access. Pairing another phone replaces the current grant. Opening the saved remote retries while visible. If the address changes, pair again using the new address.
+6. **Disconnect** on the phone stops polling. **Forget** removes the local credential. **Disconnect and forget phone** on the TV revokes access. Pairing another phone replaces the current grant. While Neon Song is in the foreground, the phone retries the selected TV automatically. If the address changes, pair again using the new address.
+
+After pairing, use **Play on TV** or **Add to TV queue** from a supported streaming song’s menu. The phone shows a TV control bar above its own player while browsing. Tap the bar to open the device picker, seek, change TV volume, shuffle, cycle repeat or edit the queue. Searching on the TV returns session-specific results. Tap a row to enqueue it or its **Play on TV** button to start a new queue.
+
+**Continue on this phone** starts a stream locally and checks the latest position before pausing the TV. The TV rejects that pause if its queue, session or current song has changed. Handing off a song replaces the receiving device’s queue with the selected song. It does not copy an entire queue. A fixed-volume TV requires its own volume control.
 
 The direct link is separate from Google Cast and LastWave Desktop. Its TLS listener uses TCP port 48536 on a private Wi-Fi or Ethernet address while the TV app is visible and either pairing or paired. DNS-SD under `_neonsong-tv._tcp.` is optional. The listener uses an Android Keystore EC key. The initial comparison binds a fresh phone commitment and a TV challenge to the certificate. Only the approval flow is available before authentication. The phone pins the certificate and stores a protected random grant. The TV keeps its hash and checks access on each request. A new connection has its own queue version and library cursors.
 
@@ -54,7 +58,7 @@ The client posts batches of up to 500 items, requesting export on the last POST.
 
 Phone tasks and application IDs stay unchanged. The TV source set lives under `app/src/tv`. The independent `tvDebug` and `tvRelease` builds use `com.neonsong.app.tv.debug` and `com.neonsong.app.tv`. The TV release uses the same signer verification as mobile. TV playlist backups go to Downloads/Neon Song TV. Use a D-pad to select a section, move right to enter it and press Back to return to navigation. Shoulder buttons skip tracks and Start toggles playback.
 
-TV Home offers quick play and catalog picks. Search accepts text or a system speech recognizer. Save results as a playlist, select songs for playback, add to the queue or reorder a custom list. Now playing includes likes, seeking and offline downloads through Neon Song's existing download manager. Saved files appear in Library. The TV queue supports moving and removing songs, shuffle, repeat and clearing upcoming tracks. Lyrics support seeking when timestamps are available. Sound & color shares the app's playback preferences and equalizer.
+TV Home shows the current song with play and pause controls. When the player is empty, **Find music** and **Pair phone** remain available even when the catalog cannot load. Home also offers quick play and catalog picks. Search accepts text or a system speech recognizer. Save results as a playlist, select songs for playback, add to the queue or reorder a custom list. Now playing includes likes, seeking and offline downloads through Neon Song's existing download manager. Saved files appear in Library. The TV queue supports moving and removing songs, shuffle, repeat and clearing upcoming tracks. Lyrics support seeking when timestamps are available. Sound & color shares the app's playback preferences and equalizer.
 
 The TV interface has no dedicated account sign-in, Jam, casting management, video, recognition, updater, statistics or advanced artist and album browsing screens. Its preferences and database are local to its package. It does not share the phone's data directory. Restoring a playlist backup creates fresh desktop links because the legacy backup format has no remote identities. After a restore, syncing with an existing host can create a second playlist with the same name.
 
@@ -75,6 +79,14 @@ The working tree included the owner's in-progress changes. Both debug APKs built
 The mobile suite passed 928 tests. The expanded TV suite passed nine tests in three consecutive runs. It includes a loopback TLS server exercising rejected requests, comparison, approval, a wrong certificate, a wrong credential, reconnect and revocation. Two independent Room databases with overlapping local IDs exchanged playlists, likes and listens twice. The second sync added no duplicates. Tests also cover outdated queue edits, paged uploads and handoff metadata.
 
 Installed both debug builds on an Android 17 Samsung and an Android 14 Google TV. Verified the installed APK hashes against the local builds. TV D-pad navigation reached **Pair phone**. The phone found the TV on its own hotspot. The first physical handshake exposed a Keystore digest restriction, corrected by allowing the [pre-hashed signatures required by Android TLS](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setDigests(java.lang.String...)). Both screens then showed matching six-digit comparisons. The unapproved request expired without granting access. Library sharing stayed off. The two-database test ran with synthetic data.
+
+### TV playback and player update
+
+The updated TV suite passed 11 tests. It exercises the phone command handler with simulated playback, including selecting search results, skipping, seeking, volume, shuffle and repeat. Returning playback to a phone checks the TV session, queue revision and track. Changing the selection or reusing a stale search handle fails the request.
+
+On a phone in portrait orientation, tap **Video** in Music to show the synced video behind the player controls. **Fit video in player** restores the inline frame. Tap that video to return to the full-height view. The video uses Watch’s cache and connection pool while the music player remains responsible for audio. The first attempt can start before optional intro detection finishes. Watch’s Back and fullscreen exit buttons restore the inline layout.
+
+This update was checked with automated tests. The earlier device checks above apply to previous builds. Real playback speed, transitions, D-pad focus and a complete phone-to-TV transfer still need device verification.
 
 ## Changed files
 
