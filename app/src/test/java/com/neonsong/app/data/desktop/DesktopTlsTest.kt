@@ -37,7 +37,8 @@ class DesktopTlsTest {
         val store = KeyStore.getInstance(path, password.toCharArray())
         val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         keys.init(store, password.toCharArray())
-        val context = SSLContext.getInstance("TLS").apply {
+        // Robolectric can change the JVM's default TLS provider between suites.
+        val context = SSLContext.getInstance("TLS", "SunJSSE").apply {
             init(keys.keyManagers, null, null)
         }
         val server = context.serverSocketFactory.createServerSocket(0, 4, InetAddress.getLoopbackAddress())
@@ -64,10 +65,15 @@ class DesktopTlsTest {
                         if (valid && "cookie" !in headers) verified.add(route)
                         val response = if (pairing) """{"token":"$token"}""" else ""
                         val status = if (pairing) "200 OK" else "204 No Content"
-                        socket.getOutputStream().write(
+                        val output = socket.getOutputStream()
+                        output.write(
                             ("HTTP/1.1 $status\r\nConnection: close\r\n" +
                                 "Content-Length: ${response.length}\r\n\r\n$response").toByteArray(),
                         )
+                        output.flush()
+                        // Let the client consume the response and close first. Closing immediately
+                        // can reset the connection before Conscrypt reads the headers on Windows.
+                        reader.read()
                     }
                 } catch (_: IOException) {
                     // The wrong certificate test aborts the handshake before any HTTP bytes.
