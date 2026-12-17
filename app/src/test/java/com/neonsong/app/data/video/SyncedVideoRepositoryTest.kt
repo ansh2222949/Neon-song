@@ -45,6 +45,21 @@ class SyncedVideoRepositoryTest {
     }
 
     @Test
+    fun immediatePlaybackSkipsProbeAndKeepsOfficialCounterpart() = runTest {
+        val audio = sampleBundle("audio")
+        val video = sampleBundle("video")
+        coEvery { mockExtractor.resolveVideoStreamBundle("audio", skipProbe = true) } returns audio
+        coEvery { mockExtractor.resolveVideoStreamBundle("video", skipProbe = true) } returns video
+        coEvery { mockInnerTube.fetchCounterpartMusicVideo("audio") } returns
+            com.neonsong.app.data.music.CounterpartVideoInfo("video", true)
+
+        val ready = repository.resolveForPlayer("Song", "Artist", "audio", 180_000L, null).getOrThrow()
+        assertThat(ready.videoId).isEqualTo("video")
+        coVerify(exactly = 0) { mockExtractor.resolveVideoStreamBundle(any()) }
+        coVerify(exactly = 1) { mockExtractor.resolveVideoStreamBundle("video", skipProbe = true) }
+    }
+
+    @Test
     fun resolveVideoWithDirectVideoIdCachesAndReturnsBundle() = runTest {
         val bundle = sampleBundle("vid_abc")
         coEvery { mockExtractor.resolveVideoStreamBundle("vid_abc") } returns bundle

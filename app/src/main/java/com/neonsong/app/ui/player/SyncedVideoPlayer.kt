@@ -219,7 +219,11 @@ class SyncedVideoViewModel @Inject constructor(
 
         loadJob = viewModelScope.launch {
             _uiState.value = SyncedVideoUiState.Loading
-            val result = videoRepository.resolveVideo(title, artist, videoId, targetDurationMs, trackAlbum)
+            val result = if (forceRefresh) {
+                videoRepository.resolveVideo(title, artist, videoId, targetDurationMs, trackAlbum)
+            } else {
+                videoRepository.resolveForPlayer(title, artist, videoId, targetDurationMs, trackAlbum)
+            }
             if (!isActive || currentKey != key) return@launch
             result
                 .onSuccess { bundle ->
@@ -229,6 +233,15 @@ class SyncedVideoViewModel @Inject constructor(
                         selectedHeight = null,
                         requestKey = key,
                     )
+                    // Intro metadata can arrive after the first frame. Preserve the user's
+                    // quality selection and never apply an old offset to a replacement song.
+                    if (!forceRefresh && bundle.detectedIntroOffsetMs == null) {
+                        val enriched = videoRepository.enrichBundleWithIntroSync(bundle)
+                        val live = _uiState.value as? SyncedVideoUiState.Ready
+                        if (isActive && currentKey == key && live?.bundle === bundle && enriched !== bundle) {
+                            _uiState.value = live.copy(bundle = enriched)
+                        }
+                    }
                 }
                 .onFailure { error ->
                     _uiState.value = SyncedVideoUiState.Error(

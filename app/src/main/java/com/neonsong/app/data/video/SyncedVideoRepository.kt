@@ -264,7 +264,7 @@ class SyncedVideoRepository @Inject constructor(
         }.getOrNull()
     }
 
-    private suspend fun enrichBundleWithIntroSync(bundle: SyncedVideoStreamBundle): SyncedVideoStreamBundle {
+    internal suspend fun enrichBundleWithIntroSync(bundle: SyncedVideoStreamBundle): SyncedVideoStreamBundle {
         // Chapters from YouTube already populated `bundle.detectedIntroOffsetMs`; check SponsorBlock if missing
         if (bundle.detectedIntroOffsetMs != null && bundle.detectedIntroOffsetMs > 0L) {
             return bundle
@@ -585,7 +585,7 @@ class SyncedVideoRepository @Inject constructor(
                     videoId = videoId,
                     targetDurationMs = targetDurationMs,
                     trackAlbum = trackAlbum,
-                    isPrefetch = true,
+                    mode = Resolution.Prefetch,
                 )
             }
         }
@@ -603,8 +603,16 @@ class SyncedVideoRepository @Inject constructor(
         videoId = videoId,
         targetDurationMs = targetDurationMs,
         trackAlbum = trackAlbum,
-        isPrefetch = false,
+        mode = Resolution.Checked,
     )
+
+    // ExoPlayer opens the selected stream immediately. Reserve the extra HTTP
+    // probe for retry and other clients that need a verified URL before playback.
+    internal suspend fun resolveForPlayer(
+        title: String, artist: String, id: String?, durationMs: Long?, album: String?,
+    ) = resolveVideoWithMode(title, artist, id, durationMs, album, Resolution.Playback)
+
+    private enum class Resolution { Checked, Prefetch, Playback }
 
     private suspend fun resolveVideoWithMode(
         trackTitle: String,
@@ -612,7 +620,7 @@ class SyncedVideoRepository @Inject constructor(
         videoId: String?,
         targetDurationMs: Long? = null,
         trackAlbum: String? = null,
-        isPrefetch: Boolean = false,
+        mode: Resolution,
     ): Result<SyncedVideoStreamBundle> = withContext(Dispatchers.IO) {
         val trackKey = trackCacheKey(trackTitle, trackArtist, videoId)
         val hasKnownDuration = targetDurationMs != null && targetDurationMs > 10_000L
@@ -628,13 +636,13 @@ class SyncedVideoRepository @Inject constructor(
                 videoId = videoId,
                 targetDurationMs = targetDurationMs,
                 trackAlbum = trackAlbum,
-                isPrefetch = isPrefetch,
+                mode = mode,
             )
         }
     }
 
-    private suspend fun extractVideoBundle(id: String, isPrefetch: Boolean): SyncedVideoStreamBundle =
-        if (isPrefetch) {
+    private suspend fun extractVideoBundle(id: String, mode: Resolution): SyncedVideoStreamBundle =
+        if (mode != Resolution.Checked) {
             streamExtractor.resolveVideoStreamBundle(id, skipProbe = true)
         } else {
             streamExtractor.resolveVideoStreamBundle(id)
@@ -647,8 +655,11 @@ class SyncedVideoRepository @Inject constructor(
         videoId: String?,
         targetDurationMs: Long?,
         trackAlbum: String? = null,
-        isPrefetch: Boolean = false,
+        mode: Resolution,
     ): Result<SyncedVideoStreamBundle> = coroutineScope {
+        suspend fun prepare(bundle: SyncedVideoStreamBundle) =
+            if (mode == Resolution.Playback) bundle else enrichBundleWithIntroSync(bundle)
+
         try {
             val now = System.currentTimeMillis()
             val preferredId = videoId?.trim()?.takeIf { it.isNotBlank() }
@@ -668,7 +679,7 @@ class SyncedVideoRepository @Inject constructor(
             // if counterpart/direct resolution fails to produce an authentic non-square MV.
             val directDeferred = if (preferredId != null && !isRecentlyFailed(preferredId, now)) {
                 async {
-                    cancellableRunCatching { extractVideoBundle(preferredId, isPrefetch) }.getOrNull()
+                    cancellableRunCatching { extractVideoBundle(preferredId, mode) }.getOrNull()
                 }
             } else {
                 null
@@ -691,10 +702,10 @@ class SyncedVideoRepository @Inject constructor(
 
             // If YouTube Music explicitly links an Official Music Video counterpart (OMV) for this ATV track:
             if (counterpartId != null && counterpartInfo.isOfficialMusicVideo) {
-                val cpBundleRaw = cancellableRunCatching { extractVideoBundle(counterpartId, isPrefetch) }.getOrNull()
+                val cpBundleRaw = cancellableRunCatching { extractVideoBundle(counterpartId, mode) }.getOrNull()
                 if (cpBundleRaw != null && !cpBundleRaw.defaultStream.isSquareArtTrack) {
                     directDeferred?.cancel()
-                    val enriched = enrichBundleWithIntroSync(cpBundleRaw.copy(isOfficialMusicVideo = true))
+                    val enriched = prepare(cpBundleRaw.copy(isOfficialMusicVideo = true))
                     cacheBundle(
                         trackKey = trackKey,
                         videoId = counterpartId,
@@ -712,7 +723,7 @@ class SyncedVideoRepository @Inject constructor(
             val isDurationVerified = targetDurationMs != null && targetDurationMs > 10_000L
 
             if (directLooksLikeRealMv && preferredId != null) {
-                val enriched = enrichBundleWithIntroSync(directBundle)
+                val enriched = prepare(directBundle)
                 cacheBundle(
                     trackKey = trackKey,
                     videoId = preferredId,
@@ -754,7 +765,7 @@ class SyncedVideoRepository @Inject constructor(
                     it.expiresAtMs > now && !it.bundle.defaultStream.isSquareArtTrack
                 }?.bundle
                 try {
-                    val bundle = cachedBundle ?: extractVideoBundle(targetVideoId, isPrefetch)
+                    val bundle = cachedBundle ?: extractVideoBundle(targetVideoId, mode)
                     if (bundle.defaultStream.isSquareArtTrack && bundle.availableStreams.none { it.isWidescreen }) {
                         if (squareFallback == null) squareFallback = bundle
                         continue
@@ -767,7 +778,7 @@ class SyncedVideoRepository @Inject constructor(
                     } else {
                         bundle
                     }
-                    val enriched = enrichBundleWithIntroSync(normalizedBundle)
+                    val enriched = prepare(normalizedBundle)
                     cacheBundle(trackKey, targetVideoId, enriched, now, verifiedWithDuration = isDurationVerified)
                     return@coroutineScope Result.success(enriched)
                 } catch (cancellation: CancellationException) {
