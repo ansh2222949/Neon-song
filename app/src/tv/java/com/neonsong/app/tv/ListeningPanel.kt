@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -66,6 +67,7 @@ internal fun ListeningPanel(model: TelevisionLibrary) {
                     RemoteButton(if (track.key in liked) "Unlike" else "Like") { model.edit { model.likes.toggle(track) } }
                 }
             }
+            key(song) { OfflineControl(model.transfers, song) }
             Text(listOfNotNull(now.audioCodec, now.bitDepth?.let { "$it bit" },
                 now.samplingRateKHz?.let { "$it kHz" }, if (now.isLossless) "Lossless" else null)
                 .joinToString(" · "))
@@ -75,6 +77,20 @@ internal fun ListeningPanel(model: TelevisionLibrary) {
 }
 
 private fun time(ms: Long) = "${ms.coerceAtLeast(0) / 60000}:${(ms.coerceAtLeast(0) / 1000 % 60).toString().padStart(2, '0')}"
+
+@Composable
+private fun OfflineControl(transfers: TelevisionDownloads, song: PlayableTrack) {
+    val observed by remember(song) { transfers.observe(song) }.collectAsStateWithLifecycle(null)
+    when (val state = observed ?: return) {
+        OfflineState.Available -> Text("Available offline")
+        OfflineState.Ready -> RemoteButton("Download") { transfers.select(song, state) }
+        OfflineState.Failed -> RemoteButton("Retry download") { transfers.select(song, state) }
+        is OfflineState.Saving -> RemoteButton(
+            "Cancel download",
+            detail = if (state.waiting) "Waiting for connection" else "${state.percent}%",
+        ) { transfers.select(song, state) }
+    }
+}
 
 @Composable
 internal fun QueueEditor(model: TelevisionLibrary) {

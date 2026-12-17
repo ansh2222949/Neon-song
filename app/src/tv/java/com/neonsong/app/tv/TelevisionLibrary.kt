@@ -36,6 +36,7 @@ internal class TelevisionLibrary @Inject constructor(
     val audio: AudioSettingsRepository,
     val lyrics: LyricsProvider,
     val likes: LikedSongsManager,
+    val transfers: TelevisionDownloads,
     private val catalog: InnerTubeMusicApi,
     private val repository: PlaylistRepository,
     downloads: DownloadedTrackDao,
