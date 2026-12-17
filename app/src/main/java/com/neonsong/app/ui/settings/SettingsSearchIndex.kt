@@ -1249,6 +1249,20 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
+                    id = "services.desktop",
+                    title = "Desktop sync",
+                    subtitle = "Pair on Wi-Fi, control playback and merge libraries",
+                    keywords = listOf("LAN", "desktop", "remote", "pair", "queue", "sync", "history"),
+                    icon = Icons.Filled.CloudSync,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.LIBRARY,
+                    section = "Services & modules",
+                    type = EntryType.ACTION,
+                )
+            )
+            add(
+                SettingsEntry(
                     id = "library.modules",
                     title = "Extensions & Modules",
                     subtitle = "Browse and configure modular plugins and extra features",

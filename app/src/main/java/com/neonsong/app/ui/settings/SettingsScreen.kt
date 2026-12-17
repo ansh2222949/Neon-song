@@ -234,6 +234,7 @@ fun SettingsScreen(
     onLoggedOut: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenModules: () -> Unit = {},
+    onOpenDesktop: () -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onOpenHomeSections: () -> Unit = {},
     onOpenExcludedSongs: () -> Unit = {},
     onOpenYouTubeImport: () -> Unit = {},
@@ -606,8 +607,10 @@ fun SettingsScreen(
                                                         focusManager.clearFocus()
                                                         viewModel.clearSearch()
                                                         isSearchBarVisible = false
-                                                        activeTab = entry.parentTab
-                                                        highlightedSettingId = entry.id
+                                                        if (entry.id == "services.desktop") onOpenDesktop() else {
+                                                            activeTab = entry.parentTab
+                                                            highlightedSettingId = entry.id
+                                                        }
                                                     },
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
@@ -725,8 +728,18 @@ fun SettingsScreen(
                                                             item(key = "root_library_services_section", contentType = "settings_group") {
                                                                 val (ytConnected, ytAccountName) = ytAccountSummary
                                                                 SettingsGlassSection(title = "Services & modules", edgeToEdge = true) {
-                                                                    SettingsGroup(rowCount = 5) { index, position ->
+                                                                    SettingsGroup(rowCount = 6) { index, position ->
                                                                         when (index) {
+                                                                            5 -> SettingsActionCard(
+                                                                                icon = Icons.Filled.CloudSync,
+                                                                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                                                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                                title = "Desktop sync",
+                                                                                subtitle = "Pair on Wi-Fi, control playback and merge libraries",
+                                                                                onClick = onOpenDesktop,
+                                                                                position = position,
+                                                                                isHighlighted = highlightedSettingId == "services.desktop",
+                                                                            )
                                                                             0 -> SettingsActionCard(
                                                                                 icon = Icons.Filled.Extension,
                                                                                 iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
