@@ -135,8 +135,10 @@ class PlaylistRepository @Inject constructor(
                     if (pinned.size == domain.tracks.size &&
                         pinned.zip(domain.tracks).all { (newTrack, oldTrack) -> newTrack.url == oldTrack.url }
                     ) continue
-                    dao.upsert(entity.copy(tracksJson = json.encodeToString(pinned.map { it.toStored() })))
-                    changed = true
+                    val updated = dao.updateTracksIfUnchanged(
+                        entity.id, entity.tracksJson, json.encodeToString(pinned.map { it.toStored() }),
+                    )
+                    if (updated > 0) changed = true
                 }
                 if (changed) _changes.tryEmit(Unit)
             } catch (error: CancellationException) {
@@ -439,8 +441,20 @@ class PlaylistRepository @Inject constructor(
     suspend fun clearAll() {
         awaitStartupSync()
         dao.clear()
+        dao.clearListenEvents()
         syncPublicMirror()
         _changes.tryEmit(Unit)
+    }
+
+    internal suspend fun awaitPlaylistRestore() {
+        startupSync.await()
+    }
+
+    internal suspend fun <T> applyDesktopChanges(change: suspend () -> T): T = saveMutex.withLock {
+        val result = change()
+        _changes.tryEmit(Unit)
+        syncPublicMirrorInBackground()
+        result
     }
 
     fun publicMirrorPlaylistCount(content: String): Int? = publicMirror.playlistCount(content)

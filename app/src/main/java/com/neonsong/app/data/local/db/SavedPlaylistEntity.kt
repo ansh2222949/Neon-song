@@ -73,6 +73,9 @@ interface SavedPlaylistDao {
     @Query("DELETE FROM saved_playlists")
     suspend fun clear()
 
+    @Query("DELETE FROM listen_events")
+    suspend fun clearListenEvents()
+
     @Transaction
     suspend fun replaceAll(entities: List<SavedPlaylistEntity>) {
         clear()
