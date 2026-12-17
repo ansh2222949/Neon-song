@@ -1,5 +1,7 @@
 package com.neonsong.app.data.repository
 
+import com.neonsong.app.data.local.db.AppDatabase
+import com.neonsong.app.data.local.db.ListenEvent
 import com.neonsong.app.data.local.db.SongPlayStatsDao
 import com.neonsong.app.data.local.db.SongPlayStatsEntity
 import javax.inject.Inject
@@ -17,6 +19,7 @@ private fun trackKeyOf(title: String, artist: String) = "${title.trim()}|${artis
 @Singleton
 class SongPlayStatsRepository @Inject constructor(
     private val dao: SongPlayStatsDao,
+    private val database: AppDatabase,
 ) {
     suspend fun recordListenedMs(
         title: String,
@@ -28,6 +31,7 @@ class SongPlayStatsRepository @Inject constructor(
     ) {
         if (title.isBlank() || artist.isBlank() || listenedMs <= 0L) return
         val key = trackKeyOf(title, artist)
+        val now = System.currentTimeMillis()
         val existing = dao.find(key)
         dao.upsert(
             (existing ?: SongPlayStatsEntity(trackKey = key, title = title, artist = artist)).copy(
@@ -35,9 +39,12 @@ class SongPlayStatsRepository @Inject constructor(
                 artworkUrl = artworkUrl ?: existing?.artworkUrl,
                 totalPlayTimeMs = (existing?.totalPlayTimeMs ?: 0L) + listenedMs,
                 playCount = (existing?.playCount ?: 0) + if (completed) 1 else 0,
-                lastPlayedAtMillis = System.currentTimeMillis(),
+                lastPlayedAtMillis = now,
             ),
         )
+        if (completed || listenedMs >= 30_000L) {
+            database.librarySyncDao().record(listOf(ListenEvent.of(title, artist, "", listenedMs, now)))
+        }
     }
 
     suspend fun recordSkip(title: String, artist: String, videoId: String?) {

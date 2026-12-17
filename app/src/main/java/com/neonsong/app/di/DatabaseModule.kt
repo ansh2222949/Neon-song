@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.migration.Migration
 import com.neonsong.app.data.local.db.AppDatabase
+import com.neonsong.app.data.local.db.librarySyncMigration
 import com.neonsong.app.data.local.db.ArtworkCacheDao
 import com.neonsong.app.data.local.db.SavedPlaylistDao
 import com.neonsong.app.data.local.db.RecommendationExclusionDao
@@ -264,11 +265,6 @@ object DatabaseModule {
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "neonsong.db")
-            // PlaylistRepository mirrors playlists to public JSON before
-            // future schema changes can rebuild Room, then restores that
-            // mirror if the database opens empty. Artwork is cache.
-            .fallbackToDestructiveMigration()
-            .fallbackToDestructiveMigrationOnDowngrade()
             .addMigrations(
                 migration4To5,
                 migration5To6,
@@ -279,6 +275,7 @@ object DatabaseModule {
                 migration10To11,
                 migration11To12,
                 migration12To13,
+                librarySyncMigration,
             )
             .build()
 
